@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.139.1](https://github.com/edjafarov/kiagent-core/compare/v0.139.0...v0.139.1) (2026-11-28)
+
+### Bug Fixes
+
+* **local-asr:** run background whisper at utility QoS, not taskpolicy -b ([341c3e2](https://github.com/edjafarov/kiagent-core/commit/341c3e236d1438861da36509d8e8b79c6b897661))
+
 ## [0.139.0](https://github.com/edjafarov/kiagent-core/compare/v0.138.0...v0.139.0) (2026-11-28)
 
 ### Features
