@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.139.0](https://github.com/edjafarov/kiagent-core/compare/v0.138.0...v0.139.0) (2026-11-28)
+
+### Features
+
+* **local-ai:** vendor:inference:prebuilt, and Settings names local AI programs a build is missing ([d2dabfb](https://github.com/edjafarov/kiagent-core/commit/d2dabfbb403c1739a87b874f815afe599943f303))
+
+### Bug Fixes
+
+* **mcp:** serverInfo.version is the app's version, not a hardcoded 0.1.0 ([47b002d](https://github.com/edjafarov/kiagent-core/commit/47b002d7b258495fd3a70a9f7cf081854aa81bf5))
+
 ## [0.138.0](https://github.com/edjafarov/kiagent-core/compare/v0.137.0...v0.138.0) (2026-11-28)
 
 ## [0.137.0](https://github.com/edjafarov/kiagent-core/compare/v0.136.0...v0.137.0) (2026-11-24)
