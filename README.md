@@ -116,6 +116,25 @@ OAuth-backed sources (Gmail, Microsoft, GitHub) read client credentials from the
 - **Extension platform** (`src/main/platform`, `src/main/marketplace`) — isolated connector processes with a manifest-declared, permission-gated view of the platform (sources, auth, storage, network, secrets, calendar and mail sending). Install from the store, from any GitHub repository (marked "Not reviewed by KIAgent"), or from a `kiagent://install` link. Authors start with [`docs/writing-extensions.md`](docs/writing-extensions.md) and the SDK in [`sdk/`](sdk).
 - **Renderer** (`src/renderer`, `src/shared/web-ui`) — the React UI: sources, marketplace, Outbox, connection status, settings and logs.
 
+### Apple Numbers workbooks
+
+Search indexes visible cell values from modern `.numbers` files, including
+cached formula results. The spreadsheet converter renders up to 10 sheets
+and 200 nonempty rows per sheet. Local folders also index a Numbers directory
+package as one workbook and track changes to its index. The supported layouts
+use `Index/Document.iwa` directly or one `Index.zip` containing that index.
+Package previews and assets are ignored. If a package index arrives after its
+previews, the local folder watcher retires any indexed package members. Folders
+without a Numbers package marker are scanned normally even when their names
+end in `.numbers`. Shared folders continue to transfer physical files. Older
+iWork 08/09 workbooks, formula expressions, and workbook formatting are
+unsupported.
+
+Local workbooks beyond the 20 MiB read limit are indexed by name when their
+layout can be identified. Workbook ZIPs are bounded to 4,096 entries per
+archive and 200 MiB of ZIP-inflated data across the workbook and its inner
+index. Local directory packages use bounded index paths and regular files.
+
 ## Developing
 
 Requires Node 22 or newer.

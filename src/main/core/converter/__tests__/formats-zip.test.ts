@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 
 import {
   assertZipInflatesWithin,
+  boundedZipReader,
   MAX_ZIP_PART_BYTES,
   openZipParts,
 } from '../formats/zip-parts';
@@ -78,6 +79,37 @@ describe('openZipParts', () => {
     await expect(
       openZipParts(new TextEncoder().encode('not a zip at all')),
     ).rejects.toThrow();
+  });
+});
+
+describe('boundedZipReader', () => {
+  it('counts directories and non-index files against the entry limit', async () => {
+    const bytes = await new JSZip()
+      .file('Index/Document.iwa', 'one')
+      .file('preview.png', 'two')
+      .generateAsync({ type: 'nodebuffer' });
+    const read = boundedZipReader(100, 2);
+    await expect(read(bytes, (name) => name.endsWith('.iwa'))).rejects.toThrow(
+      'zip entry limit exceeded',
+    );
+  });
+
+  it('shares the inflate budget across archives and retains only selected members', async () => {
+    const inner = await new JSZip()
+      .file('Document.iwa', 'index')
+      .file('preview.png', 'image')
+      .generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const outer = await new JSZip()
+      .file('Index.zip', inner)
+      .generateAsync({ type: 'nodebuffer' });
+    const read = boundedZipReader(inner.length + 10, 4);
+    const parts = await read(outer, (name) => name === 'Index.zip');
+    await expect(
+      read(parts.get('Index.zip')!, (name) => name.endsWith('.iwa')),
+    ).resolves.toEqual(new Map([['Document.iwa', Buffer.from('index')]]));
+    await expect(read(inner, () => false)).rejects.toThrow(
+      'zip inflate budget exceeded',
+    );
   });
 });
 

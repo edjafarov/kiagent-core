@@ -12,19 +12,39 @@ import {
   maildirDirectoryRole,
   maildirFileRole,
 } from './maildir';
+import {
+  isNumbersIndexFile,
+  isNumbersIndexSubpath,
+  isNumbersPackage,
+  isNumbersPath,
+  numbersPackageAncestor,
+} from './numbers-package';
 import { isExcluded, type ExcludedDirs } from './scanner';
 
 export type FileEvent =
   | { kind: 'add' | 'change'; absPath: string }
   | { kind: 'unlink'; absPath: string };
 
+export type NumbersEvent = {
+  kind: 'numbers';
+  absPath: string;
+  retireMembers?: true;
+};
+
 export type FsEvent =
   | FileEvent
+  | NumbersEvent
   | { kind: 'maildir-unlinks'; absPaths: string[] }
   | { kind: 'maildir-layout'; absPath: string; removed: boolean };
 
 const MAILDIR_UNLINK_WINDOW_MS = 25;
 const MAX_MAILDIR_UNLINKS = 128;
+const NUMBERS_REFRESH_WINDOW_MS = 50;
+const MAX_PENDING_NUMBERS = 128;
+
+function numbersRelativePath(parent: string, child: string): string {
+  return path.relative(parent, child).split(path.sep).join('/');
+}
 
 /**
  * Symlink guard — the watcher's half of "watcher and scanner enumerate the
@@ -135,6 +155,17 @@ export function startWatcher(
   const suffixGlobs = DEFAULT_EXCLUDE_GLOBS.filter((g) => g.startsWith('**/*'));
   const hasScratchSuffix = (p: string): boolean =>
     suffixGlobs.some((g) => p.endsWith(g.slice('**/*'.length)));
+  // Populate during chokidar's initial walk too. Removal notifications may
+  // arrive after the package's index and directory have both disappeared.
+  const knownPackages = new Set<string>();
+  const ordinaryNumbersDirs = new Set<string>();
+  const retireNumbersMembers = new Set<string>();
+  const rememberPackage = (p: string): boolean => {
+    if (!isNumbersPackage(p)) return false;
+    knownPackages.add(p);
+    if (ordinaryNumbersDirs.delete(p)) retireNumbersMembers.add(p);
+    return true;
+  };
   const isSharedDirectory = (p: string, stats?: fs.Stats): boolean => {
     if (!isExcluded(p, excluded?.())) return false;
     if (process.platform === 'win32') return true;
@@ -161,12 +192,31 @@ export function startWatcher(
       // Nothing below it can be delivered mail.
       (p: string) => isInsideMaildirTmp(path.dirname(p)),
       isSharedDirectory,
+      (p: string, stats?: fs.Stats) => {
+        const workbook = numbersPackageAncestor(p, rememberPackage);
+        if (
+          !workbook &&
+          stats?.isDirectory() &&
+          isNumbersPath(p) &&
+          !rememberPackage(p)
+        )
+          ordinaryNumbersDirs.add(p);
+        if (!workbook) return false;
+        const relative = numbersRelativePath(workbook, p);
+        return (
+          !isNumbersIndexSubpath(relative) ||
+          (stats?.isFile() === true && !isNumbersIndexFile(relative))
+        );
+      },
     ],
     ignoreInitial: true,
   });
   const queue: FsEvent[] = [];
   const pendingUnlinks = new Set<string>();
   let unlinkTimer: ReturnType<typeof setTimeout> | undefined;
+  const pendingNumbers = new Set<string>();
+  const queuedNumbers = new Set<string>();
+  let numbersTimer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | null = null;
   const fire = (): void => {
     const w = wake;
@@ -183,9 +233,37 @@ export function startWatcher(
     pendingUnlinks.clear();
     fire();
   };
+  const flushNumbers = (): void => {
+    clearTimeout(numbersTimer);
+    numbersTimer = undefined;
+    for (const absPath of pendingNumbers) {
+      queuedNumbers.add(absPath);
+      queue.push({ kind: 'numbers', absPath });
+    }
+    pendingNumbers.clear();
+    fire();
+  };
+  const refreshNumbers = (absPath: string): void => {
+    if (
+      signal.aborted ||
+      isExcluded(absPath, excluded?.()) ||
+      queuedNumbers.has(absPath) ||
+      isInsideMaildirTmp(absPath)
+    )
+      return;
+    pendingNumbers.add(absPath);
+    if (pendingNumbers.size >= MAX_PENDING_NUMBERS) flushNumbers();
+    else numbersTimer ??= setTimeout(flushNumbers, NUMBERS_REFRESH_WINDOW_MS);
+  };
   const onAbort = (): void => {
     clearUnlinkTimer();
     pendingUnlinks.clear();
+    clearTimeout(numbersTimer);
+    pendingNumbers.clear();
+    queuedNumbers.clear();
+    knownPackages.clear();
+    ordinaryNumbersDirs.clear();
+    retireNumbersMembers.clear();
     fire();
   };
   // The type allowlist is applied HERE, at the event, not in chokidar's
@@ -201,6 +279,20 @@ export function startWatcher(
   const onEvent = (kind: FileEvent['kind']) => (p: string) => {
     // chokidar's `ignored` is not asked again for a folder already watched.
     if (signal.aborted || isExcluded(p, excluded?.())) return;
+    const workbook = numbersPackageAncestor(p, (candidate) => {
+      if (rememberPackage(candidate)) return true;
+      if (kind !== 'unlink') ordinaryNumbersDirs.add(candidate);
+      return (
+        kind === 'unlink' &&
+        knownPackages.has(candidate) &&
+        isNumbersIndexFile(numbersRelativePath(candidate, p))
+      );
+    });
+    if (workbook) {
+      if (isNumbersIndexFile(numbersRelativePath(workbook, p)))
+        refreshNumbers(workbook);
+      return;
+    }
     // A removed mailbox no longer matches the layout. Keep lexical cur/new
     // unlinks and let a short window collect enough to share a directory
     // pass. Non-unlink events still wake the consumer immediately.
@@ -214,6 +306,10 @@ export function startWatcher(
     // mailbox was written first, its own event was filtered; the index's
     // arrival is what admits it.
     const maildir = maildirFileRole(p);
+    if (!maildir && isNumbersPath(p)) {
+      refreshNumbers(p);
+      return;
+    }
     if (kind !== 'unlink' && maildir !== 'message' && hasScratchSuffix(p))
       return;
     if (!maildir && kind === 'add' && p.endsWith('.msf')) {
@@ -236,7 +332,26 @@ export function startWatcher(
     (kind: 'add' | 'unlink') =>
     (p: string): void => {
       if (isExcluded(p, excluded?.())) return;
+      const workbook = numbersPackageAncestor(
+        p,
+        (candidate) =>
+          rememberPackage(candidate) ||
+          (kind === 'unlink' &&
+            knownPackages.has(candidate) &&
+            isNumbersIndexSubpath(numbersRelativePath(candidate, p))),
+      );
+      if (workbook) {
+        if (isNumbersIndexSubpath(numbersRelativePath(workbook, p)))
+          refreshNumbers(workbook);
+      } else if (kind === 'unlink') {
+        ordinaryNumbersDirs.delete(p);
+        if (knownPackages.delete(p)) refreshNumbers(p);
+      } else if (isNumbersPath(p)) {
+        if (rememberPackage(p)) refreshNumbers(p);
+        else ordinaryNumbersDirs.add(p);
+      }
       if (
+        !workbook &&
         MAILDIR_DIRECTORIES.some((name) => name === path.basename(p)) &&
         (kind === 'unlink' || maildirDirectoryRole(p)) &&
         !isInsideMaildirTmp(path.dirname(p))
@@ -307,16 +422,29 @@ export function startWatcher(
       (e?.code === 'EBUSY' || e?.code === 'EPERM') &&
       typeof e.path === 'string' &&
       !recovering.has(e.path) &&
-      (spent.get(e.path) ?? 0) < busy.max &&
-      decideLocalFile(e.path, undefined, maildirFileRole(e.path)).kind ===
-        'index'
-    )
-      probe(e.path, -1);
+      (spent.get(e.path) ?? 0) < busy.max
+    ) {
+      const workbook = numbersPackageAncestor(e.path, rememberPackage);
+      if (
+        workbook
+          ? isNumbersIndexFile(numbersRelativePath(workbook, e.path))
+          : decideLocalFile(e.path, undefined, maildirFileRole(e.path)).kind ===
+            'index'
+      )
+        probe(e.path, -1);
+    }
   });
   signal.addEventListener('abort', onAbort, { once: true });
 
   return {
-    take: () => queue.shift(),
+    take: () => {
+      const event = queue.shift();
+      if (event?.kind !== 'numbers') return event;
+      queuedNumbers.delete(event.absPath);
+      if (retireNumbersMembers.delete(event.absPath))
+        return { ...event, retireMembers: true };
+      return event;
+    },
     wait: (ms) =>
       queue.length > 0 || signal.aborted
         ? Promise.resolve()

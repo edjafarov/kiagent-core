@@ -181,55 +181,67 @@ describe('nested containers in a ZIP', () => {
       );
     });
 
-    it('reindexes saved web pages inside an unchanged v3 ZIP once', async () => {
-      const fixtureDir = path.resolve(
-        __dirname,
-        '../../../core/converter/__tests__/fixtures/formats',
-      );
-      await writeZip(zipPath, {
-        'reading.webarchive': fs.readFileSync(
-          path.join(fixtureDir, 'reading.webarchive'),
-        ),
-        'page.mhtml': fs.readFileSync(
-          path.join(fixtureDir, 'start-root.mhtml'),
-        ),
-      });
-      const id = toAbsPosix(zipPath);
-      const { size, mtimeMs } = fs.statSync(zipPath);
-      const old: LocalFolderCursor = {
-        roots: {
-          [dir]: {
-            completedAt: new Date(Date.now() + 60_000).toISOString(),
+    it.each([3, 4])(
+      'reindexes readable files inside an unchanged v%i ZIP once',
+      async (version) => {
+        const fixtureDir = path.resolve(
+          __dirname,
+          '../../../core/converter/__tests__/fixtures/formats',
+        );
+        await writeZip(zipPath, {
+          'orchard.numbers': fs.readFileSync(
+            path.join(fixtureDir, 'orchard-index.numbers'),
+          ),
+          'reading.webarchive': fs.readFileSync(
+            path.join(fixtureDir, 'reading.webarchive'),
+          ),
+          'page.mhtml': fs.readFileSync(
+            path.join(fixtureDir, 'start-root.mhtml'),
+          ),
+        });
+        const id = toAbsPosix(zipPath);
+        const { size, mtimeMs } = fs.statSync(zipPath);
+        const old: LocalFolderCursor = {
+          roots: {
+            [dir]: {
+              completedAt: new Date(Date.now() + 60_000).toISOString(),
+            },
           },
-        },
-        policyVersion: 9,
-        expansions: {
-          [id]: { state: 'done', kind: 'zip', v: 3, size, mtimeMs },
-        },
-      };
-      const source = session([dir]);
-      const runtime = { converter, scratchDir: scratch };
-      const batches = await collect(pull(source, old, runtime));
-      expect(docs(batches)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            externalId: `${id}#zip:reading.webarchive`,
-            markdown: '# Reading Room\n\nCafé notes.',
-          }),
-          expect.objectContaining({
-            externalId: `${id}#zip:page.mhtml`,
-            markdown: '# Café\n\nPrice: **€5**.',
-          }),
-        ]),
-      );
-      const { cursor } = batches[batches.length - 1];
-      expect(cursor?.expansions?.[id]).toMatchObject({
-        state: 'done',
-        kind: 'zip',
-        v: EXPANDER_VERSION.zip,
-      });
-      expect(docs(await collect(pull(source, cursor, runtime)))).toEqual([]);
-    });
+          policyVersion: 9,
+          expansions: {
+            [id]: { state: 'done', kind: 'zip', v: version, size, mtimeMs },
+          },
+        };
+        const source = session([dir]);
+        const runtime = { converter, scratchDir: scratch };
+        const batches = await collect(pull(source, old, runtime));
+        expect(docs(batches)).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              externalId: `${id}#zip:orchard.numbers`,
+              markdown: expect.stringContaining(
+                '| Café pears | 7 | 3.5 | 24.5 |',
+              ),
+            }),
+            expect.objectContaining({
+              externalId: `${id}#zip:reading.webarchive`,
+              markdown: '# Reading Room\n\nCafé notes.',
+            }),
+            expect.objectContaining({
+              externalId: `${id}#zip:page.mhtml`,
+              markdown: '# Café\n\nPrice: **€5**.',
+            }),
+          ]),
+        );
+        const { cursor } = batches[batches.length - 1];
+        expect(cursor?.expansions?.[id]).toMatchObject({
+          state: 'done',
+          kind: 'zip',
+          v: EXPANDER_VERSION.zip,
+        });
+        expect(docs(await collect(pull(source, cursor, runtime)))).toEqual([]);
+      },
+    );
   });
 
   describe('step by step', () => {

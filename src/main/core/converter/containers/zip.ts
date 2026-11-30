@@ -19,6 +19,7 @@ import {
 import { resolvePathMime } from '@main/sources/local-folder/mime';
 
 import { capMarkdown } from '../formats/limits';
+import { nextZipEntry } from '../formats/zip-parts';
 import { parseDetailed } from '../parsers';
 import { expandEnex } from './enex';
 import { expandKindle, type KindleResume } from './kindle';
@@ -157,31 +158,6 @@ const cursorOf = (zf: yauzl.ZipFile): number | undefined => {
   const c = (zf as unknown as WalkFields).readEntryCursor;
   return typeof c === 'number' ? c : undefined;
 };
-
-const nextEntry = (zf: yauzl.ZipFile): Promise<yauzl.Entry | null> =>
-  new Promise((resolve, reject) => {
-    const done = () => {
-      zf.removeListener('entry', onEntry);
-      zf.removeListener('end', onEnd);
-      zf.removeListener('error', onError);
-    };
-    const onEntry = (e: yauzl.Entry) => {
-      done();
-      resolve(e);
-    };
-    const onEnd = () => {
-      done();
-      resolve(null);
-    };
-    const onError = (e: Error) => {
-      done();
-      reject(e);
-    };
-    zf.on('entry', onEntry);
-    zf.on('end', onEnd);
-    zf.on('error', onError);
-    zf.readEntry();
-  });
 
 /** The member's bytes, or null when it is unreadable or inflates past the
  *  cap — counted as it streams, so a forged size cannot get past it. */
@@ -450,7 +426,7 @@ export async function expandZip(
     for (let i = start; ; i++) {
       const here = cursorOf(zf); // this entry's header offset
       // eslint-disable-next-line no-await-in-loop -- one entry at a time by design
-      const e = await nextEntry(zf);
+      const e = await nextZipEntry(zf);
       if (!e) break;
       if (i < state.index) continue; // the fallback skip scan
       state.index = i + 1;
@@ -647,11 +623,11 @@ export async function extractMember(
   const zf = await open(zipPath);
   let e: yauzl.Entry | null = null;
   try {
-    if (seekTo(zf, n.cd, n.index)) e = await nextEntry(zf);
+    if (seekTo(zf, n.cd, n.index)) e = await nextZipEntry(zf);
     else
       for (let i = 0; i <= n.index; i++) {
         // eslint-disable-next-line no-await-in-loop
-        e = await nextEntry(zf);
+        e = await nextZipEntry(zf);
         if (!e) break;
       }
   } catch (err) {

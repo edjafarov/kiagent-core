@@ -62,7 +62,7 @@ test('a 30 MiB local pdf is a deferred converter row', () => {
 });
 
 test('exports the bytes-aware policy', () => {
-  assert.equal(sdk.FILE_POLICY_VERSION, 11);
+  assert.equal(sdk.FILE_POLICY_VERSION, 12);
   assert.equal(sdk.MAX_FETCH_BYTES, 100 * 1024 * 1024);
   assert.deepEqual(
     sdk.decideFileIndexing({
@@ -192,4 +192,39 @@ test('opaque Maildir delivery names route to email only with a local layout matc
   });
   assert.equal(sdk.newlyAdmitted(file, 10), true);
   assert.equal(sdk.newlyAdmitted(file, 11), false);
+});
+
+test('admits flat Numbers workbooks including generic ZIP MIME', () => {
+  for (const [profile, filename, mime, maxBytes] of [
+    ['local-folder', 'orchard.NUMBERS', 'application/zip', sdk.MAX_LOCAL_BINARY_BYTES],
+    ['cloud-drive', 'orchard.numbers', 'application/octet-stream', sdk.MAX_CLOUD_BINARY_BYTES],
+    ['cloud-drive', 'orchard', 'application/vnd.apple.numbers', sdk.MAX_CLOUD_BINARY_BYTES],
+  ]) {
+    const file = { profile, filename, mime, sizeBytes: maxBytes };
+    assert.deepEqual(decideFileIndexing(file), {
+      kind: 'index',
+      pipeline: 'converter',
+      bytes: 'eager',
+    });
+    assert.deepEqual(decideFileIndexing({ ...file, sizeBytes: maxBytes + 1 }), {
+      kind: 'index',
+      pipeline: 'converter',
+      bytes: 'none',
+    });
+    assert.equal(sdk.newlyAdmitted(file, 11), true);
+    assert.equal(sdk.newlyAdmitted(file, 12), false);
+  }
+});
+
+test('recovers MIME-only converter files from the version before admission', () => {
+  for (const [mime, version] of [
+    ['multipart/related; boundary=example', 9],
+    ['application/x-webarchive', 10],
+    ['application/vnd.apple.numbers', 12],
+  ]) {
+    const file = { profile: 'cloud-drive', filename: 'Export', mime, sizeBytes: 100 };
+    assert.equal(sdk.newlyAdmitted(file, version - 1), true);
+    assert.equal(sdk.newlyAdmitted(file, version), false);
+    assert.equal(sdk.newlyAdmitted(file, sdk.FILE_POLICY_VERSION), false);
+  }
 });

@@ -1,2 +1,3 @@
 sample.doc: generated 2026-10-13 with macOS textutil (-convert doc) from text written for this test. No third-party content.
 reading.webarchive: generated 2026-11-30 with macOS WebKit's WebArchive API from original HTML and a CSS subresource at example.test URLs. No third-party content.
+orchard-index.numbers was saved by Apple Numbers on macOS on 2026-11-30 from an original test workbook. Its Inventory sheet contains Café pears, 7, 3.5 and =B2*C2. Its Notes sheet contains ORCHARD and true. The fixture retains only the original Index/**/*.iwa members. The workbook contains no third-party content.

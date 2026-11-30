@@ -21,6 +21,13 @@ import {
   type MaildirRole,
 } from './maildir';
 import { resolvePathMime } from './mime';
+import {
+  inspectNumbersPackage,
+  isNumbersPackage,
+  numbersPackageAncestor,
+  readNumbersPackage,
+  type NumbersPackage,
+} from './numbers-package';
 import type { LocalFileItem } from './to-document';
 
 /** The container kind of a local path the policy routes to `container`,
@@ -85,6 +92,8 @@ export interface ScannedEntry {
   absPath: string;
   stats: fs.Stats;
   maildir?: MaildirRole;
+  numbers?: NumbersPackage;
+  legacyNumbersMember?: boolean;
 }
 
 /**
@@ -109,15 +118,13 @@ export const MAX_BATCH_READ_BYTES = 64 * 1024 * 1024; // 64 MiB
  * never reach here, since `walkRoot` already filters those out).
  */
 export function entryReadCost(entry: ScannedEntry): number {
-  const decision = decideLocalFile(
-    entry.absPath,
-    entry.stats.size,
-    entry.maildir,
-  );
+  if (entry.legacyNumbersMember) return 0;
+  const size = entry.numbers?.readCost ?? entry.stats.size;
+  const decision = decideLocalFile(entry.absPath, size, entry.maildir);
   if (decision.kind !== 'index' || decision.bytes !== 'eager') return 0;
   return decision.pipeline === 'inline-text' ||
     decision.pipeline === 'converter'
-    ? entry.stats.size
+    ? size
     : 0;
 }
 
@@ -201,10 +208,16 @@ function typeUnknown(d: fs.Dirent): boolean {
 interface ScanMode {
   mirror?: boolean;
   recoverMaildir?: boolean;
+  recoverNumbers?: boolean;
   onMaildir?: (mailbox: string) => void;
   directFilesOnly?: boolean;
 }
-type WalkedPath = { absPath: string; maildir: MaildirRole };
+type WalkedPath = {
+  absPath: string;
+  maildir: MaildirRole;
+  packageDir?: true;
+  legacyNumbersMember?: boolean;
+};
 
 /**
  * Every path under `rootPath` that could be a document, depth-first and
@@ -240,26 +253,52 @@ async function* scanPaths(
   const inTemporary = tmp !== null;
   if (tmp) mode.onMaildir?.(path.dirname(tmp));
   if (inTemporary && !mode.recoverMaildir) return;
-  const open: Array<{ dir: fs.Dir; maildir: MaildirRole }> = [];
-  const descend = async (dir: string, temporary: boolean): Promise<void> => {
+  let rootInsidePackage = false;
+  if (!mode.mirror) {
+    const ancestor = numbersPackageAncestor(root);
+    const rootIsPackage = !ancestor && isNumbersPackage(root);
+    if (rootIsPackage && decideLocalFile(root).kind === 'index')
+      yield {
+        absPath: toAbsPosix(root),
+        maildir: inTemporary ? 'temporary' : null,
+        packageDir: true,
+      };
+    rootInsidePackage = Boolean(ancestor) || rootIsPackage;
+    if (rootInsidePackage && !mode.recoverNumbers) return;
+  }
+  const open: Array<{
+    dir: fs.Dir;
+    maildir: MaildirRole;
+    legacyNumbersMember: boolean;
+  }> = [];
+  const descend = async (
+    dir: string,
+    temporary: boolean,
+    legacyNumbersMember: boolean,
+  ): Promise<void> => {
     const maildir = mode.mirror
       ? null
       : temporary
         ? 'temporary'
         : maildirDirectoryRole(dir);
-    if (maildir && !temporary) mode.onMaildir?.(path.dirname(dir));
+    if (maildir && !temporary && !legacyNumbersMember)
+      mode.onMaildir?.(path.dirname(dir));
     if (maildir === 'temporary' && !mode.recoverMaildir) return;
     try {
-      open.push({ dir: await fs.promises.opendir(dir), maildir });
+      open.push({
+        dir: await fs.promises.opendir(dir),
+        maildir,
+        legacyNumbersMember,
+      });
     } catch {
       // unreadable or vanished — skipped, as suppressErrors did
       if (trouble) trouble.incomplete = true;
     }
   };
-  await descend(root, inTemporary);
+  await descend(root, inTemporary, rootInsidePackage);
   try {
     while (open.length > 0) {
-      const { dir, maildir } = open[open.length - 1];
+      const { dir, maildir, legacyNumbersMember } = open[open.length - 1];
       let dirent: fs.Dirent | null;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -295,8 +334,18 @@ async function* scanPaths(
           isExcluded(absPath, excluded)
         )
           continue;
-        // eslint-disable-next-line no-await-in-loop
-        await descend(absPath, maildir === 'temporary');
+        if (!mode.mirror && !legacyNumbersMember && isNumbersPackage(absPath)) {
+          if (decideLocalFile(absPath).kind === 'index')
+            yield {
+              absPath: toAbsPosix(absPath),
+              maildir: maildir === 'temporary' ? maildir : null,
+              packageDir: true,
+            };
+          if (mode.recoverNumbers)
+            await descend(absPath, maildir === 'temporary', true);
+        } else {
+          await descend(absPath, maildir === 'temporary', legacyNumbersMember);
+        }
       } else if (
         isFile &&
         !EXCLUDED.file(dirent.name, maildir === 'message') &&
@@ -310,6 +359,7 @@ async function* scanPaths(
         yield {
           absPath: path.sep === '/' ? absPath : toAbsPosix(absPath),
           maildir,
+          ...(legacyNumbersMember ? { legacyNumbersMember: true } : {}),
         };
       }
     }
@@ -345,16 +395,29 @@ async function* scanRoot(
   excluded: ExcludedDirs | undefined,
   mode: ScanMode,
 ): AsyncGenerator<ScannedEntry> {
-  for await (const { absPath, maildir } of scanPaths(
-    rootPath,
-    trouble,
-    excluded,
-    mode,
-  )) {
+  for await (const {
+    absPath,
+    maildir,
+    packageDir,
+    legacyNumbersMember,
+  } of scanPaths(rootPath, trouble, excluded, mode)) {
     let stats: fs.Stats;
     try {
       // eslint-disable-next-line no-await-in-loop
       stats = await fs.promises.lstat(absPath);
+      if (packageDir && stats.isDirectory()) {
+        if (maildir === 'temporary') {
+          yield { absPath, stats, maildir };
+          continue;
+        }
+        const numbers = await inspectNumbersPackage(
+          absPath,
+          stats,
+          (candidate) => isExcluded(candidate, excluded),
+        );
+        if (numbers) yield { absPath, stats, numbers };
+        continue;
+      }
     } catch (e) {
       // Vanished since the directory was read — or unstat-able (a directory
       // listable but not searchable), which hides the file.
@@ -366,7 +429,12 @@ async function* scanRoot(
       stats.isFile() &&
       decideLocalFile(absPath, stats.size, policyRole).kind === 'index'
     )
-      yield { absPath, stats, ...(maildir ? { maildir } : {}) };
+      yield {
+        absPath,
+        stats,
+        ...(maildir ? { maildir } : {}),
+        ...(legacyNumbersMember ? { legacyNumbersMember: true } : {}),
+      };
   }
 }
 
@@ -380,7 +448,7 @@ export function walkRoot(
 }
 
 /** The shared leader treats each legacy eligible entry as a physical file.
- * Local Maildir indexing exclusions must not trigger peer tombstones. */
+ * Local package and Maildir boundaries do not apply to peer file transfer. */
 export function walkMirrorRoot(
   rootPath: string,
   trouble: WalkTrouble,
@@ -463,9 +531,11 @@ export function toAbsPosix(absPath: string): string {
 export async function buildItem(
   absPath: string,
   stats: fs.Stats,
-  maildir: MaildirRole = null,
+  maildir?: MaildirRole,
+  numbers?: NumbersPackage,
 ): Promise<LocalFileItem | ContainerMarker | null> {
-  const decision = decideLocalFile(absPath, stats.size, maildir);
+  const size = numbers?.size ?? stats.size;
+  const decision = decideLocalFile(absPath, numbers?.readCost ?? size, maildir);
   if (decision.kind === 'ignore') return null;
   if (decision.pipeline === 'container') {
     const kind = containerOf(absPath);
@@ -480,8 +550,9 @@ export async function buildItem(
       : path.extname(absPath).slice(1).toLowerCase();
   const mt =
     maildir === 'message' ? 'message/rfc822' : resolvePathMime(absPath);
-  const { size } = stats;
-  const mtimeIso = stats.mtime.toISOString();
+  const mtimeIso = numbers
+    ? new Date(numbers.mtimeMs).toISOString()
+    : stats.mtime.toISOString();
   const createdIso = fileCreatedIso(stats);
 
   let markdownText: string | null = null;
@@ -501,7 +572,9 @@ export async function buildItem(
       decision.bytes === 'eager' &&
       decision.pipeline === 'converter'
     ) {
-      const bytes = await fs.promises.readFile(absPath);
+      const bytes = numbers
+        ? await readNumbersPackage(absPath, numbers)
+        : await fs.promises.readFile(absPath);
       binary = {
         bytes: new Uint8Array(bytes),
         mime: mt,

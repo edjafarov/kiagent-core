@@ -18,6 +18,7 @@ import { isWithinLocalPath } from '@main/local-paths';
 import {
   FILE_POLICY_VERSION,
   MAILDIR_POLICY_VERSION,
+  NUMBERS_POLICY_VERSION,
   newlyAdmitted,
 } from '@shared/file-indexability';
 
@@ -60,6 +61,13 @@ import {
   missingMaildirDeliveries,
 } from './maildir';
 import {
+  inspectNumbersPackage,
+  isNumbersPackage,
+  isNumbersPath,
+  numbersPackageAncestor,
+  readNumbersPackage,
+} from './numbers-package';
+import {
   BATCH_SIZE,
   MAX_BATCH_READ_BYTES,
   buildItem,
@@ -75,7 +83,7 @@ import {
   type WalkTrouble,
 } from './scanner';
 import { toDocument, type LocalFolderItem } from './to-document';
-import { startWatcher, type FileEvent } from './watch';
+import { startWatcher, type FileEvent, type NumbersEvent } from './watch';
 
 export const descriptor: SourceDescriptor = {
   id: 'local-folder',
@@ -244,16 +252,28 @@ async function buildBatch(
 ): Promise<{ items: LocalFolderItem[]; deletions: ExternalRef[] }> {
   const built = await Promise.all(
     entries.map((e) =>
-      e.maildir === 'temporary'
+      e.legacyNumbersMember || e.maildir === 'temporary'
         ? null
-        : buildItem(e.absPath, e.stats, e.maildir),
+        : buildItem(e.absPath, e.stats, e.maildir, e.numbers),
     ),
   );
   const items: LocalFolderItem[] = [];
   const deletions: ExternalRef[] = [];
   built.forEach((item, index) => {
-    const { absPath, stats, maildir } = entries[index];
+    const { absPath, stats, legacyNumbersMember, maildir } = entries[index];
     const externalId = toAbsPosix(absPath);
+    if (legacyNumbersMember) {
+      // Retire old previews and container children before reconcile's broad
+      // disappearance guard can mistake an upgrade for a missing volume.
+      replaceRecord(exps, externalId, null, scratchDir);
+      deletions.push({ externalId, type: 'file' });
+      if (maildir === 'message')
+        deletions.push({
+          externalId: maildirExternalId(absPath),
+          type: 'file',
+        });
+      return;
+    }
     if (maildir === 'message' && recoverMaildir)
       deletions.push(
         ...retireLegacyMaildir(
@@ -283,6 +303,54 @@ async function buildBatch(
     }
   });
   return { items, deletions };
+}
+
+async function* retireNumbersPackageMembers(
+  absPath: string,
+  exps: Record<string, Expansion>,
+  signal: AbortSignal,
+  scratchDir?: string,
+  excluded?: ExcludedDirs,
+): AsyncGenerator<ExternalRef[]> {
+  async function* legacyMembers() {
+    for await (const entry of walkRoot(absPath, undefined, excluded, {
+      recoverNumbers: true,
+    })) {
+      if (signal.aborted) return;
+      if (entry.legacyNumbersMember) yield entry;
+    }
+  }
+  for await (const members of chunkBySize(
+    legacyMembers(),
+    BATCH_SIZE,
+    Infinity,
+    () => 0,
+  )) {
+    if (signal.aborted) return;
+    const { deletions } = await buildBatch(members, absPath, exps, scratchDir);
+    if (deletions.length > 0) yield deletions;
+  }
+
+  // A prior archive can already have disappeared from disk. Its cursor
+  // record still identifies the row and its expansion children.
+  const packageId = toAbsPosix(absPath);
+  let stale: ExternalRef[] = [];
+  for (const id of Object.keys(exps)) {
+    if (signal.aborted) return;
+    if (
+      id === packageId ||
+      !isWithinLocalPath(id, packageId) ||
+      isExcluded(id, excluded)
+    )
+      continue;
+    replaceRecord(exps, id, null, scratchDir);
+    stale.push({ externalId: id, type: 'file' });
+    if (stale.length === BATCH_SIZE) {
+      yield stale;
+      stale = [];
+    }
+  }
+  if (stale.length > 0) yield stale;
 }
 
 /** The legacy path and the delivery ID differ. Archive the old row and any
@@ -566,6 +634,7 @@ async function* incrementalRescanRoot(
 > {
   const sinceMs = Date.parse(since.completedAt);
   const recoverMaildir = fromVersion < MAILDIR_POLICY_VERSION;
+  const recoverNumbers = fromVersion < NUMBERS_POLICY_VERSION;
   const visited = new Set<string>();
   const previousMaildirs = new Set(since.maildirs);
   const maildirs = new Set<string>();
@@ -573,9 +642,10 @@ async function* incrementalRescanRoot(
   async function* changed(): AsyncGenerator<ScannedEntry> {
     for await (const e of walkRoot(root, trouble, excluded, {
       recoverMaildir,
+      recoverNumbers,
       onMaildir: (mailbox) => maildirs.add(path.resolve(mailbox)),
     })) {
-      if (e.maildir === 'temporary') {
+      if (e.maildir === 'temporary' || e.legacyNumbersMember) {
         yield e; // retire rows that the legacy scanner indexed in tmp
         continue;
       }
@@ -600,15 +670,20 @@ async function* incrementalRescanRoot(
         if (noteContainer(exps[id], kind, at) !== exps[id]) yield e;
         continue;
       }
-      const touched =
-        Math.max(e.stats.mtime.getTime(), e.stats.ctime.getTime()) > sinceMs;
+      const touched = e.numbers
+        ? Math.trunc(Math.max(e.numbers.mtimeMs, e.numbers.ctimeMs)) > sinceMs
+        : Math.max(e.stats.mtime.getTime(), e.stats.ctime.getTime()) > sinceMs;
       // After a FILE_POLICY_VERSION bump, also files the previous policy
       // ignored or parsed under a different policy. Avoid re-reading eager
       // files that were already indexed correctly.
       if (
         touched ||
         newlyAdmitted(
-          localCandidate(e.absPath, e.stats.size, e.maildir),
+          localCandidate(
+            e.absPath,
+            e.numbers?.readCost ?? e.stats.size,
+            e.maildir,
+          ),
           fromVersion,
         )
       )
@@ -841,7 +916,7 @@ export async function* pull(
       if (ev) {
         progressed = true;
         const excluded = deps.excluded?.();
-        const inMaildirScope = (candidate: string): boolean =>
+        const inLocalScope = (candidate: string): boolean =>
           rootOf(candidate) !== undefined && !isExcluded(candidate, excluded);
         let batch: Batch<LocalFolderCursor, LocalFolderItem> | null = null;
         if (ev.kind === 'maildir-layout') {
@@ -891,7 +966,7 @@ export async function* pull(
             working,
             exps,
             scratchDir,
-            inMaildirScope,
+            inLocalScope,
             session.signal,
           );
         } else if (!isExcluded(ev.absPath, excluded)) {
@@ -901,9 +976,31 @@ export async function* pull(
             working,
             exps,
             scratchDir,
-            maildirFileRole(ev.absPath),
-            inMaildirScope,
+            ev.kind === 'numbers' ? null : maildirFileRole(ev.absPath),
+            inLocalScope,
           );
+        }
+        if (session.signal.aborted) return;
+        if (
+          batch &&
+          ev.kind === 'numbers' &&
+          ev.retireMembers &&
+          isNumbersPackage(ev.absPath)
+        ) {
+          for await (const deletions of retireNumbersPackageMembers(
+            ev.absPath,
+            exps,
+            session.signal,
+            scratchDir,
+            excluded,
+          )) {
+            yield {
+              phase: 'live',
+              items: [],
+              deletions,
+              cursor: withExpansions(working, exps),
+            };
+          }
         }
         if (session.signal.aborted) return;
         if (batch) {
@@ -952,7 +1049,7 @@ async function maildirUnlinkBatch(
   cursor: LocalFolderCursor,
   exps: Record<string, Expansion>,
   scratchDir: string | undefined,
-  inMaildirScope: (candidate: string) => boolean,
+  inLocalScope: (candidate: string) => boolean,
   signal: AbortSignal,
 ): Promise<Batch<LocalFolderCursor, LocalFolderItem> | null> {
   const observedAt = new Date().toISOString();
@@ -965,7 +1062,7 @@ async function maildirUnlinkBatch(
       .filter(({ role }) => role === 'message')
       .map(({ absPath }) => absPath),
     (p) =>
-      inMaildirScope(p) &&
+      inLocalScope(p) &&
       decideLocalFile(p, undefined, 'message').kind === 'index',
     signal,
   );
@@ -1015,19 +1112,22 @@ async function maildirUnlinkBatch(
  * record and deletes the row, which archives the children.
  */
 async function eventBatch(
-  ev: FileEvent,
+  ev: FileEvent | NumbersEvent,
   rootOf: (absPath: string) => string | undefined,
   cursor: LocalFolderCursor,
   exps: Record<string, Expansion>,
   scratchDir: string | undefined,
   maildir: ReturnType<typeof maildirFileRole>,
-  inMaildirScope: (candidate: string) => boolean,
+  inLocalScope: (candidate: string) => boolean,
 ): Promise<
   | (Batch<LocalFolderCursor, LocalFolderItem> & { cursor: LocalFolderCursor })
   | null
 > {
   const externalId = toAbsPosix(ev.absPath);
   const root = rootOf(ev.absPath);
+  const numbersEvent = ev.kind === 'numbers';
+  if (numbersEvent && (!root || decideLocalFile(ev.absPath).kind === 'ignore'))
+    return null;
   const advanced = root
     ? advanceCursor(cursor, root, new Date().toISOString())
     : cursor;
@@ -1042,20 +1142,32 @@ async function eventBatch(
       cursor: advanced,
     };
   }
-  let item: Awaited<ReturnType<typeof buildItem>>;
-  let stats: fs.Stats;
+  let item: Awaited<ReturnType<typeof buildItem>> = null;
+  let stats: fs.Stats | undefined;
   try {
     stats = await fs.promises.lstat(ev.absPath);
-    if (!stats.isFile()) return null;
-    item = await buildItem(ev.absPath, stats, maildir);
-  } catch {
-    // File vanished between the fs event and the stat — a matching unlink
-    // event will follow if it was really removed; skip for now.
-    return null;
+    if (stats.isFile()) item = await buildItem(ev.absPath, stats, maildir);
+    else if (!numbersEvent) return null;
+    else if (stats.isDirectory()) {
+      const numbers = await inspectNumbersPackage(
+        ev.absPath,
+        stats,
+        (candidate) => !inLocalScope(candidate),
+      );
+      if (numbers) item = await buildItem(ev.absPath, stats, null, numbers);
+    }
+  } catch (e) {
+    // Package refreshes also stand in for a directory's unlink event.
+    if (
+      !numbersEvent ||
+      stats ||
+      (e as NodeJS.ErrnoException).code !== 'ENOENT'
+    )
+      return null;
   }
   if (item && 'container' in item) {
     // Outside every root (R5's stray event): nothing to expand into.
-    if (!root) return null;
+    if (!root || !stats) return null;
     replaceRecord(
       exps,
       externalId,
@@ -1090,7 +1202,7 @@ async function eventBatch(
     };
   }
   const retired = item.maildir
-    ? retireLegacyMaildir(ev.absPath, inMaildirScope, exps, scratchDir)
+    ? retireLegacyMaildir(ev.absPath, inLocalScope, exps, scratchDir)
     : [];
   return {
     phase: 'live',
@@ -1124,12 +1236,39 @@ export async function fetchBytes(
   const absPathRaw = doc.metadata?.absPath;
   if (typeof absPathRaw !== 'string') return null;
   const absPath = path.resolve(absPathRaw);
-  if (!rootPaths.some((root) => isWithinLocalPath(absPath, root))) return null;
-  // A shared folder's files are another source's: no bytes from here.
-  if (isExcluded(absPath, excluded)) return null;
+  const root = rootPaths.find((candidate) =>
+    isWithinLocalPath(absPath, candidate),
+  );
+  if (!root || isExcluded(absPath, excluded) || numbersPackageAncestor(absPath))
+    return null;
   try {
+    const maildir = maildirFileRole(absPath);
+    const numbersPath = isNumbersPath(absPath) && maildir !== 'message';
+    if (numbersPath) {
+      const realRoot = await fs.promises.realpath(root);
+      if (
+        (await fs.promises.realpath(absPath)) !==
+        path.resolve(realRoot, path.relative(root, absPath))
+      )
+        return null;
+      if (decideLocalFile(absPath).kind === 'ignore') return null;
+      const stats = await fs.promises.lstat(absPath);
+      if (stats.isDirectory()) {
+        const workbook = await inspectNumbersPackage(
+          absPath,
+          stats,
+          (candidate) => isExcluded(candidate, excluded),
+        );
+        if (!workbook) return null;
+        const decision = decideLocalFile(absPath, workbook.readCost, maildir);
+        return decision.kind === 'index' && decision.bytes === 'eager'
+          ? await readNumbersPackage(absPath, workbook)
+          : null;
+      }
+      if (!stats.isFile()) return null;
+    }
     const stat = await fs.promises.stat(absPath);
-    const d = decideLocalFile(absPath, stat.size, maildirFileRole(absPath));
+    const d = decideLocalFile(absPath, stat.size, maildir);
     if (d.kind === 'ignore' || d.bytes === 'none') return null;
     return new Uint8Array(await fs.promises.readFile(absPath));
   } catch {

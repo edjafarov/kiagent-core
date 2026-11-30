@@ -61,7 +61,8 @@ export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
 export const MAILDIR_POLICY_VERSION = 11;
-export const FILE_POLICY_VERSION = 11;
+export const NUMBERS_POLICY_VERSION = 12;
+export const FILE_POLICY_VERSION = NUMBERS_POLICY_VERSION;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -88,6 +89,7 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   // v8 promotes My Clippings.txt to a container. Containers re-emit on a bump.
   9: new Set(['mht', 'mhtml']),
   10: new Set(['webarchive']),
+  [NUMBERS_POLICY_VERSION]: new Set(['numbers']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -243,6 +245,13 @@ const ODS_MIME = 'application/vnd.oasis.opendocument.spreadsheet';
 const ODP_MIME = 'application/vnd.oasis.opendocument.presentation';
 export const MHTML_MIME = 'multipart/related';
 export const WEBARCHIVE_MIME = 'application/x-webarchive';
+export const NUMBERS_MIME = 'application/vnd.apple.numbers';
+
+const MIME_ADMITTED_SINCE: Record<string, number> = {
+  [MHTML_MIME]: 9,
+  [WEBARCHIVE_MIME]: 10,
+  [NUMBERS_MIME]: NUMBERS_POLICY_VERSION,
+};
 
 // What the local source hands to the engine converter (local-folder/mime.ts
 // re-exports it as BINARY_PARSEABLE_MIMES). The cloud set is SMALLER: no
@@ -251,6 +260,7 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   'text/html',
   MHTML_MIME,
   WEBARCHIVE_MIME,
+  NUMBERS_MIME,
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -381,6 +391,14 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
       base.toLowerCase() === KINDLE_CLIPPINGS_BASENAME)
   )
     return { kind: 'index', pipeline: 'container', bytes: 'none' };
+  // Providers can report a modern Numbers workbook as application/zip.
+  if (ext === 'numbers' || mime === NUMBERS_MIME) {
+    return docCap(
+      size,
+      local ? MAX_LOCAL_BINARY_BYTES : MAX_CLOUD_BINARY_BYTES,
+      'converter',
+    );
+  }
   // 3. Archives, at every size, on both profiles. The extension test is the
   //    backstop for a generic or missing provider MIME.
   if (ARCHIVE_EXTENSIONS.has(ext) || ARCHIVE_MIMES.has(mime)) {
@@ -490,16 +508,11 @@ export function newlyAdmitted(
   const d = decideFileIndexing(c);
   if (d.kind === 'ignore') return false;
   if (d.bytes !== 'eager') return true;
+  if (c.profile === 'local-folder' && c.maildir)
+    return fromVersion < MAILDIR_POLICY_VERSION;
   if (
-    fromVersion < MAILDIR_POLICY_VERSION &&
-    c.profile === 'local-folder' &&
-    c.maildir
-  )
-    return true;
-  if (
-    fromVersion < 10 &&
     d.pipeline === 'converter' &&
-    normalizedMime(c.mime) === WEBARCHIVE_MIME
+    fromVersion < (MIME_ADMITTED_SINCE[normalizedMime(c.mime)] ?? 0)
   )
     return true;
   const ext = extension(typeof c.filename === 'string' ? c.filename : '');

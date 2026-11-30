@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import JSZip from 'jszip';
+
 import type {
   Account,
   AuthChannel,
@@ -26,8 +28,15 @@ import {
   MAX_LOCAL_BINARY_BYTES,
 } from '@shared/file-indexability';
 
+import { parse } from '../../../core/converter/parsers';
 import { createConverter } from '../../../core/engine/convert';
-import { BATCH_SIZE, buildItem, chunk, walkMirrorRoot } from '../scanner';
+import {
+  BATCH_SIZE,
+  buildItem,
+  chunk,
+  countFiles as countLocalFiles,
+  walkMirrorRoot,
+} from '../scanner';
 import {
   connect,
   createLocalFolderSource,
@@ -1103,6 +1112,305 @@ describe('live watcher (pull after the scan)', () => {
 
     jest.dontMock('chokidar');
     jest.resetModules();
+  });
+});
+
+describe('Numbers packages', () => {
+  const nativeIndex = fs.readFileSync(
+    path.join(
+      __dirname,
+      '../../../core/converter/__tests__/fixtures/formats/orchard-index.numbers',
+    ),
+  );
+
+  it('leaves ordinary files inside a folder with a .numbers suffix indexable', async () => {
+    const dir = mkTmpDir();
+    const folder = path.join(dir, 'Project.numbers');
+    const note = writeFile(folder, 'Index/notes.txt', 'Planning note');
+    const sheet = writeFile(folder, 'budget.csv', 'Week,Cost\n1,2');
+    const ids = [note, sheet].map(toExternalId).sort();
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const items = (await collect(pull(session, null))).flatMap(fileItems);
+      expect(items.map((item) => item.externalId).sort()).toEqual(ids);
+      expect(await countLocalFiles(dir)).toEqual({ count: 2, capped: false });
+      expect(
+        (await collect(reconcile(session)))
+          .flat()
+          .map((ref) => ref.externalId)
+          .sort(),
+      ).toEqual(ids);
+      const doc = toDocument(
+        items.find((item) => item.absPath === toExternalId(note))!,
+      ) as Parameters<typeof fetchBytes>[1];
+      expect(Buffer.from((await fetchBytes(session, doc))!).toString()).toBe(
+        'Planning note',
+      );
+      const older: LocalFolderCursor = {
+        roots: {
+          [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+        },
+        policyVersion: 11,
+      };
+      expect(
+        (await collect(pull(session, older))).flatMap((b) => b.deletions ?? []),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps generic index.xml and Index.zip names from hiding ordinary documents', async () => {
+    const dir = mkTmpDir();
+    const plain = path.join(dir, 'Plain.numbers');
+    const note = writeFile(plain, 'notes.txt', 'Planning note');
+    writeFile(plain, 'index.xml', '<project>Generic index</project>');
+    const index = await new JSZip()
+      .file('readme.txt', 'Generic archive')
+      .generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(path.join(plain, 'Index.zip'), index);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      expect(
+        (await collect(pull(session, null)))
+          .flatMap(fileItems)
+          .map((item) => item.externalId),
+      ).toContain(toExternalId(note));
+      expect(
+        (await collect(reconcile(session))).flat().map((ref) => ref.externalId),
+      ).toContain(toExternalId(note));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['direct IWA', 'Index.zip'])(
+    'retires indexed previews and archives when the %s layout arrives',
+    async (layout) => {
+      const dir = mkTmpDir();
+      const workbook = path.join(dir, 'Orchard.numbers');
+      fs.mkdirSync(workbook);
+      const ordinary = await new JSZip()
+        .file('note.txt', 'Previously indexed ZIP child')
+        .generateAsync({ type: 'nodebuffer' });
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 8_000);
+      const session = makeSession([dir], controller.signal, true);
+      const it = pull(session, null)[Symbol.asyncIterator]();
+      try {
+        await pastScan({ [Symbol.asyncIterator]: () => it });
+        await sleep(600);
+        const previewId = toExternalId(
+          writeFile(workbook, 'preview.png', 'Image preview'),
+        );
+        const archive = path.join(workbook, 'archive.zip');
+        const archiveId = toExternalId(archive);
+        fs.writeFileSync(archive, ordinary);
+        let previewIndexed = false;
+        let archiveIndexed = false;
+        for (
+          let batch = await it.next();
+          !batch.done;
+          batch = await it.next()
+        ) {
+          previewIndexed ||= fileItems(batch.value).some(
+            (item) => item.externalId === previewId,
+          );
+          archiveIndexed ||=
+            batch.value.cursor?.expansions?.[archiveId]?.state === 'done';
+          if (previewIndexed && archiveIndexed) break;
+        }
+        expect(previewIndexed).toBe(true);
+        expect(archiveIndexed).toBe(true);
+        if (layout === 'Index.zip') {
+          fs.writeFileSync(path.join(workbook, 'Index.zip'), nativeIndex);
+        } else {
+          const parts = await JSZip.loadAsync(nativeIndex);
+          await Promise.all(
+            Object.values(parts.files).map(async (entry) => {
+              if (entry.dir) return;
+              const output = path.join(workbook, entry.name);
+              fs.mkdirSync(path.dirname(output), { recursive: true });
+              fs.writeFileSync(output, await entry.async('nodebuffer'));
+            }),
+          );
+        }
+        const deleted = new Set<string>();
+        let workbookIndexed = false;
+        for (
+          let batch = await it.next();
+          !batch.done;
+          batch = await it.next()
+        ) {
+          batch.value.deletions?.forEach((ref) => deleted.add(ref.externalId));
+          if (
+            fileItems(batch.value).some(
+              (item) => item.externalId === toExternalId(workbook),
+            )
+          ) {
+            workbookIndexed = true;
+            expect(batch.value.cursor?.expansions?.[archiveId]).toBeUndefined();
+            break;
+          }
+        }
+        expect(workbookIndexed).toBe(true);
+        expect(deleted).toContain(previewId);
+        expect(deleted).toContain(archiveId);
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
+        await it.return?.();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    12_000,
+  );
+
+  it('indexes one workbook and keeps mirror entries physical', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Orchard.numbers');
+    const preview = writeFile(workbook, 'preview.png', 'image');
+    const index = path.join(workbook, 'Index.zip');
+    fs.writeFileSync(index, nativeIndex);
+    const { size, mtimeMs } = fs.statSync(index);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const start: LocalFolderCursor = {
+        roots: {
+          [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+        },
+        policyVersion: 11,
+        expansions: {
+          [toExternalId(index)]: {
+            state: 'done',
+            kind: 'zip',
+            v: 4,
+            size,
+            mtimeMs,
+          },
+        },
+      };
+      const batches = await collect(pull(session, start));
+      expect(batches.flatMap((batch) => batch.deletions ?? [])).toEqual(
+        expect.arrayContaining(
+          [preview, index].map((absPath) => ({
+            externalId: toExternalId(absPath),
+            type: 'file',
+          })),
+        ),
+      );
+      const { cursor } = batches[batches.length - 1];
+      expect(cursor?.expansions?.[toExternalId(index)]).toBeUndefined();
+      expect(await collect(pull(session, cursor))).toEqual([]);
+      const items = batches.flatMap(fileItems);
+      expect(items.map((item) => item.externalId)).toEqual([
+        toExternalId(workbook),
+      ]);
+      expect(await countLocalFiles(dir)).toEqual({ count: 1, capped: false });
+      expect((await collect(reconcile(session))).flat()).toEqual([
+        { externalId: toExternalId(workbook), type: 'file' },
+      ]);
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      const bytes = await fetchBytes(session, doc);
+      expect(Buffer.from(bytes!)).toEqual(nativeIndex);
+      expect(await parse(bytes!, items[0].mime, 'Orchard.numbers')).toContain(
+        '24.5',
+      );
+      const physical = await collect(
+        walkMirrorRoot(dir, { incomplete: false }),
+      );
+      expect(physical.map((entry) => entry.absPath).sort()).toEqual(
+        [toExternalId(preview), toExternalId(index)].sort(),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an oversized Numbers package findable by name without reading its index', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Large.numbers');
+    const index = writeFile(workbook, 'Index/Document.iwa', 'placeholder');
+    fs.truncateSync(index, MAX_LOCAL_BINARY_BYTES + 1);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const items = (await collect(pull(session, null))).flatMap(fileItems);
+      expect(items).toEqual([
+        expect.objectContaining({
+          externalId: toExternalId(workbook),
+          size: MAX_LOCAL_BINARY_BYTES + 1,
+          binary: null,
+        }),
+      ]);
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      expect(await fetchBytes(session, doc)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not follow a linked index or emit previews as a fallback', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Linked.numbers');
+    const outside = mkTmpDir();
+    fs.writeFileSync(path.join(outside, 'Index.zip'), nativeIndex);
+    writeFile(workbook, 'preview.png', 'image');
+    fs.symlinkSync(
+      path.join(outside, 'Index.zip'),
+      path.join(workbook, 'Index.zip'),
+    );
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      expect((await collect(pull(session, null))).flatMap(fileItems)).toEqual(
+        [],
+      );
+      expect(await countLocalFiles(dir)).toEqual({ count: 0, capped: false });
+      expect(
+        await fetchBytes(session, {
+          metadata: { absPath: workbook },
+        } as unknown as Parameters<typeof fetchBytes>[1]),
+      ).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rescans and refetches an index edited inside a directory package', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Orchard.numbers');
+    const zip = await JSZip.loadAsync(nativeIndex);
+    await Promise.all(
+      Object.values(zip.files).map(async (entry) => {
+        if (entry.dir) return;
+        const output = path.join(workbook, entry.name);
+        fs.mkdirSync(path.dirname(output), { recursive: true });
+        fs.writeFileSync(output, await entry.async('nodebuffer'));
+      }),
+    );
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const batches = await collect(pull(session, null));
+      const { cursor } = batches[batches.length - 1];
+      const before = fs.statSync(workbook).mtimeMs;
+      await sleep(20);
+      const now = new Date();
+      fs.utimesSync(path.join(workbook, 'Index', 'Document.iwa'), now, now);
+      expect(fs.statSync(workbook).mtimeMs).toBe(before);
+      const items = (await collect(pull(session, cursor))).flatMap(fileItems);
+      expect(items.map((item) => item.externalId)).toEqual([
+        toExternalId(workbook),
+      ]);
+      expect(await parse(items[0].binary!.bytes, items[0].mime)).toContain(
+        'Café pears',
+      );
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      expect(
+        await parse((await fetchBytes(session, doc))!, items[0].mime),
+      ).toContain('24.5');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

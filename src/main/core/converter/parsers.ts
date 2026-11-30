@@ -7,7 +7,11 @@
 import { PNG } from 'pngjs';
 
 import { HAS_TEXT_CHARS } from '@main/workers/convert/outcome';
-import { MHTML_MIME, WEBARCHIVE_MIME } from '@shared/file-indexability';
+import {
+  MHTML_MIME,
+  NUMBERS_MIME,
+  WEBARCHIVE_MIME,
+} from '@shared/file-indexability';
 
 import { guardCfbReader } from '../engine/msg-guard';
 import { assessPage, QUALITY_VERSION } from '../engine/text-quality';
@@ -15,6 +19,7 @@ import { docToMarkdown } from './formats/doc';
 import { epubToMarkdown } from './formats/epub';
 import { extractMhtmlRoot } from './formats/mhtml';
 import { notebookToMarkdown } from './formats/notebook';
+import { numbersIndexArchive } from './formats/numbers';
 import { odfToMarkdown } from './formats/odf';
 import { pptxToMarkdown } from './formats/pptx';
 import { rtfBytesToMarkdown, rtfToText } from './formats/rtf';
@@ -58,6 +63,8 @@ export function convertibleKind(
     typeof filename === 'string' && filename.includes('.')
       ? (filename.toLowerCase().split('.').pop() ?? '')
       : '';
+  const essence = m.split(';', 1)[0].trim();
+  if (ext === 'numbers' || essence === NUMBERS_MIME) return 'spreadsheet';
   if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
   if (
     m ===
@@ -92,7 +99,6 @@ export function convertibleKind(
     ext === 'vtt'
   )
     return 'subtitles';
-  const essence = m.split(';', 1)[0].trim();
   if (ext === 'webarchive' || essence === WEBARCHIVE_MIME) return 'webarchive';
   if (ext === 'mht' || ext === 'mhtml' || essence === MHTML_MIME)
     return 'mhtml';
@@ -244,12 +250,18 @@ async function parseOther(
     case 'csv':
       return csvToMarkdown(buf.toString('utf8'));
     case 'spreadsheet': {
-      // .xlsx/.ods are zips SheetJS inflates whole: bound them first.
-      if (buf[0] === 0x50 && buf[1] === 0x4b) {
+      let workbook = buf;
+      if (
+        ext === 'numbers' ||
+        (mime ?? '').toLowerCase().split(';', 1)[0].trim() === NUMBERS_MIME
+      ) {
+        workbook = await numbersIndexArchive(buf);
+      } else if (buf[0] === 0x50 && buf[1] === 0x4b) {
+        // .xlsx/.ods are ZIPs SheetJS inflates whole: bound them first.
         await assertZipInflatesWithin(bytes, MAX_SPREADSHEET_INFLATE_BYTES);
       }
       const XLSX = await import('xlsx');
-      const wb = XLSX.read(buf, { type: 'buffer' });
+      const wb = XLSX.read(workbook, { type: 'buffer' });
       const parts: string[] = [];
       for (const name of wb.SheetNames.slice(0, 10)) {
         const csv = XLSX.utils.sheet_to_csv(wb.Sheets[name]);
