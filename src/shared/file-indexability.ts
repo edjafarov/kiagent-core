@@ -58,7 +58,7 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 5;
+export const FILE_POLICY_VERSION = 6;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -80,6 +80,7 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   // so the version that admitted them is on record).
   4: new Set(['mbox', 'zip', 'vcf', 'enex']),
   5: new Set(['pst']),
+  6: new Set(['ipynb']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -248,6 +249,7 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   PPTX_MIME,
   ODT_MIME,
   ODS_MIME,
+  'application/x-ipynb+json',
   'application/epub+zip',
   'application/msword',
   'application/rtf',
@@ -256,6 +258,8 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   'text/vtt',
 ]);
 const CLOUD_CONVERTER_MIMES = new Set([
+  'application/x-ipynb+json',
+  'application/vnd.google.colaboratory',
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -274,6 +278,7 @@ const CLOUD_SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt']);
 /** Extensions Graph/Drive commonly report with no or a generic MIME; the
  *  converter dispatches on the extension, so they are safe to admit. */
 const CLOUD_EXT_RESCUE = new Set([
+  'ipynb',
   'msg',
   'eml',
   'pptx',
@@ -426,6 +431,7 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
         mime !== 'text/vtt' &&
         !CLOUD_SUBTITLE_EXTENSIONS.has(ext)) ||
       CLOUD_CONVERTER_MIMES.has(mime) ||
+      (ext === 'ipynb' && mime === 'application/json') ||
       (generic && CLOUD_EXT_RESCUE.has(ext));
   if (converter) {
     return docCap(

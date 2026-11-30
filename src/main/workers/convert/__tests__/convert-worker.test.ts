@@ -558,8 +558,21 @@ describe('large files (fetch cap, re-admission, crash fence, output cap)', () =>
     expect(e.markdown.endsWith('[truncated]')).toBe(true);
     expect(e.metadata.conversion.truncated).toBe(true);
   });
-  it('worker version is 2 (one shared replay for this release)', () => {
-    expect(createConvertWorker().version).toBe(2);
+  it('replays old metadata-only notebook attachments', () => {
+    expect(worker.version).toBe(3);
+    expect(
+      worker.matches(
+        change(
+          doc({
+            title: 'Notebook',
+            metadata: {
+              filename: 'Notebook',
+              mime: 'application/vnd.google.colaboratory',
+            },
+          }),
+        ),
+      ),
+    ).toBe(true);
   });
   it('too-large no longer hands a PDF to OCR', () => {
     expect(pdfReadyForOcr({ status: 'too-large' })).toBe(false);

@@ -947,7 +947,9 @@ describe('policy v4: local containers', () => {
   it('a v3 cursor re-emits local containers once', () => {
     expect(newlyAdmitted(local('a.mbox', 'application/mbox'), 3)).toBe(true);
     expect(newlyAdmitted(local('a.vcf', 'text/vcard'), 3)).toBe(true);
-    expect(newlyAdmitted(local('a.mbox', 'application/mbox'), 5)).toBe(false);
+    expect(
+      newlyAdmitted(local('a.mbox', 'application/mbox'), FILE_POLICY_VERSION),
+    ).toBe(false);
   });
 });
 
@@ -984,9 +986,8 @@ describe('policy v5: Outlook PST', () => {
     ).not.toMatchObject({ pipeline: 'container' });
   });
 
-  it('the version is 5; a v4 cursor re-emits local PSTs once', () => {
-    expect(FILE_POLICY_VERSION).toBe(5);
+  it('re-emits local PSTs after a policy bump and skips a current cursor', () => {
     expect(newlyAdmitted(local(1000), 4)).toBe(true);
-    expect(newlyAdmitted(local(1000), 5)).toBe(false);
+    expect(newlyAdmitted(local(1000), FILE_POLICY_VERSION)).toBe(false);
   });
 });

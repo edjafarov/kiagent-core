@@ -8,8 +8,8 @@ export type ContainerKind = 'mbox' | 'zip' | 'vcard' | 'enex' | 'pst';
  *  treated as changed). */
 export const EXPANDER_VERSION: Record<ContainerKind, number> = {
   mbox: 1,
-  // 2: mailboxes, vCards and ENEX inside a ZIP are expanded (phase 2b).
-  zip: 2,
+  // Revisit existing ZIPs for newly indexable members.
+  zip: 3,
   vcard: 1,
   enex: 1,
   pst: 1,

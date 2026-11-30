@@ -153,9 +153,8 @@ export function createConvertWorker(
   return {
     name: 'convert',
     lendable: true,
-    // bump = one full feed replay: re-admits too-large rows (large-file),
-    // .msg attachments, garbled PDFs. The ONLY convert bump this release.
-    version: 2,
+    // Replay attachments that were already past the cursor when new formats were admitted.
+    version: 3,
     schedule: { every: '5m' }, // re-drive for docs deferred while their source was registering
     matches: (change: Change) =>
       change.kind === 'document' && isConvertCandidate(change.document),

@@ -30,6 +30,7 @@ const EXT_MIME_FALLBACK: Record<string, string> = {
   xls: 'application/vnd.ms-excel',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   odt: 'application/vnd.oasis.opendocument.text',
+  ipynb: 'application/x-ipynb+json',
   ods: 'application/vnd.oasis.opendocument.spreadsheet',
   epub: 'application/epub+zip',
   doc: 'application/msword',
