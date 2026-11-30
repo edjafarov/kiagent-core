@@ -25,8 +25,11 @@ function makeDeps(over: Partial<UpdaterDeps> = {}): {
   const deps: UpdaterDeps = {
     autoUpdater: au as unknown as UpdaterDeps['autoUpdater'],
     log: {
-      transports: { file: { level: '' } },
-    } as unknown as UpdaterDeps['log'],
+      debug: jest.fn(),
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
     isPackaged: true,
     platform: 'win32',
     currentVersion: '0.38.0',

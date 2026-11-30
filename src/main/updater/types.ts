@@ -2,8 +2,8 @@
 // `UpdateState`) live in the shared IPC contract so both main and renderer
 // speak them; the main-only injection seam (`AutoUpdaterLike`, `UpdaterDeps`,
 // `UpdaterManager`) lives here because it references electron-log/electron-updater.
-import type log from 'electron-log';
 import type { UpdateState, UpdateStatus } from '@shared/ipc';
+import type { UpdaterLogger } from './logger';
 
 export type { UpdateState, UpdateStatus };
 
@@ -25,7 +25,7 @@ export interface AutoUpdaterLike {
 
 export interface UpdaterDeps {
   autoUpdater: AutoUpdaterLike;
-  log: typeof log;
+  log: UpdaterLogger;
   /** `app.isPackaged`. */
   isPackaged: boolean;
   /** `process.platform`. */
