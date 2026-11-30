@@ -11,12 +11,17 @@ import zlib from 'node:zlib';
 
 import yauzl from 'yauzl';
 
-import { decideFileIndexing } from '@shared/file-indexability';
+import {
+  decideFileIndexing,
+  MAX_LOCAL_TEXT_BYTES,
+  NOINDEX_DIR_RE,
+} from '@shared/file-indexability';
 import { resolvePathMime } from '@main/sources/local-folder/mime';
 
 import { capMarkdown } from '../formats/limits';
 import { parseDetailed } from '../parsers';
 import { expandEnex } from './enex';
+import { expandKindle, type KindleResume } from './kindle';
 import { expandMbox } from './mbox';
 import {
   containerKindOf,
@@ -55,7 +60,10 @@ export interface ZipResume {
   nested?: NestedState;
 }
 
-export type NestedKind = Extract<ContainerKind, 'mbox' | 'vcard' | 'enex'>;
+export type NestedKind = Extract<
+  ContainerKind,
+  'mbox' | 'vcard' | 'enex' | 'kindle'
+>;
 
 /** A nested container member. The pager never copies it: it stops the page
  *  and the SOURCE extracts it (`extractMember`, in main — a multi-GB copy
@@ -84,6 +92,7 @@ const NOUN: Record<NestedKind, [string, string]> = {
   mbox: ['message', 'messages'],
   vcard: ['card', 'cards'],
   enex: ['note', 'notes'],
+  kindle: ['book', 'books'],
 };
 
 /** The scratch file name for a nested member: one per ENTRY (a zip may hold
@@ -101,6 +110,8 @@ const pageInner = (
 ): Promise<ExpandResult> => {
   const file = n.file as string;
   switch (n.kind) {
+    case 'kindle':
+      return expandKindle(file, n.inner as KindleResume | null, budget);
     case 'mbox':
       return expandMbox(file, n.inner as never, budget);
     case 'vcard':
@@ -234,13 +245,18 @@ const bomb = (e: yauzl.Entry) =>
 /** The kind of a member the pager expands in place (mailbox, vCard, ENEX),
  *  or null — nested ZIP/PST and unsafe members stay name-only. */
 function nestedKindOf(e: yauzl.Entry): NestedKind | null {
-  if (encrypted(e) || bomb(e)) return null;
+  if (encrypted(e) || bomb(e) || NOINDEX_DIR_RE.test(e.fileName)) return null;
   const member = e.fileName;
   const kind = containerKindOf(
     path.posix.basename(member),
     resolvePathMime(member),
   );
-  return kind === 'mbox' || kind === 'vcard' || kind === 'enex' ? kind : null;
+  return kind === 'mbox' ||
+    kind === 'vcard' ||
+    kind === 'enex' ||
+    kind === 'kindle'
+    ? kind
+    : null;
 }
 
 async function memberChild(
@@ -263,20 +279,24 @@ async function memberChild(
     e.uncompressedSize,
     e.getLastModDate().toISOString(),
   );
-  const readable =
+  const container = containerKindOf(filename, mime);
+  const inline =
+    (decision.bytes === 'eager' && decision.pipeline === 'inline-text') ||
+    (container === 'kindle' && e.uncompressedSize <= MAX_LOCAL_TEXT_BYTES);
+  const convert =
     decision.bytes === 'eager' &&
-    (decision.pipeline === 'inline-text' || decision.pipeline === 'converter');
+    decision.pipeline === 'converter' &&
+    !container;
   if (
     encrypted(e) ||
     bomb(e) ||
-    !readable ||
-    e.uncompressedSize > MAX_MEMBER_BYTES ||
-    containerKindOf(filename, mime) !== null
+    (!inline && !convert) ||
+    e.uncompressedSize > MAX_MEMBER_BYTES
   )
     return child; // name-only
   const bytes = await readMember(zf, e);
   if (!bytes) return child;
-  if (decision.pipeline === 'inline-text') {
+  if (inline) {
     if (bytes.includes(0)) return child;
     child.markdown = capMarkdown(bytes.toString('utf8')).markdown;
     return child;
@@ -367,7 +387,14 @@ export async function expandZip(
 
   // 1. A nested member in progress.
   const n = state.nested;
-  if (n) {
+  let inlineIndex: number | undefined;
+  if (n?.kind === 'kindle' && n.skip) {
+    // Without a scratch copy this is still an ordinary readable ZIP text member.
+    inlineIndex = n.index;
+    state.index = n.index;
+    state.cd = n.cd;
+    delete state.nested;
+  } else if (n) {
     if (n.skip) {
       add(nameOnly(n.member, n.size, n.mtime));
       finishNested(state, n, false);
@@ -389,7 +416,13 @@ export async function expandZip(
         add({ ...c, key: `zip:${n.member}#${c.key}` });
         n.items += 1;
       }
-      if (r.resume === null) finishNested(state, n, true);
+      if (r.resume === null && n.kind === 'kindle' && n.items === 0) {
+        const child = nameOnly(n.member, n.size, n.mtime);
+        if (!r.rejected && n.size <= MAX_LOCAL_TEXT_BYTES)
+          child.markdown = r.summary ?? null;
+        add(child);
+        finishNested(state, n, false);
+      } else if (r.resume === null) finishNested(state, n, true);
       else {
         n.inner = r.resume;
         delete n.file;
@@ -424,7 +457,8 @@ export async function expandZip(
       const cd = cursorOf(zf);
       if (cd !== undefined) state.cd = cd;
       if (e.fileName.endsWith('/')) continue;
-      const kind = here !== undefined ? nestedKindOf(e) : null;
+      const kind =
+        here !== undefined && i !== inlineIndex ? nestedKindOf(e) : null;
       if (kind && here !== undefined) {
         // Stop the page here: the source extracts the member, and the next
         // pages expand it.

@@ -521,6 +521,19 @@ export async function expansionStep(input: StepInput): Promise<StepOutput> {
       deletions: [],
       rec: { ...settled(rec), resume: null, cleared: false },
     };
+  if (result.rejected)
+    return {
+      items: [],
+      deletions: [deletion],
+      rec: {
+        state: 'done',
+        kind: rec.kind,
+        v: rec.v,
+        size: rec.size,
+        mtimeMs: rec.mtimeMs,
+        rejected: true,
+      },
+    };
 
   const items: LocalFolderItem[] = [];
   const done = result.resume === null;

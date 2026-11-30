@@ -1,6 +1,7 @@
 /** `expandPage` dispatch: one bounded page of children from a container
  *  read by path. Pure (converter child). */
 import { expandEnex, type EnexResume } from './enex';
+import { expandKindle, type KindleResume } from './kindle';
 import { expandMbox, type MboxResume } from './mbox';
 import { expandPst, type PstResume } from './pst';
 import { expandVcard, type VcardResume } from './vcard';
@@ -14,6 +15,8 @@ export async function expandPage(
   budget: ExpandBudget,
 ): Promise<ExpandResult> {
   switch (kind) {
+    case 'kindle':
+      return expandKindle(path, resume as KindleResume | null, budget);
     case 'mbox':
       return expandMbox(path, resume as MboxResume | null, budget);
     case 'vcard':

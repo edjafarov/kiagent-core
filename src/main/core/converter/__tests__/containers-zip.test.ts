@@ -370,6 +370,37 @@ const mboxOf = (...subjects: string[]) =>
     .join('');
 
 describe('nested containers inside a zip', () => {
+  it('groups a Kindle backup by book and preserves ordinary text, including without scratch space', async () => {
+    const member = 'reader/My Clippings.txt';
+    const other = 'other/My Clippings.txt';
+    const raw =
+      'Field Guide\n- Highlight at location 8\n\nAt dawn\n==========\n';
+    const p = await writeZip('reader.zip', {
+      [member]: raw,
+      [other]: 'A plain text file.',
+      'private.noindex/My Clippings.txt': raw,
+    });
+    const grouped = await drain(p, 'extract');
+    expect(grouped.items).toHaveLength(2);
+    expect(grouped.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'note',
+          title: 'Field Guide',
+          markdown: expect.stringContaining('At dawn'),
+        }),
+        expect.objectContaining({
+          key: `zip:${other}`,
+          markdown: 'A plain text file.',
+        }),
+      ]),
+    );
+    expect(grouped.summary).toContain('1 book');
+    const inline = await drain(p, 'skip');
+    expect(inline.items.find((c) => c.key === `zip:${member}`)?.markdown).toBe(
+      raw,
+    );
+  });
   afterEach(() => {
     ZIP_LIMITS.children = MAX_ZIP_CHILDREN;
     jest.restoreAllMocks();

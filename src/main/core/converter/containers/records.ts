@@ -21,7 +21,7 @@ export interface RawRecord {
 
 export interface RecordRules {
   /** `prevBlank`: the previous line was empty (true at `offset`). */
-  isStart(line: Buffer, prevBlank: boolean): boolean;
+  isStart?(line: Buffer, prevBlank: boolean): boolean;
   /** Inclusive end line; when absent, a record runs to the next start. */
   isEnd?(line: Buffer): boolean;
   maxRecordBytes: number;
@@ -77,7 +77,8 @@ export async function* readRecords(
       at: number,
       head: boolean,
     ): Generator<RawRecord> {
-      if (head && rules.isStart(buf, prevBlank)) {
+      // With only an end delimiter, the next line starts the next record.
+      if (head && (rules.isStart ? rules.isStart(buf, prevBlank) : !rec)) {
         // A start closes an open record — also in end-marker mode, where it
         // means the previous record lost its end line.
         const done = finish(at);
