@@ -58,7 +58,7 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 9;
+export const FILE_POLICY_VERSION = 10;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -84,6 +84,7 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   7: new Set(['odp']),
   // v8 promotes My Clippings.txt to a container. Containers re-emit on a bump.
   9: new Set(['mht', 'mhtml']),
+  10: new Set(['webarchive']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -238,6 +239,7 @@ const ODT_MIME = 'application/vnd.oasis.opendocument.text';
 const ODS_MIME = 'application/vnd.oasis.opendocument.spreadsheet';
 const ODP_MIME = 'application/vnd.oasis.opendocument.presentation';
 export const MHTML_MIME = 'multipart/related';
+export const WEBARCHIVE_MIME = 'application/x-webarchive';
 
 // What the local source hands to the engine converter (local-folder/mime.ts
 // re-exports it as BINARY_PARSEABLE_MIMES). The cloud set is SMALLER: no
@@ -245,6 +247,7 @@ export const MHTML_MIME = 'multipart/related';
 export const LOCAL_CONVERTER_MIMES = new Set([
   'text/html',
   MHTML_MIME,
+  WEBARCHIVE_MIME,
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -307,6 +310,8 @@ const CLOUD_EXT_RESCUE = new Set([
 
 const normalizedSize = (v: number | null | undefined): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+const normalizedMime = (v: string | null | undefined): string =>
+  typeof v === 'string' ? v.toLowerCase().split(';', 1)[0].trim() : '';
 const extension = (name: string): string => {
   const base = name.toLowerCase().split(/[\\/]/).pop() ?? '';
   const i = base.lastIndexOf('.');
@@ -342,10 +347,7 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
   const name = typeof c.filename === 'string' ? c.filename : '';
   const base = name.split(/[\\/]/).pop() ?? '';
   const ext = extension(name);
-  const mime =
-    typeof c.mime === 'string'
-      ? c.mime.toLowerCase().split(';', 1)[0].trim()
-      : '';
+  const mime = normalizedMime(c.mime);
   const size = normalizedSize(c.sizeBytes);
   const path = typeof c.path === 'string' ? c.path.split('\\').join('/') : '';
 
@@ -401,6 +403,14 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
       return { kind: 'index', pipeline: 'converter', bytes: 'deferred' };
     }
     return { kind: 'index', pipeline: 'converter', bytes: 'none' };
+  }
+  // Providers may identify an XML WebArchive as a generic XML document.
+  if (ext === 'webarchive' || mime === WEBARCHIVE_MIME) {
+    return docCap(
+      size,
+      local ? MAX_LOCAL_BINARY_BYTES : MAX_CLOUD_BINARY_BYTES,
+      'converter',
+    );
   }
   // 6. Images. Local matches isIngestible (VISUAL_EXTS membership); cloud
   //    matches each connector's isConvertibleMime (any image/*).
@@ -464,7 +474,7 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
 /** Would a source whose cursor was written under `fromVersion` have
  *  ignored this file? Pure, candidate-only (the local scanner has no
  *  store). Deferred/none rows are cheap to re-emit (no bytes are read), so
- *  every one is re-emitted; eager rows only when their extension is newly
+ *  every one is re-emitted; eager rows only when their file type is newly
  *  admitted since `fromVersion`. */
 export function newlyAdmitted(
   c: FileIndexCandidate,
@@ -474,6 +484,12 @@ export function newlyAdmitted(
   const d = decideFileIndexing(c);
   if (d.kind === 'ignore') return false;
   if (d.bytes !== 'eager') return true;
+  if (
+    fromVersion < 10 &&
+    d.pipeline === 'converter' &&
+    normalizedMime(c.mime) === WEBARCHIVE_MIME
+  )
+    return true;
   const ext = extension(typeof c.filename === 'string' ? c.filename : '');
   for (let v = fromVersion + 1; v <= FILE_POLICY_VERSION; v += 1) {
     if (ADMITTED_SINCE[v]?.has(ext)) return true;

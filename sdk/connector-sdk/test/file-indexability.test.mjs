@@ -62,7 +62,7 @@ test('a 30 MiB local pdf is a deferred converter row', () => {
 });
 
 test('exports the bytes-aware policy', () => {
-  assert.equal(sdk.FILE_POLICY_VERSION, 9);
+  assert.equal(sdk.FILE_POLICY_VERSION, 10);
   assert.equal(sdk.MAX_FETCH_BYTES, 100 * 1024 * 1024);
   assert.deepEqual(
     sdk.decideFileIndexing({
@@ -145,5 +145,29 @@ test('admits MHTML within the existing local and cloud document byte limits', ()
       pipeline: 'converter',
       bytes: 'none',
     });
+  }
+});
+
+test('admits Safari WebArchives within the existing document byte limits', () => {
+  for (const [profile, filename, mime, maxBytes] of [
+    ['local-folder', 'page.webarchive', 'application/x-webarchive', sdk.MAX_LOCAL_BINARY_BYTES],
+    ['local-folder', 'page.webarchive', 'application/octet-stream', sdk.MAX_LOCAL_BINARY_BYTES],
+    ['cloud-drive', 'page.webarchive', 'application/octet-stream', sdk.MAX_CLOUD_BINARY_BYTES],
+    ['cloud-drive', 'page.webarchive', 'application/xml', sdk.MAX_CLOUD_BINARY_BYTES],
+    ['cloud-drive', 'page', 'application/x-webarchive', sdk.MAX_CLOUD_BINARY_BYTES],
+  ]) {
+    const file = { profile, filename, mime, sizeBytes: maxBytes };
+    assert.deepEqual(decideFileIndexing(file), {
+      kind: 'index',
+      pipeline: 'converter',
+      bytes: 'eager',
+    });
+    assert.deepEqual(decideFileIndexing({ ...file, sizeBytes: maxBytes + 1 }), {
+      kind: 'index',
+      pipeline: 'converter',
+      bytes: 'none',
+    });
+    assert.equal(sdk.newlyAdmitted(file, 9), true);
+    assert.equal(sdk.newlyAdmitted(file, sdk.FILE_POLICY_VERSION), false);
   }
 });

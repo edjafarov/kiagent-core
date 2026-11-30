@@ -1,9 +1,11 @@
 import { Readable } from 'node:stream';
-import { MIMEType, TextDecoder } from 'node:util';
+import { MIMEType } from 'node:util';
 
 import type { MimeNode, Splitter, SplitterChunk } from '@zone-eu/mailsplit';
 
 import { MAX_CLOUD_BINARY_BYTES } from '@shared/file-indexability';
+
+import { decodeHtmlCharset } from './html-charset';
 
 function* mimeChunks(bytes: Buffer): Generator<Buffer> {
   // Stop reading after the root part. Align chunks to line endings so the
@@ -129,16 +131,8 @@ export async function extractMhtmlRoot(
   const decoded: Buffer[] = [];
   for await (const chunk of decoder as AsyncIterable<Buffer>)
     decoded.push(chunk);
-  const html = Buffer.concat(decoded);
-  const { charset } = htmlPart;
-  if (!charset) return html.toString('utf8');
-  const { default: iconv } = await import('iconv-lite');
-  if (iconv.encodingExists(charset)) return iconv.decode(html, charset);
-  try {
-    // ICU also handles encodings such as ISO-2022-JP.
-    return new TextDecoder(charset).decode(html);
-  } catch {
-    // Unknown charset labels are common in legacy exports.
-    return html.toString('utf8');
-  }
+  return decodeHtmlCharset(
+    Buffer.concat(decoded),
+    htmlPart.charset || undefined,
+  );
 }

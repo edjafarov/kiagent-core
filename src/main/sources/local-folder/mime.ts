@@ -4,6 +4,7 @@ import {
   LOCAL_CONVERTER_MIMES,
   LOCAL_TEXT_EXTENSIONS,
   MHTML_MIME,
+  WEBARCHIVE_MIME,
 } from '@shared/file-indexability';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- mime@3's
@@ -26,6 +27,7 @@ const EXT_MIME_FALLBACK: Record<string, string> = {
   htm: 'text/html',
   mht: MHTML_MIME,
   mhtml: MHTML_MIME,
+  webarchive: WEBARCHIVE_MIME,
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

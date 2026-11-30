@@ -126,6 +126,12 @@ describe('converter over a real child process', () => {
           path.join(__dirname, 'fixtures', 'formats', 'start-root.mhtml'),
         ),
       ],
+      [
+        'reading.webarchive',
+        fs.readFileSync(
+          path.join(__dirname, 'fixtures', 'formats', 'reading.webarchive'),
+        ),
+      ],
       ['t.csv', Buffer.from('a,b\n1,2\n')],
     ];
     const onDisk = walk(FIXTURES).map((f): [string, Uint8Array] => [

@@ -12,7 +12,10 @@ import JSZip from 'jszip';
 import type { Account, Batch, DocumentInput, Session } from '@shared/contracts';
 
 import { createInlineConverter } from '../../../core/converter/converter';
-import { DEFAULT_EXPAND_BUDGET } from '../../../core/converter/containers/types';
+import {
+  DEFAULT_EXPAND_BUDGET,
+  EXPANDER_VERSION,
+} from '../../../core/converter/containers/types';
 import { scratchName } from '../../../core/converter/containers/zip';
 import type { Expansion, LocalFolderCursor, PendingExpansion } from '../cursor';
 import {
@@ -46,7 +49,7 @@ const mailbox = msg('Kickoff', 15) + msg('Budget', 16) + msg('Wrap', 17);
 
 async function writeZip(
   p: string,
-  entries: Record<string, string>,
+  entries: Record<string, string | Buffer>,
 ): Promise<void> {
   const zip = new JSZip();
   for (const [name, body] of Object.entries(entries)) zip.file(name, body);
@@ -176,6 +179,56 @@ describe('nested containers in a ZIP', () => {
           markdown: 'Archived results',
         }),
       );
+    });
+
+    it('reindexes saved web pages inside an unchanged v3 ZIP once', async () => {
+      const fixtureDir = path.resolve(
+        __dirname,
+        '../../../core/converter/__tests__/fixtures/formats',
+      );
+      await writeZip(zipPath, {
+        'reading.webarchive': fs.readFileSync(
+          path.join(fixtureDir, 'reading.webarchive'),
+        ),
+        'page.mhtml': fs.readFileSync(
+          path.join(fixtureDir, 'start-root.mhtml'),
+        ),
+      });
+      const id = toAbsPosix(zipPath);
+      const { size, mtimeMs } = fs.statSync(zipPath);
+      const old: LocalFolderCursor = {
+        roots: {
+          [dir]: {
+            completedAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        },
+        policyVersion: 9,
+        expansions: {
+          [id]: { state: 'done', kind: 'zip', v: 3, size, mtimeMs },
+        },
+      };
+      const source = session([dir]);
+      const runtime = { converter, scratchDir: scratch };
+      const batches = await collect(pull(source, old, runtime));
+      expect(docs(batches)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            externalId: `${id}#zip:reading.webarchive`,
+            markdown: '# Reading Room\n\nCafé notes.',
+          }),
+          expect.objectContaining({
+            externalId: `${id}#zip:page.mhtml`,
+            markdown: '# Café\n\nPrice: **€5**.',
+          }),
+        ]),
+      );
+      const { cursor } = batches[batches.length - 1];
+      expect(cursor?.expansions?.[id]).toMatchObject({
+        state: 'done',
+        kind: 'zip',
+        v: EXPANDER_VERSION.zip,
+      });
+      expect(docs(await collect(pull(source, cursor, runtime)))).toEqual([]);
     });
   });
 

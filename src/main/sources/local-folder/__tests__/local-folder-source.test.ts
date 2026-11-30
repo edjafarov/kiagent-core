@@ -1822,6 +1822,36 @@ describe('policy recovery (FILE_POLICY_VERSION in the cursor)', () => {
     expect(names(await collect(pull(session, cursor)))).toEqual([]);
   });
 
+  it('recovers unchanged Safari WebArchives from a v9 cursor', async () => {
+    const root = mkTmpDir();
+    fs.copyFileSync(
+      path.join(
+        __dirname,
+        '../../../core/converter/__tests__/fixtures/formats/reading.webarchive',
+      ),
+      path.join(root, 'Reading.WEBARCHIVE'),
+    );
+    writeFile(root, 'unchanged.html', '<p>Already indexed</p>');
+    await sleep(20);
+    const old: LocalFolderCursor = {
+      roots: { [root]: { completedAt: future() } },
+      policyVersion: 9,
+    };
+    const session = makeSession([root], new AbortController().signal, false);
+    const batches = await collect(pull(session, old));
+    const items = batches.flatMap(fileItems);
+    expect(names(batches)).toEqual(['Reading.WEBARCHIVE']);
+    const input = toDocument(items[0])!;
+    expect(input.binary?.mime).toBe('application/x-webarchive');
+    const convert = createConverter({ log: () => {} });
+    expect((await convert(input)).markdown).toBe(
+      '# Reading Room\n\nCafé notes.',
+    );
+    const cursor = batches[batches.length - 1].cursor as LocalFolderCursor;
+    expect(versionOf(cursor)).toBe(FILE_POLICY_VERSION);
+    expect(names(await collect(pull(session, cursor)))).toEqual([]);
+  });
+
   it('an old cursor emits only newly admitted files once, then stamps policyVersion', async () => {
     const root = mkTmpDir();
     // 3 small pdfs already indexed + 1 sparse 60 MiB pdf the old policy dropped

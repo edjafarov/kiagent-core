@@ -7,7 +7,7 @@
 import { PNG } from 'pngjs';
 
 import { HAS_TEXT_CHARS } from '@main/workers/convert/outcome';
-import { MHTML_MIME } from '@shared/file-indexability';
+import { MHTML_MIME, WEBARCHIVE_MIME } from '@shared/file-indexability';
 
 import { guardCfbReader } from '../engine/msg-guard';
 import { assessPage, QUALITY_VERSION } from '../engine/text-quality';
@@ -19,6 +19,7 @@ import { odfToMarkdown } from './formats/odf';
 import { pptxToMarkdown } from './formats/pptx';
 import { rtfBytesToMarkdown, rtfToText } from './formats/rtf';
 import { subtitlesToMarkdown } from './formats/subtitles';
+import { extractWebArchiveHtml } from './formats/webarchive';
 import {
   assertZipInflatesWithin,
   MAX_SPREADSHEET_INFLATE_BYTES,
@@ -42,6 +43,7 @@ export type ConvertibleKind =
   | 'subtitles'
   | 'html'
   | 'mhtml'
+  | 'webarchive'
   | 'csv'
   | 'spreadsheet'
   | 'email'
@@ -90,11 +92,9 @@ export function convertibleKind(
     ext === 'vtt'
   )
     return 'subtitles';
-  if (
-    ext === 'mht' ||
-    ext === 'mhtml' ||
-    m.split(';', 1)[0].trim() === MHTML_MIME
-  )
+  const essence = m.split(';', 1)[0].trim();
+  if (ext === 'webarchive' || essence === WEBARCHIVE_MIME) return 'webarchive';
+  if (ext === 'mht' || ext === 'mhtml' || essence === MHTML_MIME)
     return 'mhtml';
   if (m === 'text/html' || ext === 'html' || ext === 'htm') return 'html';
   if (m === 'text/csv' || ext === 'csv') return 'csv';
@@ -198,8 +198,11 @@ async function parseOther(
   filename?: string,
 ): Promise<string | null> {
   const kind = convertibleKind(mime, filename);
-  if (kind === 'mhtml') {
-    const html = await extractMhtmlRoot(bytes);
+  if (kind === 'mhtml' || kind === 'webarchive') {
+    const html =
+      kind === 'mhtml'
+        ? await extractMhtmlRoot(bytes)
+        : await extractWebArchiveHtml(bytes);
     return html === null ? null : htmlToMarkdown(html);
   }
 
