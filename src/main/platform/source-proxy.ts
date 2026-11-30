@@ -1,20 +1,17 @@
 /**
  * Main-side Source proxies over a host RPC endpoint — what the engine
- * actually drives. toDocument is identity (the child pre-maps items), pull
- * is demand-driven (one src-next per batch — engine backpressure for free),
- * and the auth/session callback namespaces route here, keyed by the
- * stream/connect id allocated per operation.
+ * actually drives. The child maps items and sends one batch per src-next,
+ * so the engine controls backpressure. Auth and session callbacks route
+ * here by stream or connect id.
  */
 import type {
   Account,
   AddressedMail,
   AddressedQuery,
   AuthChannel,
-  Batch,
   Credentials,
   ExportContext,
   Document,
-  DocumentInput,
   ExternalRef,
   FolderCount,
   FolderNode,
@@ -29,8 +26,9 @@ import type {
   Contributions,
   MainToChild,
   WireBatch,
+  WireItem,
 } from '@shared/extension-rpc';
-import { sourceErrorCode } from '@shared/source-errors';
+import { wireErrorCode } from '@shared/source-errors';
 
 import type { RpcEndpoint } from './transport';
 
@@ -184,6 +182,7 @@ export function createSourceProxySet(
       refs?: ExternalRef[];
       error?: string;
       code?: unknown;
+      name?: unknown;
     };
     if (m.kind === 'src-batch')
       push(m.pullId!, { kind: 'batch', batch: m.batch! });
@@ -194,9 +193,8 @@ export function createSourceProxySet(
       push(m.pullId!, {
         kind: 'error',
         error: m.error ?? 'source error',
-        // Never trust the child's value shape — sourceErrorCode narrows to
-        // the two known codes and drops anything else.
-        code: sourceErrorCode({ code: m.code }),
+        code: wireErrorCode({ code: m.code }),
+        name: m.name === 'AbortError' ? m.name : undefined,
       });
   };
   let bound: RpcEndpoint | null = null;
@@ -372,7 +370,7 @@ export function createSourceProxySet(
 
     makeSource(entry) {
       const { descriptor } = entry;
-      const source: Source<unknown, DocumentInput> = {
+      const source: Source<unknown, WireItem> = {
         descriptor,
         async connect(auth) {
           const id = nextId;
@@ -398,12 +396,16 @@ export function createSourceProxySet(
             session,
             pullId,
           )) {
-            if (msg.kind === 'batch')
-              yield msg.batch as unknown as Batch<unknown, DocumentInput>;
+            if (msg.kind === 'batch') yield msg.batch;
           }
         },
         toDocument(item) {
-          return item; // child already mapped through the real toDocument
+          if (item === 'mapping-failed') {
+            // Route the child-side mapping failure through the engine's
+            // regular skip accounting without carrying connector error text.
+            throw new Error('source item mapping failed in extension host');
+          }
+          return item;
         },
       };
       if (entry.hasFetchBytes) {

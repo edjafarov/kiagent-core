@@ -179,7 +179,7 @@ describe('engine', () => {
     const acc = await store.account(account.id);
     expect(acc?.cursor).toBe(2);
     // done = 2 items + 3 items, NOT the last batch's 3.
-    expect(acc?.progress).toEqual({ done: 5, totalEstimate: 5 });
+    expect(acc?.progress).toMatchObject({ done: 5, totalEstimate: 5 });
   });
 
   it('run: resumed backfill seeds progress from the stored doc count when the persisted counter is stale', async () => {
@@ -243,7 +243,7 @@ describe('engine', () => {
     expect(acc?.cursor).toBe(2);
     // Seeded from max(stale done = 2, stored docs = 4), then page two's
     // 3 items: 4 + 3 = 7 — not 2 + 3.
-    expect(acc?.progress).toEqual({ done: 7, totalEstimate: 7 });
+    expect(acc?.progress).toMatchObject({ done: 7, totalEstimate: 7 });
   });
 
   it('attach: worker consumes the feed, emits documents, records outcomes', async () => {

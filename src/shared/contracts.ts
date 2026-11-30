@@ -174,6 +174,9 @@ export type SyncStatus =
 export interface AccountProgress {
   done: number;
   totalEstimate?: number;
+  /** This counter accumulates source items. Older unmarked counters can
+   *  use the stored document count when resuming. UI ignores this flag. */
+  itemBased?: true;
   /** Set only by an intermediate sub-commit (#147 §4): `done` at the last
    *  cursor advance. A resume replays the half-committed batch from that
    *  cursor and counts up from `base`, never from `done`. Absent = `done`

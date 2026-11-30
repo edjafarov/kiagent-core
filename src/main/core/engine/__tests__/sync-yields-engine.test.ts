@@ -12,10 +12,16 @@ import type {
   Source,
   Worker,
 } from '@shared/contracts';
+import { SourceAuthError } from '@shared/source-errors';
 
 import { openDb } from '../../../db/app-db';
+import { abortError } from '../../abort';
 import { createAdmission, type Admission } from '../../admission';
-import { ConverterCrashedError } from '../../converter/converter';
+import {
+  ConverterCrashedError,
+  ConverterTimeoutError,
+  ConverterUnavailableError,
+} from '../../converter/converter';
 import { createVisionWorker } from '../../../workers/vision/vision-worker';
 import { openStore, type CoreStore } from '../../store/store';
 import { createEngine, workerConsumerName, type EngineDeps } from '../engine';
@@ -151,6 +157,277 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
   const live = (id: string) => async () =>
     (await store.account(id))?.status === 'live';
 
+  it('consumes malformed source items and discards a partially converted document family', async () => {
+    const source = batchSource(
+      's',
+      [
+        {
+          phase: 'backfill',
+          items: ['before', 'bad-mapping', 'filtered', 'family', 'after'],
+          cursor: 'c1',
+          estimateTotal: 5,
+        },
+      ],
+      {
+        toDocument(item) {
+          if (item === 'bad-mapping')
+            throw new TypeError('private mapping data');
+          if (item === 'filtered') return null;
+          if (item === 'family') {
+            return [
+              doc('family'),
+              doc('child', { parent: { externalId: 'family', type: 'note' } }),
+              doc('bad-child'),
+            ];
+          }
+          return doc(item);
+        },
+      },
+    );
+    const log = jest.fn();
+    const engine = makeEngine([source as never], {
+      logs: { log },
+      convert: async (input) => {
+        if (input.externalId === 'bad-child') {
+          throw new TypeError('private conversion data');
+        }
+        return input;
+      },
+    });
+    const account = await connect(engine, source as never);
+    const handle = engine.run(account);
+    try {
+      await waitFor(
+        () =>
+          !engine.isRunning(account.id) ||
+          log.mock.calls.some(([, level]) => level === 'error'),
+      );
+      expect(await store.account(account.id)).toMatchObject({
+        cursor: 'c1',
+        progress: { done: 5, totalEstimate: 5 },
+        status: 'live',
+      });
+      expect(await handle.stats()).toMatchObject({ done: 5, skipped: 2 });
+      expect(
+        (await store.read.search({ account: account.id }))
+          .map((d) => d.externalId)
+          .sort(),
+      ).toEqual(['after', 'before']);
+      expect(
+        accountCommits.find((c) => c.cursor === 'c1')?.relink,
+      ).toBeUndefined();
+      expect(
+        log.mock.calls.filter(([, level]) => level === 'warn'),
+      ).toHaveLength(2);
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(
+        /private (mapping|conversion) data/,
+      );
+    } finally {
+      await handle.stop();
+    }
+  });
+
+  it('resumes item progress when an earlier item produced two documents', async () => {
+    const batches: Array<Batch<string, DocumentInput | DocumentInput[]>> = [
+      {
+        phase: 'backfill',
+        items: [[doc('parent'), doc('attachment')]],
+        cursor: 'c1',
+        estimateTotal: 2,
+      },
+    ];
+    const source = batchSource('s', batches, { toDocument: (item) => item });
+    const engine = makeEngine([source as never]);
+    const account = await connect(engine, source as never);
+    const runToEnd = async () => {
+      const handle = engine.run(account);
+      try {
+        await waitFor(() => !engine.isRunning(account.id));
+      } finally {
+        await handle.stop();
+      }
+    };
+
+    await runToEnd();
+    expect(await store.account(account.id)).toMatchObject({
+      cursor: 'c1',
+      progress: { done: 1, totalEstimate: 2, itemBased: true },
+    });
+    expect(await store.read.count({ account: account.id })).toBe(2);
+
+    batches.push({
+      phase: 'backfill',
+      items: [doc('next')],
+      cursor: 'c2',
+      estimateTotal: 2,
+    });
+    await runToEnd();
+    expect(await store.account(account.id)).toMatchObject({
+      cursor: 'c2',
+      progress: { done: 2, totalEstimate: 2, itemBased: true },
+    });
+    expect(await store.read.count({ account: account.id })).toBe(3);
+  });
+
+  it('resumes progress across unestimated backfill pages without counting live updates', async () => {
+    const batches: Array<Batch<string, DocumentInput>> = [
+      { phase: 'backfill', items: [doc('a')], cursor: 'c1' },
+      { phase: 'backfill', items: [doc('b')], cursor: 'c2', estimateTotal: 4 },
+      { phase: 'backfill', items: [doc('c')], cursor: 'c3' },
+      { phase: 'live', items: [doc('update')], cursor: 'c4' },
+    ];
+    const source = batchSource('s', batches);
+    const engine = makeEngine([source as never]);
+    const account = await connect(engine, source as never);
+    const runToEnd = async () => {
+      const handle = engine.run(account);
+      try {
+        await waitFor(() => !engine.isRunning(account.id));
+      } finally {
+        await handle.stop();
+      }
+    };
+
+    await runToEnd();
+    const beforeRestart = await store.account(account.id);
+    batches.push({
+      phase: 'backfill',
+      items: [doc('d')],
+      cursor: 'c5',
+      estimateTotal: 4,
+    });
+    await runToEnd();
+
+    expect(await store.account(account.id)).toMatchObject({
+      cursor: 'c5',
+      progress: { done: 4, totalEstimate: 4, itemBased: true },
+    });
+    expect(beforeRestart).toMatchObject({
+      cursor: 'c4',
+      progress: { done: 3, totalEstimate: 4, itemBased: true },
+    });
+    expect(accountCommits.find((c) => c.cursor === 'c1')?.progress).toEqual({
+      done: 1,
+      itemBased: true,
+    });
+  });
+
+  it.each([
+    new ConverterCrashedError('converter crashed'),
+    new ConverterTimeoutError('converter timed out'),
+    new ConverterUnavailableError('converter unavailable'),
+    Object.assign(new Error('DB worker crashed'), {
+      code: 'DB_WORKER_CRASHED',
+    }),
+  ])(
+    'leaves the cursor for the existing retry after $message',
+    async (failure) => {
+      const source = batchSource('s', [
+        {
+          phase: 'backfill',
+          items: [doc('before'), doc('during'), doc('after')],
+          cursor: 'c1',
+        },
+      ]);
+      const log = jest.fn();
+      const engine = makeEngine([source as never], {
+        logs: { log },
+        convert: async (input) => {
+          if (input.externalId === 'during') throw failure;
+          return input;
+        },
+      });
+      const account = await connect(engine, source as never);
+      const handle = engine.run(account);
+      try {
+        await waitFor(
+          () =>
+            !engine.isRunning(account.id) ||
+            log.mock.calls.some(([, level]) => level === 'error'),
+        );
+        expect(log).toHaveBeenCalledWith(
+          'source:s',
+          'error',
+          expect.stringContaining('retry 1/'),
+        );
+        expect((await store.account(account.id))?.cursor).toBeNull();
+        expect(await store.read.count({ account: account.id })).toBe(0);
+        expect((await handle.stats()).skipped).toBe(0);
+      } finally {
+        await handle.stop();
+      }
+    },
+  );
+
+  it('parks an auth failure from mapping for reauthentication', async () => {
+    const source = batchSource(
+      's',
+      [
+        {
+          phase: 'backfill',
+          items: [doc('before'), doc('during'), doc('after')],
+          cursor: 'c1',
+        },
+      ],
+      {
+        toDocument(item) {
+          if (item.externalId === 'during')
+            throw new SourceAuthError('expired');
+          return item;
+        },
+      },
+    );
+    const engine = makeEngine([source as never]);
+    const account = await connect(engine, source as never);
+    const handle = engine.run(account);
+    try {
+      await waitFor(() => !engine.isRunning(account.id));
+      expect(await store.account(account.id)).toMatchObject({
+        status: 'needsReauth',
+        cursor: null,
+      });
+      expect(await store.read.count({ account: account.id })).toBe(0);
+      expect((await handle.stats()).skipped).toBe(0);
+    } finally {
+      await handle.stop();
+    }
+  });
+
+  it('stops without committing or skipping when an in-flight conversion is aborted', async () => {
+    const source = batchSource('s', [
+      {
+        phase: 'backfill',
+        items: [doc('before'), doc('during'), doc('after')],
+        cursor: 'c1',
+      },
+    ]);
+    const log = jest.fn();
+    let converting = false;
+    const engine = makeEngine([source as never], {
+      logs: { log },
+      convert: async (input, signal) => {
+        if (input.externalId !== 'during') return input;
+        converting = true;
+        return new Promise((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(abortError()), {
+            once: true,
+          });
+        });
+      },
+    });
+    const account = await connect(engine, source as never);
+    const handle = engine.run(account);
+    try {
+      await waitFor(() => converting);
+    } finally {
+      await handle.stop();
+    }
+    expect(await store.account(account.id)).toMatchObject({ cursor: null });
+    expect(await store.read.count({ account: account.id })).toBe(0);
+    expect((await handle.stats()).skipped).toBe(0);
+    expect(log.mock.calls.filter(([, level]) => level !== 'info')).toEqual([]);
+  });
+
   it('intermediate sub-commits keep the last committed cursor; only the last carries the new one', async () => {
     const source = batchSource('s', [
       {
@@ -192,7 +469,7 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
     expect(await store.read.count({ account: account.id })).toBe(120);
   });
 
-  it('progress is replay-safe: a crash inside the second batch re-counts only that batch', async () => {
+  it('progress is replay-safe when a crash interrupts a batch without an estimate', async () => {
     const source = batchSource('s', [
       {
         phase: 'backfill',
@@ -204,7 +481,6 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
         phase: 'backfill',
         items: items('b', 60),
         cursor: 'c2',
-        estimateTotal: 120,
       },
     ]);
     const engine = makeEngine([source as never]);
@@ -229,10 +505,22 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
     );
     await h.stop();
     expect(failed).toBe(true);
+    expect(
+      accountCommits.find((c) => c.progress?.base === 60)?.progress,
+    ).toEqual({
+      done: 110,
+      totalEstimate: 120,
+      itemBased: true,
+      base: 60,
+    });
     // The crash left { done: 110, base: 60 } under cursor 'c1'; the resume
     // seeds 60 (not max(110, 110 docs)) and replays 60 items.
     const acc = await store.account(account.id);
-    expect(acc?.progress).toEqual({ done: 120, totalEstimate: 120 });
+    expect(acc?.progress).toEqual({
+      done: 120,
+      totalEstimate: 120,
+      itemBased: true,
+    });
     expect(await store.read.count({ account: account.id })).toBe(120);
   });
 

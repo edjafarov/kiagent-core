@@ -541,10 +541,11 @@ describe('runExtensionHost — source runner', () => {
     const batch1 = waitFor('src-batch');
     mainEp.post({ kind: 'src-next', pullId: 21 });
     const b1 = await batch1;
-    // 3 items → skip dropped, 'b' fanned out to 2 docs → 3 DocumentInputs
-    expect(
-      b1.batch.items.map((i: { externalId: string }) => i.externalId),
-    ).toEqual(['a-tok', 'b1', 'b2']);
+    expect(b1.batch.items).toMatchObject([
+      { externalId: 'a-tok' },
+      null,
+      [{ externalId: 'b1' }, { externalId: 'b2' }],
+    ]);
     expect(b1.batch.cursor).toEqual({ n: 1 });
     // After first src-next, pulled has one entry
     expect(pulled).toEqual([null]);

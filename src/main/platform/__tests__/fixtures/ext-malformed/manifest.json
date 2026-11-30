@@ -1,0 +1,9 @@
+{
+  "id": "test.malformed",
+  "name": "Malformed Item Test Extension",
+  "version": "1.0.0",
+  "engine": "^2.0.0",
+  "entry": "index.js",
+  "caps": [],
+  "contributes": { "sources": ["malformedsrc"], "tools": [], "senders": [] }
+}

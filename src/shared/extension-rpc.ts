@@ -30,15 +30,22 @@ import type {
   SourceDescriptor,
 } from './contracts';
 import type { FileChange } from './plugin-files';
-import type { SourceErrorCode, WireErrorCode } from './source-errors';
+import type { WireErrorCode } from './source-errors';
 
 export const PLATFORM_API_VERSION = '2.21.0';
 
-/** A Batch after the child mapped items through the source's toDocument —
- *  the generic Item type never crosses the wire. */
+/** One upstream item after mapping in the child. Keep document families
+ *  together and keep a slot even for filtered or malformed items. */
+export type WireItem =
+  | DocumentInput
+  | DocumentInput[]
+  | null
+  | 'mapping-failed';
+
+/** The generic source item type never crosses the wire. */
 export interface WireBatch {
   phase: PullPhase;
-  items: DocumentInput[];
+  items: WireItem[];
   deletions?: ExternalRef[];
   cursor: unknown;
   estimateTotal?: number;
@@ -177,14 +184,13 @@ export type ChildToMain =
   | { kind: 'src-batch'; pullId: number; batch: WireBatch }
   | { kind: 'src-refs'; pullId: number; refs: ExternalRef[] }
   | { kind: 'src-done'; pullId: number }
-  /** `code` carries the source-error taxonomy (see source-errors.ts) across
-   *  the process boundary — main rehydrates a plain Error with the same
-   *  `code` property so proxied sources classify exactly like bundled ones
-   *  (e.g. 'auth' → status 'needsReauth', no retries). Optional and additive:
-   *  older children simply never set it. */
+  /** Preserve source and capability failures across the process boundary.
+   *  Main rehydrates a plain Error so proxied sources classify like bundled
+   *  ones (e.g. 'auth' → status 'needsReauth', no retries). */
   | {
       kind: 'src-error';
       pullId: number;
       error: string;
-      code?: SourceErrorCode;
+      code?: WireErrorCode;
+      name?: 'AbortError';
     };
