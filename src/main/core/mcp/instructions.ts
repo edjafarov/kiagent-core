@@ -65,7 +65,9 @@ metadata.lastMessageAt), so recency ordering reflects activity.
 get lists each document's children (thread messages, attachments,
 voice-note transcripts, photos) with a short snippet — read them before
 saying a voice note or attachment has no text, and get the child id for
-its full body. Page past the first 20 with get_related(children).
+its markdown body. Page past the first 20 with get_related(children).
+If get or search returns truncated: true, increase max_chars when you
+need more of the markdown or snippet.
 
 Common patterns:
   find / what about X      → search
@@ -76,14 +78,13 @@ Common patterns:
   who sent what / per-sender or per-label counts
                             → count group_by:'from'|'label'
   latest from a person     → search "from:x order:newest"
-  full doc body            → search → get
+  document body            → search → get
   expand an email thread   → get → get_related(children) → get(ids)
   email attachments        → get → get_related(children) → get(ids)
 
 Batch / parallel queries:
-  search and get both accept batched input so you can run N queries
-  in a single MCP round-trip. Prefer batching over N sequential
-  calls — same result, far less latency.
+  search accepts up to 10 queries and get accepts up to 25 ids per call.
+  Batch requests when the results are small enough to fit in one call.
 
     get(ids=[idA, idB, idC])            → array of docs (or null per miss)
     search(queries=[{query:"X"}, {query:"X", source:"gmail"}])

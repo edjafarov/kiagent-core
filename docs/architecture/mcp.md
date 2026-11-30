@@ -66,7 +66,7 @@ Defined in `src/main/core/mcp/tools/`, assembled by `buildBuiltinTools` (`tools/
 | Tool | Does |
 |---|---|
 | `search` | Full-text/boolean search with source/type/date filters, gmail-style operators, batch mode, snippets |
-| `get` | Fetch document(s) by id — full markdown + metadata + `source_url`; also lists the document's children (thread messages, attachments, voice-note transcripts, photos) with a snippet each, at most 20, with `children_total` |
+| `get` | Fetch document(s) by id — markdown + metadata + `source_url`; also lists the document's children (thread messages, attachments, voice-note transcripts, photos) with a snippet each, at most 20, with `children_total` |
 | `count` | Aggregate counts (`group_by: source`, also `from`, `label`) |
 | `get_related` | Thread messages, attachments, children, parent of a doc; pages past the first 20 children |
 | `digital_memory_info` | Discovery: accounts, counts by source/type/language, date range, plus a `more` map with the output of every extension tool that sets `overview: true` |
@@ -84,8 +84,19 @@ Defined in `src/main/core/mcp/tools/`, assembled by `buildBuiltinTools` (`tools/
 | `query_sql` | Read-only raw SQL (`SELECT`/`WITH` only, textual gate + readonly handle) |
 | `get_schema` | Markdown schema doc (tables, columns, relations) — read this before writing `query_sql` |
 
+`get` accepts up to 25 IDs per call and `search` accepts up to 10 batch queries. `max_chars` counts
+Unicode code points per `get` markdown body (default 32,000, max 128,000) or `search` snippet
+(default 2,000, max 16,000). Batched searches can override the top-level value per query. A document
+or hit includes `truncated: true` when its text was shortened.
+
+Each `get` and `search` result is capped at 1 MiB of UTF-8 compact JSON, including metadata,
+child summaries, array structure and escaping. This measures the MCP text block's contents before
+the transport wraps them in a JSON-RPC message. For an oversized result, split the batch, lower
+`max_chars` or narrow the search and lower `limit`. For a single oversized item, use `get_schema`
+and `query_sql` to select the fields you need or retrieve a slice of markdown with `substr()`.
+
 `query_sql` and `get_schema` ship on both transports. `query_sql` is capped at 500 rows, 64 KiB per
-string value and 1 MiB for the serialized result (`tools/query-sql.ts`); cut values and rows are
+string value and 1 MiB for the serialized rows array (`tools/query-sql.ts`). Cut values and rows are
 flagged `truncated`. In the app it runs in one killable runner process (`sql-runner.ts`, spawned
 as a utility process; 10 s per query, stopped after 5 min idle): a running SQLite statement cannot
 be interrupted from JS, so a query past its timeout is stopped by killing the process, and the
