@@ -4,12 +4,27 @@ import path from 'node:path';
 import chokidar from 'chokidar';
 
 import { DEFAULT_EXCLUDE_GLOBS } from './exclude-globs';
-import { isIngestible } from './ingestible';
+import { decideLocalFile, isIngestible } from './ingestible';
+import {
+  isInsideMaildirTmp,
+  isMaildirMessagePath,
+  MAILDIR_DIRECTORIES,
+  maildirDirectoryRole,
+  maildirFileRole,
+} from './maildir';
 import { isExcluded, type ExcludedDirs } from './scanner';
 
-export type FsEvent =
+export type FileEvent =
   | { kind: 'add' | 'change'; absPath: string }
   | { kind: 'unlink'; absPath: string };
+
+export type FsEvent =
+  | FileEvent
+  | { kind: 'maildir-unlinks'; absPaths: string[] }
+  | { kind: 'maildir-layout'; absPath: string; removed: boolean };
+
+const MAILDIR_UNLINK_WINDOW_MS = 25;
+const MAX_MAILDIR_UNLINKS = 128;
 
 /**
  * Symlink guard — the watcher's half of "watcher and scanner enumerate the
@@ -46,7 +61,7 @@ export function isSymlink(absPath: string): boolean {
  *  real chokidar with the SAME object this ships — a test that restated the
  *  options would pass while the shipped ones drifted. `ignoreInitial` is NOT
  *  here: it is a startWatcher concern, and the parity check needs the initial
- *  walk it suppresses. */
+ *  walk it suppresses. The live watcher also handles Maildir boundaries. */
 export const WATCH_ENUMERATION_OPTIONS: chokidar.WatchOptions = {
   ignored: [...DEFAULT_EXCLUDE_GLOBS, isSymlink],
   // Belt to the braces above: keeps chokidar from RESOLVING a link it somehow
@@ -115,21 +130,63 @@ export function startWatcher(
    *  watcher runs): another source owns what lies under them. */
   excluded?: () => ExcludedDirs,
 ): Watcher {
-  const base = WATCH_ENUMERATION_OPTIONS.ignored;
+  // Keep the normal scratch suffix exclusions except for opaque delivery
+  // names in real Maildirs. The event gate below also ignores their tmp tree.
+  const suffixGlobs = DEFAULT_EXCLUDE_GLOBS.filter((g) => g.startsWith('**/*'));
+  const hasScratchSuffix = (p: string): boolean =>
+    suffixGlobs.some((g) => p.endsWith(g.slice('**/*'.length)));
+  const isSharedDirectory = (p: string, stats?: fs.Stats): boolean => {
+    if (!isExcluded(p, excluded?.())) return false;
+    if (process.platform === 'win32') return true;
+    // Chokidar 3's glob matcher normalizes function predicates' paths too.
+    // On POSIX, only prune when the supplied stat identifies that directory.
+    // Events also check ownership using their original native paths.
+    if (!stats?.isDirectory()) return false;
+    try {
+      const native = fs.lstatSync(p, { throwIfNoEntry: false });
+      return native?.dev === stats.dev && native.ino === stats.ino;
+    } catch {
+      return false;
+    }
+  };
   const watcher = chokidar.watch(rootPaths, {
     ...WATCH_ENUMERATION_OPTIONS,
     ignored: [
-      ...(Array.isArray(base) ? base : base ? [base] : []),
-      (p: string) => isExcluded(p, excluded?.()),
+      ...DEFAULT_EXCLUDE_GLOBS.filter((g) => !suffixGlobs.includes(g)),
+      isSymlink,
+      (p: string, stats?: fs.Stats) =>
+        hasScratchSuffix(p) &&
+        (stats?.isDirectory() || !isMaildirMessagePath(p)),
+      // Observe the scratch directory itself: it can complete a Maildir.
+      // Nothing below it can be delivered mail.
+      (p: string) => isInsideMaildirTmp(path.dirname(p)),
+      isSharedDirectory,
     ],
     ignoreInitial: true,
   });
   const queue: FsEvent[] = [];
+  const pendingUnlinks = new Set<string>();
+  let unlinkTimer: ReturnType<typeof setTimeout> | undefined;
   let wake: (() => void) | null = null;
   const fire = (): void => {
     const w = wake;
     wake = null;
     w?.();
+  };
+  const clearUnlinkTimer = (): void => {
+    clearTimeout(unlinkTimer);
+    unlinkTimer = undefined;
+  };
+  const flushUnlinks = (): void => {
+    clearUnlinkTimer();
+    queue.push({ kind: 'maildir-unlinks', absPaths: [...pendingUnlinks] });
+    pendingUnlinks.clear();
+    fire();
+  };
+  const onAbort = (): void => {
+    clearUnlinkTimer();
+    pendingUnlinks.clear();
+    fire();
   };
   // The type allowlist is applied HERE, at the event, not in chokidar's
   // `ignored`: `ignored` is consulted for directories too, and a directory has
@@ -141,13 +198,25 @@ export function startWatcher(
   // was never ingested would ask the store to archive a document that does not
   // exist. Filtering all three keeps the watcher's view of the tree identical
   // to the scanner's (`walkPaths`), which is the invariant reconcile depends on.
-  const onEvent = (kind: FsEvent['kind']) => (p: string) => {
+  const onEvent = (kind: FileEvent['kind']) => (p: string) => {
     // chokidar's `ignored` is not asked again for a folder already watched.
-    if (isExcluded(p, excluded?.())) return;
+    if (signal.aborted || isExcluded(p, excluded?.())) return;
+    // A removed mailbox no longer matches the layout. Keep lexical cur/new
+    // unlinks and let a short window collect enough to share a directory
+    // pass. Non-unlink events still wake the consumer immediately.
+    if (kind === 'unlink' && isMaildirMessagePath(p)) {
+      pendingUnlinks.add(p);
+      if (pendingUnlinks.size >= MAX_MAILDIR_UNLINKS) flushUnlinks();
+      else unlinkTimer ??= setTimeout(flushUnlinks, MAILDIR_UNLINK_WINDOW_MS);
+      return;
+    }
     // A Thunderbird mailbox is admitted by its `.msf` sibling. If the
     // mailbox was written first, its own event was filtered; the index's
     // arrival is what admits it.
-    if (kind === 'add' && p.endsWith('.msf')) {
+    const maildir = maildirFileRole(p);
+    if (kind !== 'unlink' && maildir !== 'message' && hasScratchSuffix(p))
+      return;
+    if (!maildir && kind === 'add' && p.endsWith('.msf')) {
       const mailbox = p.slice(0, -'.msf'.length);
       if (
         !path.extname(mailbox) &&
@@ -156,12 +225,32 @@ export function startWatcher(
       )
         queue.push({ kind: 'add', absPath: mailbox });
     }
-    if (isIngestible(p)) queue.push({ kind, absPath: p });
+    if (decideLocalFile(p, undefined, maildir).kind === 'index')
+      queue.push({ kind, absPath: p });
     fire();
   };
   watcher.on('add', onEvent('add'));
   watcher.on('change', onEvent('change'));
   watcher.on('unlink', onEvent('unlink'));
+  const onDirectory =
+    (kind: 'add' | 'unlink') =>
+    (p: string): void => {
+      if (isExcluded(p, excluded?.())) return;
+      if (
+        MAILDIR_DIRECTORIES.some((name) => name === path.basename(p)) &&
+        (kind === 'unlink' || maildirDirectoryRole(p)) &&
+        !isInsideMaildirTmp(path.dirname(p))
+      ) {
+        queue.push({
+          kind: 'maildir-layout',
+          absPath: path.dirname(p),
+          removed: kind === 'unlink',
+        });
+        fire();
+      }
+    };
+  watcher.on('addDir', onDirectory('add'));
+  watcher.on('unlinkDir', onDirectory('unlink'));
   // Windows refuses fs.watch on a file another program still has open
   // (EBUSY; EPERM for some locks) — a copy, a download, an scp in flight.
   // chokidar reports that as an 'error' event; with no listener the emit
@@ -188,8 +277,7 @@ export function startWatcher(
     recovering.delete(p);
     watcher.unwatch(p);
     watcher.add(p);
-    queue.push({ kind: 'change', absPath: p });
-    fire();
+    onEvent('change')(p);
   };
   const probe = (p: string, lastSize: number): void => {
     recovering.set(
@@ -220,11 +308,12 @@ export function startWatcher(
       typeof e.path === 'string' &&
       !recovering.has(e.path) &&
       (spent.get(e.path) ?? 0) < busy.max &&
-      isIngestible(e.path)
+      decideLocalFile(e.path, undefined, maildirFileRole(e.path)).kind ===
+        'index'
     )
       probe(e.path, -1);
   });
-  signal.addEventListener('abort', fire, { once: true });
+  signal.addEventListener('abort', onAbort, { once: true });
 
   return {
     take: () => queue.shift(),
@@ -240,10 +329,10 @@ export function startWatcher(
             };
           }),
     close: async () => {
-      signal.removeEventListener('abort', fire);
+      signal.removeEventListener('abort', onAbort);
       recovering.forEach(clearTimeout);
       recovering.clear();
-      fire();
+      onAbort();
       await watcher.close();
     },
   };

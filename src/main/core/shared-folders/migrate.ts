@@ -6,9 +6,11 @@
 import path from 'node:path';
 
 import type { ExternalRef } from '@shared/contracts';
-import { isUnder, normalizePathSeparators } from '@shared/folder-paths';
-
 import type { AppDb } from '../../db/app-db';
+import {
+  caseInsensitiveLocalPaths,
+  isWithinLocalPath,
+} from '../../local-paths';
 
 /** What the migration needs of the Mac's `local-folder` accounts. */
 export interface LocalFolderAccess {
@@ -25,8 +27,7 @@ export interface LocalFolderAccess {
 
 export const MIGRATED_PREFIX = 'shared-folders:migrated:';
 const PAGE = 1000;
-const caseFold = process.platform === 'win32' || process.platform === 'darwin';
-const posix = (p: string): string => normalizePathSeparators(path.resolve(p));
+const posix = (p: string): string => path.resolve(p).split(path.sep).join('/');
 
 export interface MigrateDeps {
   db: AppDb;
@@ -40,11 +41,10 @@ export async function migrateLocalFolders(
   d: MigrateDeps,
   rootAbs: string,
 ): Promise<void> {
-  const root = posix(rootAbs);
   const accounts = await d.localFolders.accounts();
   for (const account of accounts) {
     const covers = account.roots.some(
-      (r) => isUnder(root, posix(r)) || isUnder(posix(r), root),
+      (r) => isWithinLocalPath(rootAbs, r) || isWithinLocalPath(r, rootAbs),
     );
     if (!covers) continue;
     const key = `${MIGRATED_PREFIX}${account.id}:${rootAbs}`;
@@ -57,7 +57,7 @@ export async function migrateLocalFolders(
       // eslint-disable-next-line no-await-in-loop
       await d.localFolders.quiesce(account.id);
       // eslint-disable-next-line no-await-in-loop
-      const archived = await archiveUnder(d, account.id, root);
+      const archived = await archiveUnder(d, account.id, posix(rootAbs));
       // eslint-disable-next-line no-await-in-loop
       await d.db.run(`INSERT OR IGNORE INTO meta(key, value) VALUES(?, '1')`, [
         key,
@@ -80,20 +80,33 @@ async function archiveUnder(
   accountId: string,
   root: string,
 ): Promise<number> {
-  const prefix = `${root}/`;
-  const fold = (col: string): string => (caseFold ? `lower(${col})` : col);
+  const prefix = root.endsWith('/') ? root : `${root}/`;
+  const fold = (col: string): string =>
+    caseInsensitiveLocalPaths ? `lower(${col})` : col;
+  const matchesRoot = (col: string): string =>
+    `(${fold(col)} = ${fold('scope.root')}
+      OR ${fold(`substr(${col}, 1, length(scope.prefix))`)} = ${fold('scope.prefix')})`;
+  // A Maildir's stable delivery reference omits cur/new and the flags. Its
+  // recorded physical path still determines which folder owns the file.
+  const storedPath = "json_extract(metadata, '$.absPath')";
+  const maildirPath =
+    process.platform === 'win32'
+      ? `replace(${storedPath}, char(92), '/')`
+      : storedPath;
   let afterId = '';
   let afterType = '';
   let total = 0;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop
     const rows = (await d.db.all(
-      `SELECT external_id, type FROM documents
+      `WITH scope(root, prefix) AS (VALUES (?, ?))
+       SELECT external_id, type FROM documents CROSS JOIN scope
         WHERE account_id = ? AND archived_at IS NULL
           AND (external_id, type) > (?, ?)
-          AND ${fold('substr(external_id, 1, ?)')} = ${caseFold ? 'lower(?)' : '?'}
+          AND (${matchesRoot('external_id')}
+            OR (external_id GLOB 'maildir:*' AND ${matchesRoot(maildirPath)}))
         ORDER BY external_id, type LIMIT ?`,
-      [accountId, afterId, afterType, prefix.length, prefix, PAGE],
+      [root, prefix, accountId, afterId, afterType, PAGE],
     )) as unknown as { external_id: string; type: string }[];
     if (rows.length === 0) return total;
     const refs = rows.map(

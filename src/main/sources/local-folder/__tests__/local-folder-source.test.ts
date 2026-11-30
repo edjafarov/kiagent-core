@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type {
   Account,
@@ -22,12 +23,14 @@ import type {
 import {
   FILE_POLICY_VERSION,
   MAX_LOCAL_AUDIO_BYTES,
+  MAX_LOCAL_BINARY_BYTES,
 } from '@shared/file-indexability';
 
 import { createConverter } from '../../../core/engine/convert';
-import { BATCH_SIZE, buildItem, chunk } from '../scanner';
+import { BATCH_SIZE, buildItem, chunk, walkMirrorRoot } from '../scanner';
 import {
   connect,
+  createLocalFolderSource,
   fetchBytes,
   localFolderSource,
   pull,
@@ -60,6 +63,14 @@ function writeFile(dir: string, rel: string, content: string): string {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, content);
   return abs;
+}
+
+const maildirMessage =
+  'Subject: Garden roster\r\n\r\nGreenhouse volunteers.\r\n';
+
+function makeMaildir(dir: string): void {
+  for (const name of ['cur', 'new', 'tmp'])
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
 }
 
 function toExternalId(abs: string): string {
@@ -1095,6 +1106,522 @@ describe('live watcher (pull after the scan)', () => {
   });
 });
 
+describe('Maildir', () => {
+  it('resumes an interrupted transition without touching shared delivery paths', async () => {
+    const dir = mkTmpDir();
+    const mailbox = path.join(dir, 'Garden');
+    const shared = path.join(mailbox, 'cur');
+    const sharedDelivery = writeFile(shared, 'agenda.eml', maildirMessage);
+    const localDelivery = writeFile(mailbox, 'new/agenda.eml', maildirMessage);
+    const count = BATCH_SIZE + 1;
+    for (let i = 0; i < count; i += 1)
+      writeFile(mailbox, `new/opaque${i}`, maildirMessage);
+    const session = makeSession([dir], new AbortController().signal, false);
+    const src = createLocalFolderSource({
+      converter: {
+        expandPage: async () => ({ items: [], done: true, resume: null }),
+      },
+      excluded: () => [shared],
+    });
+    try {
+      await sleep(20);
+      const initial = await collect(src.pull(session, null));
+      fs.mkdirSync(path.join(mailbox, 'tmp'));
+      const interrupted = src
+        .pull(session, initial.at(-1)!.cursor)
+        [Symbol.asyncIterator]();
+      const first = await interrupted.next();
+      await interrupted.return?.();
+      expect(first.done).toBe(false);
+      expect(fileItems(first.value)).toHaveLength(BATCH_SIZE);
+      const resumed = await collect(src.pull(session, first.value.cursor));
+      expect(resumed.flatMap(fileItems)).toHaveLength(count + 1);
+      const deletions = resumed.flatMap((page) => page.deletions ?? []);
+      expect(deletions).toContainEqual({
+        externalId: toExternalId(localDelivery),
+        type: 'file',
+      });
+      expect(deletions).not.toContainEqual({
+        externalId: toExternalId(sharedDelivery),
+        type: 'file',
+      });
+      expect(await collect(src.pull(session, resumed.at(-1)!.cursor))).toEqual(
+        [],
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('catches up an offline layout change without reopening unchanged deliveries on the next pull', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    const oldDelivery = writeFile(dir, 'Garden/new/agenda.eml', maildirMessage);
+    writeFile(dir, 'Garden/new/opaque', maildirMessage);
+    const temporary = writeFile(
+      dir,
+      'Garden/tmp/drafts/unsent.eml',
+      maildirMessage,
+    );
+    const outside = writeFile(dir, 'Garden/tmp-not-mail/keep.txt', 'keep');
+    const oldExpansion = toExternalId(path.join(dir, 'Garden/tmp/gone.zip'));
+    try {
+      await sleep(20);
+      const initial = await collect(pull(session, null));
+      expect(
+        initial
+          .flatMap(fileItems)
+          .map((item) => item.externalId)
+          .sort(),
+      ).toEqual([oldDelivery, temporary, outside].map(toExternalId).sort());
+      const cursor = initial.at(-1)!.cursor!;
+      cursor.expansions = {
+        [oldExpansion]: {
+          state: 'done',
+          kind: 'zip',
+          v: 1,
+          size: 10,
+          mtimeMs: 1,
+        },
+      };
+      await sleep(20);
+      fs.mkdirSync(path.join(dir, 'Garden/cur'));
+      const changed = await collect(pull(session, cursor));
+      const folder = toExternalId(path.join(dir, 'Garden'));
+      expect(
+        changed
+          .flatMap(fileItems)
+          .map((item) => item.externalId)
+          .sort(),
+      ).toEqual([`maildir:${folder}/agenda.eml`, `maildir:${folder}/opaque`]);
+      const deleted = changed
+        .flatMap((batch) => batch.deletions ?? [])
+        .map((ref) => ref.externalId);
+      expect(deleted).toEqual(
+        expect.arrayContaining(
+          [oldDelivery, temporary].map(toExternalId).concat(oldExpansion),
+        ),
+      );
+      expect(deleted).not.toContain(toExternalId(outside));
+      const updated = changed.at(-1)!.cursor!;
+      expect(updated.expansions).toBeUndefined();
+      expect(await collect(pull(session, updated))).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['cur', 'new', 'tmp'])(
+    'migrates unchanged files when %s is the last Maildir directory created live',
+    async (last) => {
+      const dir = mkTmpDir();
+      const mailbox = path.join(dir, 'Garden');
+      const earlier = last === 'new' ? 'cur' : 'new';
+      const oldDelivery = writeFile(
+        mailbox,
+        `${earlier}/agenda.eml`,
+        maildirMessage,
+      );
+      writeFile(mailbox, `${earlier}/opaque`, maildirMessage);
+      const temporary =
+        last === 'tmp'
+          ? null
+          : writeFile(mailbox, 'tmp/unsent.eml', maildirMessage);
+      const nested = writeFile(
+        mailbox,
+        `${earlier}/nested/keep.txt`,
+        'ordinary',
+      );
+      const control = writeFile(mailbox, 'elsewhere/keep.txt', 'ordinary');
+      for (const name of ['cur', 'new', 'tmp'])
+        if (name !== last)
+          fs.mkdirSync(path.join(mailbox, name), { recursive: true });
+      const controller = new AbortController();
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const live = pull(
+        makeSession([dir], controller.signal, true),
+        initial.at(-1)!.cursor,
+      )[Symbol.asyncIterator]();
+      const ids = new Set(
+        initial.flatMap(fileItems).map((item) => item.externalId),
+      );
+      const timeout = setTimeout(() => controller.abort(), 5_000);
+      const opened = jest.spyOn(fs.promises, 'opendir');
+      const subscriber = (async () => {
+        for (
+          let next = await live.next();
+          !next.done;
+          next = await live.next()
+        ) {
+          for (const ref of next.value.deletions ?? [])
+            ids.delete(ref.externalId);
+          for (const item of fileItems(next.value)) ids.add(item.externalId);
+        }
+      })();
+      try {
+        expect(ids).toContain(toExternalId(oldDelivery));
+        if (temporary) expect(ids).toContain(toExternalId(temporary));
+        await sleep(400);
+        const observer = writeFile(dir, 'observer.txt', 'Watching');
+        while (!controller.signal.aborted && !ids.has(toExternalId(observer)))
+          await sleep(20);
+        expect(ids).toContain(toExternalId(observer));
+        opened.mockClear();
+        fs.mkdirSync(path.join(mailbox, last));
+        const maildir = `maildir:${toExternalId(mailbox)}`;
+        const expected = new Set([
+          ...[control, nested, observer].map(toExternalId),
+          `${maildir}/agenda.eml`,
+          `${maildir}/opaque`,
+        ]);
+        while (
+          !controller.signal.aborted &&
+          [...expected].some((id) => !ids.has(id))
+        )
+          await sleep(20);
+        expect(ids).toEqual(expected);
+        expect(opened.mock.calls.map(([dirPath]) => dirPath)).not.toContain(
+          path.dirname(control),
+        );
+        expect(opened.mock.calls.map(([dirPath]) => dirPath)).not.toContain(
+          path.dirname(nested),
+        );
+      } finally {
+        clearTimeout(timeout);
+        controller.abort();
+        await subscriber;
+        opened.mockRestore();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    8_000,
+  );
+
+  it('replaces v10 physical rows with delivered messages and still lists real paths', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    makeMaildir(path.join(dir, 'Inbox'));
+    makeMaildir(path.join(dir, 'Inbox', '.Sent'));
+    const draft = writeFile(dir, 'Inbox/tmp/draft.eml', maildirMessage);
+    const ordinary = writeFile(dir, 'ordinary/new/notes.txt', 'ordinary');
+    const oldMoved = path.join(dir, 'Inbox', 'new', 'renamed.txt');
+    const movedDelivery =
+      process.platform === 'win32' ? 'renamed.txt' : 'renamed.txt:2,S';
+    writeFile(dir, 'ordinary/new/extensionless', maildirMessage);
+    writeFile(dir, 'ordinary/tmp/notes.txt', 'ordinary tmp');
+    const messages = [
+      'Inbox/new/hostname#M023P54',
+      'Inbox/new/opaque.pdf',
+      'Inbox/cur/opaque.emlx',
+      'Inbox/cur/opaque.mbox',
+      'Inbox/cur/opaque.tmp',
+      'Inbox/.Sent/new/extensionless',
+      `Inbox/cur/${movedDelivery}`,
+    ].map((name) => writeFile(dir, name, maildirMessage));
+    // Stabilize filesystem timestamps before the migration captures a watermark.
+    await sleep(20);
+    const legacyContainer: NonNullable<LocalFolderCursor>['expansions'] = {
+      [toExternalId(messages[3])]: {
+        state: 'done',
+        kind: 'mbox',
+        v: 1,
+        size: 10,
+        mtimeMs: 1,
+      },
+    };
+    const old: LocalFolderCursor = {
+      roots: {
+        [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+      },
+      policyVersion: 10,
+      expansions: legacyContainer,
+    };
+
+    const batches = await collect(pull(session, old));
+    const oldPaths = [draft, messages[1], messages[2], messages[3], oldMoved];
+    const inbox = new Map<string, DocumentInput>(
+      oldPaths.map((absPath) => {
+        const externalId = toExternalId(absPath);
+        return [
+          externalId,
+          {
+            externalId,
+            type: 'file',
+            title: 'Legacy',
+            markdown: 'old content',
+            metadata: { absPath },
+            createdAt: null,
+          },
+        ];
+      }),
+    );
+    const convert = createConverter({ log: () => {} });
+    const expandedId = toExternalId(messages[3]);
+    for (const batch of batches) {
+      for (const item of batch.items) {
+        // eslint-disable-next-line no-await-in-loop
+        const doc = await convert(toDocument(item)!);
+        inbox.set(doc.externalId, doc);
+      }
+      for (const deletion of batch.deletions ?? [])
+        inbox.delete(deletion.externalId);
+    }
+    expect(inbox.has(expandedId)).toBe(false);
+    expect(oldPaths.every((absPath) => !inbox.has(toExternalId(absPath)))).toBe(
+      true,
+    );
+    expect(inbox.size).toBe(messages.length);
+    for (const absPath of messages) {
+      expect(
+        [...inbox.values()].find(
+          (doc) => doc.metadata?.absPath === toExternalId(absPath),
+        ),
+      ).toMatchObject({
+        markdown: expect.stringContaining('Greenhouse volunteers.'),
+        metadata: { absPath: toExternalId(absPath), mime: 'message/rfc822' },
+        url: pathToFileURL(absPath).href,
+      });
+    }
+    const refs = (await collect(reconcile(session))).flat();
+    expect(refs.map((ref) => ref.externalId).sort()).toEqual(
+      [
+        ...inbox.keys(),
+        toExternalId(ordinary),
+        toExternalId(path.join(dir, 'ordinary/tmp/notes.txt')),
+      ].sort(),
+    );
+    const mirrored = await collect(walkMirrorRoot(dir, { incomplete: false }));
+    expect(mirrored.map((e) => e.absPath).sort()).toEqual(
+      [
+        draft,
+        ordinary,
+        path.join(dir, 'ordinary/tmp/notes.txt'),
+        ...messages.slice(1, 4),
+        ...(process.platform === 'win32'
+          ? [messages[messages.length - 1]]
+          : []),
+      ]
+        .map(toExternalId)
+        .sort(),
+    );
+    const { cursor } = batches[batches.length - 1];
+    expect(cursor?.policyVersion).toBe(FILE_POLICY_VERSION);
+    expect(await collect(pull(session, cursor))).toEqual([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('upserts the same delivery on add-first and ignores the old path’s late unlink', async () => {
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close: async () => {},
+    });
+    jest.resetModules();
+    jest.doMock('chokidar', () => ({ watch: () => fakeWatcher }));
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { pull: livePull } =
+      require('../local-folder-source') as typeof import('../local-folder-source');
+    const dir = mkTmpDir();
+    const controller = new AbortController();
+    try {
+      makeMaildir(dir);
+      const original = writeFile(dir, 'new/hostname.M023P54', maildirMessage);
+      const flagged = path.join(
+        dir,
+        'cur',
+        process.platform === 'win32'
+          ? 'hostname.M023P54'
+          : 'hostname.M023P54:2,S',
+      );
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const originalId = fileItems(initial[0])[0].externalId;
+      // The watcher never saw or scanned the original path.
+      fs.renameSync(original, flagged);
+      const it = await pastScan(
+        livePull(makeSession([dir], controller.signal, true), null),
+      );
+      const next = it.next();
+      fakeWatcher.emit('add', flagged);
+      // A filtered add must fail the assertion without leaving the test waiting.
+      fakeWatcher.emit('add', writeFile(dir, 'observer.txt', 'observer'));
+      expect((await next).value).toMatchObject({
+        items: [{ externalId: originalId, absPath: flagged }],
+      });
+      await it.next(); // observer
+
+      fakeWatcher.emit('unlink', original);
+      fakeWatcher.emit('change', flagged);
+      expect((await it.next()).value).toMatchObject({
+        items: [{ externalId: originalId, absPath: flagged }],
+      });
+      fs.truncateSync(flagged, MAX_LOCAL_BINARY_BYTES + 1);
+      fakeWatcher.emit('change', flagged);
+      expect((await it.next()).value).toMatchObject({
+        items: [
+          {
+            externalId: originalId,
+            absPath: flagged,
+            binary: null,
+            markdownText: null,
+          },
+        ],
+      });
+      controller.abort();
+      await it.next();
+    } finally {
+      controller.abort();
+      jest.dontMock('chokidar');
+      jest.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('shares one cur scan across a burst of unlinks without holding ordinary adds', async () => {
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close: async () => {},
+    });
+    jest.resetModules();
+    jest.doMock('chokidar', () => ({ watch: () => fakeWatcher }));
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { pull: livePull } =
+      require('../local-folder-source') as typeof import('../local-folder-source');
+    const dir = mkTmpDir();
+    const cur = path.join(dir, 'cur');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5_000);
+    makeMaildir(dir);
+    const removed = Array.from({ length: 32 }, (_, i) =>
+      writeFile(dir, `cur/message${i}`, maildirMessage),
+    );
+    writeFile(dir, 'cur/kept', maildirMessage);
+    const it = livePull(makeSession([dir], controller.signal, true), null)[
+      Symbol.asyncIterator
+    ]();
+    const open = jest.spyOn(fs.promises, 'opendir');
+    try {
+      await pastScan({ [Symbol.asyncIterator]: () => it });
+      open.mockClear();
+      const observer = writeFile(dir, 'observer.txt', 'ready');
+      for (const absPath of removed) {
+        fs.unlinkSync(absPath);
+        fakeWatcher.emit('unlink', absPath);
+      }
+      fakeWatcher.emit('add', observer);
+      const deletions: string[] = [];
+      let firstPath: string | undefined;
+      let sawObserver = false;
+      for (let batch = await it.next(); !batch.done; batch = await it.next()) {
+        const item = fileItems(batch.value)[0];
+        if (deletions.length === 0) firstPath ??= item?.absPath;
+        sawObserver ||= item?.absPath === observer;
+        for (const ref of batch.value.deletions ?? [])
+          deletions.push(ref.externalId);
+        if (deletions.length === removed.length && sawObserver) break;
+      }
+      expect(deletions).toHaveLength(removed.length);
+      expect(
+        open.mock.calls.filter(([candidate]) => candidate === cur),
+      ).toHaveLength(1);
+      expect(firstPath).toBe(observer);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+      await it.return?.();
+      open.mockRestore();
+      jest.dontMock('chokidar');
+      jest.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('archives opaque deliveries when a whole nested mailbox vanishes', async () => {
+    const dir = mkTmpDir();
+    const mailbox = path.join(dir, 'Inbox', '.Sent');
+    const controller = new AbortController();
+    makeMaildir(mailbox);
+    writeFile(mailbox, 'new/opaque.tmp', maildirMessage);
+    writeFile(mailbox, 'cur/opaque.swp', maildirMessage);
+    const it = pull(makeSession([dir], controller.signal, true), null)[
+      Symbol.asyncIterator
+    ]();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const wanted = new Set(
+        initial.flatMap(fileItems).map((item) => item.externalId),
+      );
+      expect(wanted.size).toBe(2);
+      await pastScan({ [Symbol.asyncIterator]: () => it });
+      await sleep(600);
+      const observer = writeFile(dir, 'observer.txt', 'ready');
+      let ready = false;
+      for (let batch = await it.next(); !batch.done; batch = await it.next()) {
+        if (fileItems(batch.value).some((item) => item.absPath === observer)) {
+          ready = true;
+          break;
+        }
+      }
+      expect(ready).toBe(true);
+      fs.rmSync(mailbox, { recursive: true, force: true });
+      while (wanted.size > 0) {
+        const batch = await it.next();
+        if (batch.done) break;
+        for (const ref of batch.value.deletions ?? [])
+          wanted.delete(ref.externalId);
+      }
+      expect(wanted.size).toBe(0);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+      await it.return?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 12_000);
+
+  it('reuses all 150 delivery identities after offline flag moves', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    makeMaildir(dir);
+    try {
+      const names = Array.from(
+        { length: 150 },
+        (_, index) => `delivery.${index}`,
+      );
+      const portable = process.platform === 'win32';
+      for (const name of names)
+        writeFile(
+          dir,
+          portable ? `new/${name}` : `cur/${name}:2,S`,
+          maildirMessage,
+        );
+      await sleep(20);
+      const first = await collect(pull(session, null));
+      const originals = new Set(
+        first.flatMap(fileItems).map((item) => item.externalId),
+      );
+      expect(originals.size).toBe(150);
+      await sleep(20);
+      for (const name of names)
+        fs.renameSync(
+          path.join(dir, portable ? `new/${name}` : `cur/${name}:2,S`),
+          path.join(dir, portable ? `cur/${name}` : `cur/${name}:2,RS`),
+        );
+      const { cursor } = first[first.length - 1];
+      const moved = (await collect(pull(session, cursor))).flatMap(fileItems);
+      expect(new Set(moved.map((item) => item.externalId))).toEqual(originals);
+      expect(moved.every((item) => item.absPath.includes('/cur/'))).toBe(true);
+      const refs = (await collect(reconcile(session))).flat();
+      expect(new Set(refs.map((ref) => ref.externalId))).toEqual(originals);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('live watcher — a change event that fails the post-stat policy check', () => {
   it('indexes photo.jpg, then a change event on a file grown past the image cap archives it instead of leaving a stale row', async () => {
     // NOTE ON THE BRIEF: it describes this scenario as "rename/change [the
@@ -1278,7 +1805,8 @@ describe('ingestion allowlist parity (scanner vs watcher)', () => {
     const pump = (async () => {
       while (!ctl.signal.aborted) {
         for (let ev = watcher.take(); ev; ev = watcher.take())
-          seen.push(toExternalId(ev.absPath).slice(live.length));
+          if (ev.kind !== 'maildir-unlinks')
+            seen.push(toExternalId(ev.absPath).slice(live.length));
         // eslint-disable-next-line no-await-in-loop
         await watcher.wait();
       }

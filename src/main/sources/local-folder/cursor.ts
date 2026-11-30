@@ -22,8 +22,8 @@ import type { ContainerKind } from '@main/core/converter/containers/types';
  *     from BEFORE the walk started so nothing that changed during the walk
  *     is missed once incremental mode takes over. A crash/restart mid-walk
  *     simply restarts that one root's walk from scratch — safe because
- *     `externalId` is the stable absolute path (see to-document.ts), so
- *     re-ingesting the same file is an idempotent upsert, never a
+ *     `externalId` is stable for the file or Maildir delivery, so
+ *     re-ingesting it is an idempotent upsert, never a
  *     duplicate. This is a deliberate simplification over kiagent-ref, which
  *     paginated resumably by content-addressing every file with a SHA-256
  *     `source_id` (kiagent-ref scanner.ts:124) — a scheme the new
@@ -33,8 +33,8 @@ import type { ContainerKind } from '@main/core/converter/containers/types';
  *     from its `completedAt` watermark, refreshed on every subsequent rescan
  *     / live watch event. A rename/move keeps mtime but bumps ctime, so files
  *     reorganised while the app was closed must be re-emitted at their new
- *     path; otherwise `reconcile()` has already archived the old one. A
- *     ctime-only bump (chmod, xattr/Finder tag) re-reads the file once, but
+ *     path. Reconcile archives an ordinary file's old ID, while a Maildir
+ *     rename updates the existing delivery's path. A ctime-only bump (chmod, xattr/Finder tag) re-reads the file once, but
  *     the store's same-content-hash short-circuit (`store/write-tx.ts`
  *     `upsertDocument`: existing row, same `content_hash`, not archived →
  *     returns null, no feed churn) makes that a no-op write. This mirrors
@@ -44,7 +44,7 @@ import type { ContainerKind } from '@main/core/converter/containers/types';
  *     batch commits (see `pull()`'s pruning step in local-folder-source.ts).
  */
 export type LocalFolderCursor = {
-  roots: Record<string, { completedAt: string }>;
+  roots: Record<string, RootCursor>;
   /** Containers (mailboxes, ZIPs, address books, note exports) keyed by
    *  their externalId: where each expansion stands. See expansion.ts. */
   expansions?: Record<string, Expansion>;
@@ -53,6 +53,12 @@ export type LocalFolderCursor = {
    *  policy ignored (see `newlyAdmitted`), once, before `pull()` stamps it. */
   policyVersion?: number;
 } | null;
+
+export interface RootCursor {
+  completedAt: string;
+  /** Mailboxes already indexed with their cur/new/tmp layout in this scope. */
+  maildirs?: string[];
+}
 
 /** A container's expansion state. `pending` is scheduled one page at a
  *  time; `done`/`failed` are compact and kept until the file changes (or
@@ -105,9 +111,28 @@ export function advanceCursor(
   cur: LocalFolderCursor,
   root: string,
   completedAt: string,
-): LocalFolderCursor {
+): NonNullable<LocalFolderCursor> {
   return {
     ...(cur ?? {}),
-    roots: { ...(cur?.roots ?? {}), [root]: { completedAt } },
+    roots: {
+      ...(cur?.roots ?? {}),
+      [root]: { ...cur?.roots[root], completedAt },
+    },
   };
+}
+
+export function withMaildirs(
+  cursor: NonNullable<LocalFolderCursor>,
+  root: string,
+  maildirs: ReadonlySet<string>,
+): NonNullable<LocalFolderCursor> {
+  const { completedAt, maildirs: previous = [] } = cursor.roots[root];
+  if (
+    previous.length === maildirs.size &&
+    previous.every((p) => maildirs.has(p))
+  )
+    return cursor;
+  const entry: RootCursor = { completedAt };
+  if (maildirs.size > 0) entry.maildirs = [...maildirs].sort();
+  return { ...cursor, roots: { ...cursor.roots, [root]: entry } };
 }

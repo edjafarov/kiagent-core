@@ -210,6 +210,43 @@ describe('the source', () => {
     expect(await src.fetchBytes!(session(), doc(inShared))).toBeNull();
   });
 
+  /* eslint-disable jest/no-standalone-expect -- Jest cannot detect the platform-dependent test call. */
+  (process.platform === 'win32' ? it.skip : it)(
+    'indexes and reads a POSIX sibling whose name contains a literal backslash',
+    async () => {
+      const sibling = 'Scans/Sorted\\other/notes.txt';
+      const absPath = write(`Documents/${sibling}`, 'owned by this source');
+      write('Documents/Scans/Sorted/shared.txt');
+      const src = source(() => [shared]);
+      const pulled: string[] = [];
+      for await (const batch of src.pull(session(), null)) {
+        for (const item of batch.items)
+          pulled.push(
+            path.relative(parent, (item as { absPath: string }).absPath),
+          );
+      }
+      expect(pulled).toEqual([sibling]);
+      const listed: string[] = [];
+      for await (const page of src.reconcile!(session()))
+        listed.push(...page.map((r) => path.relative(parent, r.externalId)));
+      expect(listed).toEqual([sibling]);
+      const doc = { metadata: { absPath } } as unknown as Document;
+      const bytes = await src.fetchBytes!(session(), doc);
+      expect(bytes && Buffer.from(bytes).toString()).toBe(
+        'owned by this source',
+      );
+
+      const childSession = session();
+      childSession.account.config = {
+        folderRoots: [{ id: shared, name: 'Sorted' }],
+        watch: false,
+      };
+      const unexcluded = source();
+      expect(await unexcluded.fetchBytes!(childSession, doc)).toBeNull();
+    },
+  );
+  /* eslint-enable jest/no-standalone-expect */
+
   it('the provider is read each time: a folder shared later is left alone from then on', async () => {
     const inShared = write('Documents/Scans/Sorted/a.txt', 'a');
     let list: string[] = [];
@@ -222,6 +259,35 @@ describe('the source', () => {
 });
 
 describe('the watcher', () => {
+  /* eslint-disable jest/no-standalone-expect -- Jest cannot detect the platform-dependent test call. */
+  (process.platform === 'win32' ? it.skip : it)(
+    'reports a POSIX backslash sibling even when its slash spelling also exists under a shared root',
+    async () => {
+      const sibling = 'Scans/Sorted\\other/notes.txt';
+      write('Documents/Scans/Sorted\\other/seed.txt');
+      write('Documents/Scans/Sorted/other/seed.txt');
+      const ac = new AbortController();
+      const w = startWatcher([parent], ac.signal, undefined, () => [shared]);
+      try {
+        await sleep(400);
+        const absPath = write(`Documents/${sibling}`);
+        write('Documents/Scans/Sorted/other/notes.txt');
+        const control = write('Documents/observer.txt');
+        await sleep(900);
+        const seen: string[] = [];
+        for (let e = w.take(); e; e = w.take())
+          if (e.kind !== 'maildir-unlinks') seen.push(e.absPath);
+        expect(seen).toContain(control);
+        expect(seen).toContain(absPath);
+        expect(seen).not.toContain(path.join(shared, 'other/notes.txt'));
+      } finally {
+        ac.abort();
+        await w.close();
+      }
+    },
+  );
+  /* eslint-enable jest/no-standalone-expect */
+
   it('does not report events under a shared subtree; a sibling still is', async () => {
     write('Documents/sibling.txt', 'x');
     const ac = new AbortController();
@@ -233,7 +299,8 @@ describe('the watcher', () => {
       await sleep(900);
       const seen: string[] = [];
       for (let e = w.take(); e; e = w.take())
-        seen.push(path.relative(parent, e.absPath));
+        if (e.kind !== 'maildir-unlinks')
+          seen.push(path.relative(parent, e.absPath));
       expect(seen).toContain('sibling2.txt');
       expect(seen.some((s) => s.startsWith(path.join('Scans', 'Sorted')))).toBe(
         false,
@@ -257,7 +324,8 @@ describe('the watcher', () => {
       await sleep(900);
       const seen: string[] = [];
       for (let e = w.take(); e; e = w.take())
-        seen.push(path.relative(parent, e.absPath));
+        if (e.kind !== 'maildir-unlinks')
+          seen.push(path.relative(parent, e.absPath));
       expect(seen).toContain('ok.txt');
       expect(seen).not.toContain(path.join('Scans', 'Sorted', 'late.txt'));
     } finally {

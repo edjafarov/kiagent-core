@@ -48,6 +48,7 @@ export function convertCapFor(kind: ConvertibleKind): number {
 interface ConvertMeta {
   mime?: unknown;
   filename?: unknown;
+  maildir?: unknown;
   sizeBytes?: unknown;
   /** Local-folder docs ingested before 2026-07 carry only this key. */
   size?: unknown;
@@ -61,7 +62,10 @@ const num = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 
 function fileName(doc: Document): string | undefined {
-  return str((doc.metadata as ConvertMeta).filename) ?? doc.title ?? undefined;
+  const meta = doc.metadata as ConvertMeta;
+  return meta.maildir === true
+    ? 'message.eml'
+    : (str(meta.filename) ?? doc.title ?? undefined);
 }
 
 /** A document the converter can parse that has no text and no outcome yet —

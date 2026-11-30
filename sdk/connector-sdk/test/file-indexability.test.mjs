@@ -62,7 +62,7 @@ test('a 30 MiB local pdf is a deferred converter row', () => {
 });
 
 test('exports the bytes-aware policy', () => {
-  assert.equal(sdk.FILE_POLICY_VERSION, 10);
+  assert.equal(sdk.FILE_POLICY_VERSION, 11);
   assert.equal(sdk.MAX_FETCH_BYTES, 100 * 1024 * 1024);
   assert.deepEqual(
     sdk.decideFileIndexing({
@@ -170,4 +170,26 @@ test('admits Safari WebArchives within the existing document byte limits', () =>
     assert.equal(sdk.newlyAdmitted(file, 9), true);
     assert.equal(sdk.newlyAdmitted(file, sdk.FILE_POLICY_VERSION), false);
   }
+});
+
+test('opaque Maildir delivery names route to email only with a local layout match', () => {
+  const file = {
+    profile: 'local-folder',
+    filename: 'delivered.zip',
+    mime: 'message/rfc822',
+    path: '/Maildir/new/delivered.zip',
+    sizeBytes: 120,
+    maildir: true,
+  };
+  assert.deepEqual(decideFileIndexing(file), {
+    kind: 'index',
+    pipeline: 'converter',
+    bytes: 'eager',
+  });
+  assert.deepEqual(decideFileIndexing({ ...file, profile: 'cloud-drive' }), {
+    kind: 'ignore',
+    reason: 'archive',
+  });
+  assert.equal(sdk.newlyAdmitted(file, 10), true);
+  assert.equal(sdk.newlyAdmitted(file, 11), false);
 });

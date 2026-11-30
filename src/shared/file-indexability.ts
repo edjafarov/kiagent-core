@@ -44,6 +44,8 @@ export interface FileIndexCandidate {
   mime?: string | null;
   sizeBytes?: number | null;
   path?: string | null;
+  /** The local filesystem adapter verified this is a delivered Maildir message. */
+  maildir?: boolean;
 }
 
 export const MAX_LOCAL_TEXT_BYTES = 2 * 1024 * 1024; // scanner.ts MAX_INLINE_TEXT_BYTES
@@ -58,7 +60,8 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 10;
+export const MAILDIR_POLICY_VERSION = 11;
+export const FILE_POLICY_VERSION = 11;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -359,6 +362,9 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
   ) {
     return { kind: 'ignore', reason: 'sensitive' };
   }
+  // Maildir delivery names are opaque, including any apparent extension.
+  if (local && c.maildir)
+    return docCap(size, MAX_LOCAL_BINARY_BYTES, 'converter');
   // 2. Extensionless local files: sniffing content would defeat a gate whose
   //    whole point is being cheap at enumeration time.
   //    A Thunderbird mailbox (extensionless, `.msf` sibling) arrives with
@@ -484,6 +490,12 @@ export function newlyAdmitted(
   const d = decideFileIndexing(c);
   if (d.kind === 'ignore') return false;
   if (d.bytes !== 'eager') return true;
+  if (
+    fromVersion < MAILDIR_POLICY_VERSION &&
+    c.profile === 'local-folder' &&
+    c.maildir
+  )
+    return true;
   if (
     fromVersion < 10 &&
     d.pipeline === 'converter' &&

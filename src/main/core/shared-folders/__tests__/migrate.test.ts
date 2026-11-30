@@ -102,6 +102,33 @@ it('archives exactly the documents under the root, by ref, for the account that 
   ]);
 });
 
+it('hands off the exact workbook and physical Maildir paths under a Unicode shared root', async () => {
+  const home = '/Users/me/Documents';
+  const sorted = `${home}/🌱.numbers`;
+  const { d } = await withAccess([home], false, [
+    { id: 'other', roots: ['/elsewhere'] },
+  ]);
+  const maildir = 'maildir:stable-id';
+  await addDoc(d, 'lf', sorted);
+  await addDoc(d, 'lf', `${sorted}/notes.txt`);
+  await addDoc(d, 'lf', `${sorted}-beside/keep.txt`);
+  await addDoc(d, 'lf', maildir);
+  await addDoc(d, 'other', sorted);
+  await d.db.run(
+    'UPDATE documents SET metadata = ? WHERE account_id = ? AND external_id = ?',
+    [
+      JSON.stringify({ absPath: `${sorted}/Inbox/cur/report:2,S` }),
+      'lf',
+      maildir,
+    ],
+  );
+
+  await d.svc.setRoots({ incoming: null, sorted });
+
+  expect(await live(d, 'lf')).toEqual([`${sorted}-beside/keep.txt`]);
+  expect(await live(d, 'other')).toEqual([sorted]);
+});
+
 it('a second setRoots archives nothing more; the move is recorded once per account and root', async () => {
   const root = '/Users/me/Sorted';
   const { d, holder } = await withAccess(['/Users/me']);

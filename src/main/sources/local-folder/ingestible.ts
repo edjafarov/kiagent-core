@@ -8,6 +8,7 @@ import {
   type FileIndexDecision,
 } from '@shared/file-indexability';
 
+import type { MaildirRole } from './maildir';
 import { resolvePathMime } from './mime';
 
 /**
@@ -48,8 +49,10 @@ export const INGESTIBLE_DENY_RE = SENSITIVE_BASENAME_RE;
 export function decideLocalFile(
   absPath: string,
   sizeBytes?: number,
+  maildir: MaildirRole = null,
 ): FileIndexDecision {
-  return decideFileIndexing(localCandidate(absPath, sizeBytes));
+  if (maildir === 'temporary') return { kind: 'ignore', reason: 'unsupported' };
+  return decideFileIndexing(localCandidate(absPath, sizeBytes, maildir));
 }
 
 /** The policy candidate for a local path. A Thunderbird mailbox has no
@@ -58,8 +61,18 @@ export function decideLocalFile(
 export function localCandidate(
   absPath: string,
   sizeBytes?: number,
+  maildir: MaildirRole = null,
 ): FileIndexCandidate {
   const filename = path.basename(absPath);
+  if (maildir === 'message')
+    return {
+      profile: 'local-folder',
+      filename,
+      mime: 'message/rfc822',
+      sizeBytes,
+      path: absPath,
+      maildir: true,
+    };
   const thunderbird =
     !path.extname(filename) && fs.existsSync(`${absPath}.msf`);
   return {

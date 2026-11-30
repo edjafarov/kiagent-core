@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { decideFileIndexing } from '@shared/file-indexability';
-import { isUnder, normalizePathSeparators } from '@shared/folder-paths';
+import {
+  caseInsensitiveLocalPaths,
+  isWithinLocalPath,
+} from '@main/local-paths';
 
 import { DEFAULT_EXCLUDE_GLOBS } from './exclude-globs';
 import { fileCreatedIso } from './file-date';
@@ -10,13 +13,23 @@ import {
   containerKindOf,
   type ContainerKind,
 } from '../../core/converter/containers/types';
-import { decideLocalFile, isIngestible, localCandidate } from './ingestible';
+import { decideLocalFile, localCandidate } from './ingestible';
+import {
+  maildirDirectoryRole,
+  maildirTmpDirectory,
+  maildirExternalId,
+  type MaildirRole,
+} from './maildir';
 import { resolvePathMime } from './mime';
 import type { LocalFileItem } from './to-document';
 
 /** The container kind of a local path the policy routes to `container`,
  *  else null. */
-export function containerOf(absPath: string): ContainerKind | null {
+export function containerOf(
+  absPath: string,
+  maildir: MaildirRole = null,
+): ContainerKind | null {
+  if (maildir) return null;
   const candidate = localCandidate(absPath);
   const d = decideFileIndexing(candidate);
   if (d.kind !== 'index' || d.pipeline !== 'container') return null;
@@ -43,12 +56,6 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
  *  folders: another source owns their files). */
 export type ExcludedDirs = readonly string[];
 
-const caseFold = process.platform === 'win32' || process.platform === 'darwin';
-const comparable = (p: string): string => {
-  const s = normalizePathSeparators(path.resolve(p));
-  return caseFold ? s.toLowerCase() : s;
-};
-
 /** THE predicate for the shared subtrees: the walk (it does not descend), the
  *  watcher's `ignored`, the event batch filter and `fetchBytes` all ask it.
  *  True for a path that is one of `dirs` or lies anywhere under one. */
@@ -56,9 +63,11 @@ export function isExcluded(
   abs: string,
   dirs: ExcludedDirs | undefined,
 ): boolean {
-  if (!dirs || dirs.length === 0) return false;
-  const p = comparable(abs);
-  return dirs.some((d) => isUnder(p, comparable(d)));
+  return (
+    dirs?.some((dir) =>
+      isWithinLocalPath(abs, dir, caseInsensitiveLocalPaths),
+    ) ?? false
+  );
 }
 
 /** Set by a walk that skipped a directory it could not read (or that
@@ -75,6 +84,7 @@ function noteTrouble(trouble: WalkTrouble | undefined, e: unknown): void {
 export interface ScannedEntry {
   absPath: string;
   stats: fs.Stats;
+  maildir?: MaildirRole;
 }
 
 /**
@@ -99,7 +109,11 @@ export const MAX_BATCH_READ_BYTES = 64 * 1024 * 1024; // 64 MiB
  * never reach here, since `walkRoot` already filters those out).
  */
 export function entryReadCost(entry: ScannedEntry): number {
-  const decision = decideLocalFile(entry.absPath, entry.stats.size);
+  const decision = decideLocalFile(
+    entry.absPath,
+    entry.stats.size,
+    entry.maildir,
+  );
   if (decision.kind !== 'index' || decision.bytes !== 'eager') return 0;
   return decision.pipeline === 'inline-text' ||
     decision.pipeline === 'converter'
@@ -162,8 +176,9 @@ function excludeRules(globs: readonly string[]) {
   }
   return {
     dir: (name: string) => subtrees.has(name) || names.has(name),
-    file: (name: string) =>
-      names.has(name) || suffixes.some((suffix) => name.endsWith(suffix)),
+    file: (name: string, opaque = false) =>
+      names.has(name) ||
+      (!opaque && suffixes.some((suffix) => name.endsWith(suffix))),
   };
 }
 
@@ -183,6 +198,14 @@ function typeUnknown(d: fs.Dirent): boolean {
   );
 }
 
+interface ScanMode {
+  mirror?: boolean;
+  recoverMaildir?: boolean;
+  onMaildir?: (mailbox: string) => void;
+  directFilesOnly?: boolean;
+}
+type WalkedPath = { absPath: string; maildir: MaildirRole };
+
 /**
  * Every path under `rootPath` that could be a document, depth-first and
  * pulled one at a time: the only state is the open directory handles along
@@ -201,29 +224,42 @@ function typeUnknown(d: fs.Dirent): boolean {
  * forward slashes: `metadata.absPath` and `url` feed the content hash, and a
  * spelling change would rewrite every document once.
  *
- * Only the cheap PATH gate (`isIngestible`) applies here; `walkRoot` adds the
- * size-aware one.
+ * Only the path and layout gate applies here. `scanRoot` applies the file
+ * size limit once it has stats.
  */
-export async function* walkPaths(
+async function* scanPaths(
   rootPath: string,
-  trouble?: WalkTrouble,
-  excluded?: ExcludedDirs,
-): AsyncGenerator<string> {
+  trouble: WalkTrouble | undefined,
+  excluded: ExcludedDirs | undefined,
+  mode: ScanMode,
+): AsyncGenerator<WalkedPath> {
   // A root that is, or lies inside, an excluded folder lists nothing.
   if (isExcluded(rootPath, excluded)) return;
-  const open: fs.Dir[] = [];
-  const descend = async (dir: string): Promise<void> => {
+  const root = path.resolve(rootPath);
+  const tmp = mode.mirror ? null : maildirTmpDirectory(root);
+  const inTemporary = tmp !== null;
+  if (tmp) mode.onMaildir?.(path.dirname(tmp));
+  if (inTemporary && !mode.recoverMaildir) return;
+  const open: Array<{ dir: fs.Dir; maildir: MaildirRole }> = [];
+  const descend = async (dir: string, temporary: boolean): Promise<void> => {
+    const maildir = mode.mirror
+      ? null
+      : temporary
+        ? 'temporary'
+        : maildirDirectoryRole(dir);
+    if (maildir && !temporary) mode.onMaildir?.(path.dirname(dir));
+    if (maildir === 'temporary' && !mode.recoverMaildir) return;
     try {
-      open.push(await fs.promises.opendir(dir));
+      open.push({ dir: await fs.promises.opendir(dir), maildir });
     } catch {
       // unreadable or vanished — skipped, as suppressErrors did
       if (trouble) trouble.incomplete = true;
     }
   };
-  await descend(path.resolve(rootPath));
+  await descend(root, inTemporary);
   try {
     while (open.length > 0) {
-      const dir = open[open.length - 1];
+      const { dir, maildir } = open[open.length - 1];
       let dirent: fs.Dirent | null;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -253,26 +289,47 @@ export async function* walkPaths(
         isFile = st?.isFile() ?? false;
       }
       if (isDir) {
+        if (
+          mode.directFilesOnly ||
+          EXCLUDED.dir(dirent.name) ||
+          isExcluded(absPath, excluded)
+        )
+          continue;
         // eslint-disable-next-line no-await-in-loop
-        if (!EXCLUDED.dir(dirent.name) && !isExcluded(absPath, excluded))
-          await descend(absPath);
+        await descend(absPath, maildir === 'temporary');
       } else if (
         isFile &&
-        !EXCLUDED.file(dirent.name) &&
-        isIngestible(absPath) &&
+        !EXCLUDED.file(dirent.name, maildir === 'message') &&
+        decideLocalFile(
+          absPath,
+          undefined,
+          maildir === 'temporary' ? null : maildir,
+        ).kind === 'index' &&
         !isExcluded(absPath, excluded)
       ) {
-        yield path.sep === '/' ? absPath : toAbsPosix(absPath);
+        yield {
+          absPath: path.sep === '/' ? absPath : toAbsPosix(absPath),
+          maildir,
+        };
       }
     }
   } finally {
     // The consumer stopped early (abort, error): release what is still open.
-    await Promise.allSettled(open.map((dir) => dir.close()));
+    await Promise.allSettled(open.map(({ dir }) => dir.close()));
   }
 }
 
+export async function* walkPaths(
+  rootPath: string,
+  trouble?: WalkTrouble,
+  excluded?: ExcludedDirs,
+): AsyncGenerator<string> {
+  for await (const { absPath } of scanPaths(rootPath, trouble, excluded, {}))
+    yield absPath;
+}
+
 /**
- * Every indexable file under `rootPath`, with its stats, in `walkPaths`'s
+ * Every indexable file under `rootPath`, with its stats, in the path walk's
  * order and just as lazily. `lstat` (the link, never its target — the walk
  * already skipped links; a path swapped for one since is dropped) supplies
  * size/mtime/ctime/birthtime for the SIZE-aware `decideLocalFile` check, so a
@@ -282,12 +339,18 @@ export async function* walkPaths(
  * through here, so the preview count can never drift from what a folder
  * would actually index.
  */
-export async function* walkRoot(
+async function* scanRoot(
   rootPath: string,
-  trouble?: WalkTrouble,
-  excluded?: ExcludedDirs,
+  trouble: WalkTrouble | undefined,
+  excluded: ExcludedDirs | undefined,
+  mode: ScanMode,
 ): AsyncGenerator<ScannedEntry> {
-  for await (const absPath of walkPaths(rootPath, trouble, excluded)) {
+  for await (const { absPath, maildir } of scanPaths(
+    rootPath,
+    trouble,
+    excluded,
+    mode,
+  )) {
     let stats: fs.Stats;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -298,9 +361,31 @@ export async function* walkRoot(
       noteTrouble(trouble, e);
       continue;
     }
-    if (stats.isFile() && decideLocalFile(absPath, stats.size).kind === 'index')
-      yield { absPath, stats };
+    const policyRole = maildir === 'temporary' ? null : maildir;
+    if (
+      stats.isFile() &&
+      decideLocalFile(absPath, stats.size, policyRole).kind === 'index'
+    )
+      yield { absPath, stats, ...(maildir ? { maildir } : {}) };
   }
+}
+
+export function walkRoot(
+  rootPath: string,
+  trouble?: WalkTrouble,
+  excluded?: ExcludedDirs,
+  options?: Omit<ScanMode, 'mirror'>,
+): AsyncGenerator<ScannedEntry> {
+  return scanRoot(rootPath, trouble, excluded, options ?? {});
+}
+
+/** The shared leader treats each legacy eligible entry as a physical file.
+ * Local Maildir indexing exclusions must not trigger peer tombstones. */
+export function walkMirrorRoot(
+  rootPath: string,
+  trouble: WalkTrouble,
+): AsyncGenerator<ScannedEntry> {
+  return scanRoot(rootPath, trouble, undefined, { mirror: true });
 }
 
 export interface FileCount {
@@ -378,17 +463,23 @@ export function toAbsPosix(absPath: string): string {
 export async function buildItem(
   absPath: string,
   stats: fs.Stats,
+  maildir: MaildirRole = null,
 ): Promise<LocalFileItem | ContainerMarker | null> {
-  const decision = decideLocalFile(absPath, stats.size);
+  const decision = decideLocalFile(absPath, stats.size, maildir);
   if (decision.kind === 'ignore') return null;
   if (decision.pipeline === 'container') {
     const kind = containerOf(absPath);
     return kind ? { container: kind } : null;
   }
 
-  const externalId = toAbsPosix(absPath);
-  const ext = path.extname(absPath).slice(1).toLowerCase();
-  const mt = resolvePathMime(absPath);
+  const externalId =
+    maildir === 'message' ? maildirExternalId(absPath) : toAbsPosix(absPath);
+  const ext =
+    maildir === 'message'
+      ? 'eml'
+      : path.extname(absPath).slice(1).toLowerCase();
+  const mt =
+    maildir === 'message' ? 'message/rfc822' : resolvePathMime(absPath);
   const { size } = stats;
   const mtimeIso = stats.mtime.toISOString();
   const createdIso = fileCreatedIso(stats);
@@ -414,7 +505,8 @@ export async function buildItem(
       binary = {
         bytes: new Uint8Array(bytes),
         mime: mt,
-        filename: path.basename(absPath),
+        filename:
+          maildir === 'message' ? 'message.eml' : path.basename(absPath),
       };
     }
     // deferred / none / vision / audio: metadata-only pending candidate,
@@ -433,6 +525,7 @@ export async function buildItem(
     createdIso,
     ext,
     mime: mt,
+    ...(maildir === 'message' ? { maildir: true } : {}),
     markdownText,
     binary,
   };
