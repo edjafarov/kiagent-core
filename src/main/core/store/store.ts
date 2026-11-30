@@ -294,9 +294,10 @@ export interface CoreStore extends Store {
   reconcileBegin(accountId: AccountId): Promise<void>;
   reconcileStage(accountId: AccountId, refs: ExternalRef[]): Promise<void>;
   reconcileDiff(accountId: AccountId, startSeq: Seq): Promise<ReconcileCounts>;
-  /** Archives every eligible-but-unlisted document; returns the count. */
+  /** Archives eligible unlisted roots and their descendants, returning the
+   *  total number of rows archived. */
   reconcileArchive(accountId: AccountId, startSeq: Seq): Promise<number>;
-  /** One bounded archive chunk per call (one worker RPC, one transaction).
+  /** One archive chunk of up to `limit` roots and their descendants per call.
    *  The engine loops it, admitting each chunk (#147 §4). */
   reconcileArchiveChunk(
     accountId: AccountId,

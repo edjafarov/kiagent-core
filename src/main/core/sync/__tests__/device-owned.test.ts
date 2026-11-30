@@ -5,7 +5,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import type { CommitBatch } from '@shared/contracts';
+import type { AccountId, CommitBatch, ExternalRef } from '@shared/contracts';
 
 import { openDb, type AppDb } from '../../../db/app-db';
 import { migrate } from '../../store/schema';
@@ -694,6 +694,87 @@ describe('owner deletions converge on the leader', () => {
     from.svc.setForwarder((r) => to.svc.runForwarded(r));
     return from.svc.drainOutbound();
   };
+
+  it.each(['direct deletion', 'reconcile'])(
+    '%s forwards explicit descendants in bounded batches for a one-level leader',
+    async (operation) => {
+      const owner = await device({ follower: true });
+      await owner.svc.setDeviceId(DEVICE);
+      const account = 'own' as AccountId;
+      addAccount(owner, account, 'local-folder', `docs#${SUFFIX}`, DEVICE);
+      const leaves = Array.from({ length: 1_100 }, (_, i) => `leaf-${i}`);
+      await owner.store.commit({
+        account,
+        documents: [
+          doc('keep'),
+          doc('previously-archived'),
+          doc('root'),
+          { ...doc('middle'), parent: ref('root') },
+          ...leaves.map((id) => ({ ...doc(id), parent: ref('middle') })),
+        ],
+        cursor: 1,
+      });
+      await owner.store.commit({
+        account,
+        documents: [],
+        deletions: [ref('previously-archived')],
+        cursor: 1,
+      });
+      const leader = await device();
+      expect(await deliverAll(owner, leader)).toEqual({ sent: 2, waiting: 0 });
+      if (operation === 'reconcile') {
+        await owner.store.reconcileBegin(account);
+        await owner.store.reconcileStage(account, [ref('keep')]);
+        await owner.store.reconcileArchiveChunk(account, seqNow(owner));
+      } else {
+        await owner.store.commit({
+          account,
+          documents: [],
+          deletions: [ref('root')],
+          relink: [{ child: ref('previously-archived'), parent: ref('keep') }],
+          cursor: 2,
+        });
+      }
+
+      const batches = queued(owner).map(
+        ({ payload }) =>
+          (payload as { batch: { deletions: ExternalRef[] } }).batch,
+      );
+      expect(batches.length).toBeGreaterThan(1);
+      expect(batches.every(({ deletions }) => deletions.length <= 1_000)).toBe(
+        true,
+      );
+      const unrelatedDelete = batches
+        .flatMap(({ deletions }) => deletions)
+        .find(({ externalId }) => externalId === 'previously-archived');
+      expect(unrelatedDelete).toBeUndefined();
+
+      // Apply the original recipient's deletion rule to the actual payloads.
+      // An already archived row skipped its immediate children on replay.
+      const deleteOneLevel = leader.conn().prepare(
+        `UPDATE documents SET archived_at = 'deleted'
+          WHERE account_id = @account AND archived_at IS NULL
+            AND (id = @id OR parent_id = @id)`,
+      );
+      const findLive = leader.conn().prepare(
+        `SELECT id FROM documents WHERE account_id = ? AND external_id = ?
+           AND type = ? AND archived_at IS NULL`,
+      );
+      for (const { deletions } of batches) {
+        for (const { externalId, type } of deletions) {
+          const row = findLive.get(account, externalId, type) as
+            | { id: string }
+            | undefined;
+          if (row) deleteOneLevel.run({ account, id: row.id });
+        }
+      }
+      expect(await leader.store.read.count({ account })).toBe(1);
+      expect(
+        (await leader.store.read.byExternalId(account, 'keep', 'file'))!
+          .archivedAt,
+      ).toBeNull();
+    },
+  );
 
   it('a file deleted and a root removed on the owner disappear from the master', async () => {
     const owner = await device({ follower: true });

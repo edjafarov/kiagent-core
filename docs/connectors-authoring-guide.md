@@ -759,24 +759,21 @@ If your documents carry images, PDFs, or audio, implement `fetchBytes`.
 
 ### reconcile() — and the identity invariant
 
-`reconcile()` is the offline-deletion channel: yield the full listing of what
-exists upstream, and the engine archives everything live that isn't in it.
+`reconcile()` is the offline-deletion channel. Yield one ref per live root
+using exactly the `{ externalId, type }` from its `DocumentInput`. A listed
+root covers all descendants linked via `DocumentInput.parent`, including
+attachments and files inside a thread. A missing root archives its subtree.
+Derive both sides' keys from one shared builder so an ID or type change
+cannot make live roots appear deleted.
 
-The invariant is unforgiving. Yield **one ref per live document you have ever
-emitted, including children (attachments, files inside a thread), carrying
-exactly the `{ externalId, type }` the corresponding `DocumentInput`
-carried.** A typo'd type string, a changed externalId scheme after an upgrade,
-or listing parents while you emit children will read as "everything was
-deleted upstream". Derive both sides' keys from one shared builder function —
-never write the key twice.
+Unless the account's config just changed, the engine refuses a reconcile
+pass in either of these cases.
 
-There is a backstop, not a safety net. Unless the account's config just
-changed, the engine refuses a reconcile pass that either:
-
-- came back **empty** over a non-empty corpus (always a broken listing, never
-  normal churn — this one applies at any size), or
-- would archive **more than 100 documents and more than 50% of the account's
-  live documents**.
+- The listing is **empty** and the account has live roots. This applies at
+  any corpus size.
+- It would archive **more than 100 roots and more than 50% of the account's
+  live roots**. A live subtree whose ancestors are archived or missing
+  contributes one root to the count.
 
 It logs and surfaces `refusing to archive N of M documents`, and the user's
 escape hatch is re-saving the account's settings. Note the absolute floor: a

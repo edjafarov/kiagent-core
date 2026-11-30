@@ -60,10 +60,11 @@ Per account, each cycle:
    `markdown: null` for the vision worker. Raw bytes are stripped before storage.
 4. **Commit**: `store.commit()`: documents + deletions + cursor + status in one transaction.
    Content-hash makes re-pulls no-ops. Each commit appends to the change feed.
-5. **Reconcile** (concurrently): sources with `reconcile()` list everything upstream; anything
-   live locally but unlisted upstream is archived. A `startSeq` watermark prevents docs
-   committed mid-pass from being wrongly archived, and a breaker refuses to archive more than
-   half of a large account's live documents in one pass unless the account's config allows it.
+5. **Reconcile** (concurrently): sources with `reconcile()` list upstream document roots.
+   A listed root covers its descendants. The engine archives unlisted live roots and their
+   descendants. A `startSeq` watermark protects roots committed mid-pass, and a breaker
+   refuses to archive more than half of a large account's live roots in one pass unless the
+   account's config allows it.
 6. **Retry**: errors back off exponentially (1 s → 5 min cap, 5 attempts) then park the
    account in `error` until the next trigger. An auth-classed error moves it to `needsReauth`.
    Live sources (IMAP IDLE, folder watch) never end their iterable; cadence sources return and
