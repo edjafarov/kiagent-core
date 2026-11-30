@@ -20,6 +20,7 @@ import type { AppDb } from '../../db/app-db';
 import { sha256File } from '../../core/shared-folders/hash';
 import { safeAbs, type SharedRoot } from '../../core/shared-folders/paths';
 import type { SharedFoldersApi } from '../../core/shared-folders/service';
+import { fileCreatedIso } from '../local-folder/file-date';
 import { decideLocalFile } from '../local-folder/ingestible';
 import { resolvePathMime } from '../local-folder/mime';
 import { buildItem } from '../local-folder/scanner';
@@ -162,10 +163,7 @@ async function itemFor(
       externalId: abs,
       size: before.size,
       mtimeIso: before.mtime.toISOString(),
-      createdIso: (before.birthtime.getTime() > 0
-        ? before.birthtime
-        : before.mtime
-      ).toISOString(),
+      createdIso: fileCreatedIso(before),
       ext: path.extname(abs).slice(1).toLowerCase(),
       mime: resolvePathMime(abs),
       markdownText: null,
