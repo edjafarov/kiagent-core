@@ -167,6 +167,48 @@ describe('buildItem honours bytes', () => {
   });
 });
 
+describe('buildItem dates a file', () => {
+  /** Real stats of a real file, with the times a camera whose clock was
+   *  wrong leaves behind: copying keeps birth time and mtime, while ctime
+   *  is when the file landed on this disk. */
+  function statsAt(
+    p: string,
+    t: { birth: string; mtime: string; ctime: string },
+  ): fs.Stats {
+    const st = fs.statSync(p);
+    st.birthtime = new Date(t.birth);
+    st.mtime = new Date(t.mtime);
+    st.ctime = new Date(t.ctime);
+    return st;
+  }
+
+  it('by its birth time', async () => {
+    const dir = mkTmpDir();
+    const p = writeFile(dir, 'note.txt', 'hello');
+    const st = statsAt(p, {
+      birth: '2024-04-04T10:00:00.000Z',
+      mtime: '2024-05-01T10:00:00.000Z',
+      ctime: '2025-08-19T17:22:35.000Z',
+    });
+    const item = (await buildItem(p, st)) as LocalFileItem;
+    expect(item.createdIso).toBe('2024-04-04T10:00:00.000Z');
+  });
+
+  it('by when it landed here when its own dates are years ahead', async () => {
+    const dir = mkTmpDir();
+    const p = writeFile(dir, 'IMG_1384.txt', 'photo');
+    const st = statsAt(p, {
+      birth: '2037-06-13T21:28:04.000Z',
+      mtime: '2037-06-13T21:28:04.000Z',
+      ctime: '2025-08-19T17:22:35.000Z',
+    });
+    const item = (await buildItem(p, st)) as LocalFileItem;
+    expect(item.createdIso).toBe('2025-08-19T17:22:35.000Z');
+    // The file's own mtime is still reported as it is on disk.
+    expect(item.mtimeIso).toBe('2037-06-13T21:28:04.000Z');
+  });
+});
+
 describe('countFiles', () => {
   it('counts a nested tree, including dotfiles and excluding junk dirs', async () => {
     const dir = mkTmpDir();

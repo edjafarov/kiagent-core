@@ -30,6 +30,7 @@ import {
   type ExpandBudget,
 } from '../../core/converter/containers/types';
 import type { Expansion, PendingExpansion } from './cursor';
+import { fileCreatedIso } from './file-date';
 import { resolvePathMime } from './mime';
 import { toAbsPosix } from './scanner';
 import { toDocument, type LocalFolderItem } from './to-document';
@@ -142,10 +143,7 @@ export function containerRow(
     externalId: toAbsPosix(absPath),
     size: stats.size,
     mtimeIso: stats.mtime.toISOString(),
-    createdIso: (stats.birthtime && stats.birthtime.getTime() > 0
-      ? stats.birthtime
-      : stats.mtime
-    ).toISOString(),
+    createdIso: fileCreatedIso(stats),
     ext: path.extname(absPath).slice(1).toLowerCase(),
     mime: resolvePathMime(absPath),
     markdownText: markdown,

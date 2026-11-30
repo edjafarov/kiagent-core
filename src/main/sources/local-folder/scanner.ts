@@ -5,6 +5,7 @@ import { decideFileIndexing } from '@shared/file-indexability';
 import { isUnder, normalizePathSeparators } from '@shared/folder-paths';
 
 import { DEFAULT_EXCLUDE_GLOBS } from './exclude-globs';
+import { fileCreatedIso } from './file-date';
 import {
   containerKindOf,
   type ContainerKind,
@@ -390,11 +391,7 @@ export async function buildItem(
   const mt = resolvePathMime(absPath);
   const { size } = stats;
   const mtimeIso = stats.mtime.toISOString();
-  const createdIso = (
-    stats.birthtime && stats.birthtime.getTime() > 0
-      ? stats.birthtime
-      : stats.mtime
-  ).toISOString();
+  const createdIso = fileCreatedIso(stats);
 
   let markdownText: string | null = null;
   let binary: LocalFileItem['binary'] = null;
