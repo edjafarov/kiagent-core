@@ -62,7 +62,7 @@ test('a 30 MiB local pdf is a deferred converter row', () => {
 });
 
 test('exports the bytes-aware policy', () => {
-  assert.equal(sdk.FILE_POLICY_VERSION, 5);
+  assert.equal(sdk.FILE_POLICY_VERSION, 8);
   assert.equal(sdk.MAX_FETCH_BYTES, 100 * 1024 * 1024);
   assert.deepEqual(
     sdk.decideFileIndexing({
@@ -79,6 +79,8 @@ test('cloud converts Office, e-book and RTF files', () => {
   for (const [filename, mime] of [
     ['deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
     ['notes.odt', 'application/vnd.oasis.opendocument.text'],
+    ['slides.odp', 'application/vnd.oasis.opendocument.presentation'],
+    ['notebook.ipynb', 'application/x-ipynb+json'],
     ['sheet.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
     ['book.epub', 'application/epub+zip'],
     ['old.doc', 'application/msword'],

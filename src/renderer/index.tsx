@@ -8,6 +8,9 @@ import '@shared/web-ui/ui.css';
 import '@shared/web-ui/Spark.css';
 import './App.css';
 import App from './App';
+import { installRendererErrorReporting } from './report-error';
+
+installRendererErrorReporting();
 
 // Contributed pages are separately bundled ESM that import React through
 // the connector-sdk shims; this is the one React instance they must share.

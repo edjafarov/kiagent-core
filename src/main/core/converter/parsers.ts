@@ -12,7 +12,8 @@ import { guardCfbReader } from '../engine/msg-guard';
 import { assessPage, QUALITY_VERSION } from '../engine/text-quality';
 import { docToMarkdown } from './formats/doc';
 import { epubToMarkdown } from './formats/epub';
-import { odtToMarkdown } from './formats/odt';
+import { notebookToMarkdown } from './formats/notebook';
+import { odfToMarkdown } from './formats/odf';
 import { pptxToMarkdown } from './formats/pptx';
 import { rtfBytesToMarkdown, rtfToText } from './formats/rtf';
 import { subtitlesToMarkdown } from './formats/subtitles';
@@ -31,7 +32,9 @@ export type ConvertibleKind =
   | 'docx'
   | 'presentation'
   | 'odf-text'
+  | 'odf-presentation'
   | 'epub'
+  | 'notebook'
   | 'word97'
   | 'rtf'
   | 'subtitles'
@@ -65,7 +68,15 @@ export function convertibleKind(
     return 'presentation';
   if (m === 'application/vnd.oasis.opendocument.text' || ext === 'odt')
     return 'odf-text';
+  if (m === 'application/vnd.oasis.opendocument.presentation' || ext === 'odp')
+    return 'odf-presentation';
   if (m === 'application/epub+zip' || ext === 'epub') return 'epub';
+  if (
+    m === 'application/x-ipynb+json' ||
+    m === 'application/vnd.google.colaboratory' ||
+    ext === 'ipynb'
+  )
+    return 'notebook';
   if (m === 'application/msword' || ext === 'doc') return 'word97';
   if (m === 'application/rtf' || m === 'text/rtf' || ext === 'rtf')
     return 'rtf';
@@ -188,8 +199,12 @@ async function parseOther(
     }
     case 'presentation':
       return pptxToMarkdown(bytes);
+    case 'notebook':
+      return notebookToMarkdown(buf.toString('utf8'));
     case 'odf-text':
-      return odtToMarkdown(bytes);
+      return odfToMarkdown(bytes, 'text');
+    case 'odf-presentation':
+      return odfToMarkdown(bytes, 'presentation');
     case 'epub':
       return epubToMarkdown(bytes, htmlToMarkdown);
     case 'word97': {

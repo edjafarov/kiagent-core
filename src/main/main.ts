@@ -52,6 +52,8 @@ import {
 } from './attention/ipc-request';
 import { createTrustedRendererPredicate, guardIpcHandler } from './ipc-sender';
 import { createUpdater } from './updater/updater';
+import { createUpdaterLogger } from './updater/logger';
+import { recordRendererError } from './core/logs';
 import { createUpdateNotifier } from './updater/native-notify';
 import { subscribeUpdaterState, updaterInvokeHandlers } from './updater/ipc';
 import { runFactoryReset } from './factory-reset';
@@ -466,16 +468,17 @@ function registerIpc(h: RuntimeHandles): void {
   // Hoisted above the handler map only because the map needs `updater`;
   // extracting the rest of the updater bootstrap out of registerIpc is #20.
   log.transports.file.level = 'info';
+  const updaterLog = createUpdaterLogger(log, p.logSink);
   if (product.updateFeedUrl) {
     try {
       autoUpdater.setFeedURL(product.updateFeedUrl);
     } catch (e) {
-      log.warn('[updater] setFeedURL failed', e);
+      updaterLog.warn('setFeedURL failed', e);
     }
   }
   const updater = createUpdater({
     autoUpdater,
-    log,
+    log: updaterLog,
     isPackaged: app.isPackaged,
     platform: process.platform,
     currentVersion: app.getVersion(),
@@ -660,6 +663,8 @@ function registerIpc(h: RuntimeHandles): void {
       return first.done ? [] : first.value;
     },
     'logs:export': () => p.logs.export(),
+    'logs:report-error': async (message) =>
+      recordRendererError(p.logSink, message),
     'mcp-activity:recent': async () => activity.recent() ?? [],
 
     'mcp:info': async () => ({
@@ -946,7 +951,7 @@ function registerIpc(h: RuntimeHandles): void {
       n.show();
     },
     quitAndInstall: () => updater.quitAndInstall(),
-    log,
+    log: updaterLog,
   });
   updater.onStateChange((s) => notifier.handle(s));
   updater.start();

@@ -605,6 +605,7 @@ export interface Invokes extends ProductInvokes {
     res: LogRecord[];
   };
   'logs:export': { req: void; res: string };
+  'logs:report-error': { req: string; res: void };
   'mcp-activity:recent': { req: void; res: McpActivityRecord[] };
 
   /** Outbox history panel: recent outbound rows, newest first. `status`
@@ -965,6 +966,7 @@ const INVOKE_CHANNEL_MAP = {
   'identity:set': 0,
   'logs:recent': 0,
   'logs:export': 0,
+  'logs:report-error': 0,
   'mcp-activity:recent': 0,
   'outbox:list': 0,
   'outbox:pending-count': 0,
@@ -1045,6 +1047,8 @@ const PUSH_CHANNEL_MAP = {
 export const PUSH_CHANNELS = Object.keys(
   PUSH_CHANNEL_MAP,
 ) as readonly PushChannel[];
+
+export const MAX_RENDERER_ERROR_CHARS = 8192;
 
 /** What preload exposes on window.kiagent. */
 export interface RendererApi {

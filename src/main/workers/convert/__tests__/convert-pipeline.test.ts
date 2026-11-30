@@ -13,7 +13,7 @@ import type {
 
 import { openDb } from '../../../db/app-db';
 import { createConverter } from '../../../core/engine/convert';
-import { createEngine } from '../../../core/engine/engine';
+import { createEngine, workerConsumerName } from '../../../core/engine/engine';
 import {
   multiPagePdf,
   PROSE_LINES,
@@ -229,8 +229,8 @@ describe('convert pipeline (real store + engine)', () => {
       documents: [attachment('m1/3')],
       cursor: 1,
     });
-    await waitFor(
-      async () => (await store.ledgerHasDeferred('worker:convert:v2')) === true,
+    await waitFor(async () =>
+      store.ledgerHasDeferred(workerConsumerName(worker)),
     );
     // Not marked unavailable — nothing was written back.
     expect((await read(account.id, 'm1/3')).metadata).not.toHaveProperty(
@@ -270,10 +270,12 @@ describe('convert pipeline (real store + engine)', () => {
       documents: [attachment('m1/6')],
       cursor: 1,
     });
-    await waitFor(
-      async () => (await store.ledgerHasDeferred('worker:convert:v2')) === true,
+    await waitFor(async () =>
+      store.ledgerHasDeferred(workerConsumerName(worker)),
     );
-    expect((await store.ledgerCounts('worker:convert:v2')).failed).toBe(0);
+    expect((await store.ledgerCounts(workerConsumerName(worker))).failed).toBe(
+      0,
+    );
 
     online = true;
     await engine.rerunDeferred(worker);
@@ -297,15 +299,16 @@ describe('convert pipeline (real store + engine)', () => {
       cursor: null,
       status: 'needsReauth',
     });
-    const handle = engine.attach(createConvertWorker());
+    const worker = createConvertWorker();
+    const handle = engine.attach(worker);
 
     await store.commit({
       account: account.id,
       documents: [attachment('m1/7')],
       cursor: 1,
     });
-    await waitFor(
-      async () => (await store.ledgerHasDeferred('worker:convert:v2')) === true,
+    await waitFor(async () =>
+      store.ledgerHasDeferred(workerConsumerName(worker)),
     );
     expect(fetchBytes).not.toHaveBeenCalled();
     await handle.stop();
@@ -375,7 +378,61 @@ describe('convert pipeline (real store + engine)', () => {
     ).toBe('candidate');
   });
 
-  it('upgrade: the v2 replay re-parses an old too-large PDF, even with several historical changes', async () => {
+  it('converts a notebook attachment already passed by the v2 worker', async () => {
+    const bytes = Buffer.from(
+      JSON.stringify({
+        cells: [
+          {
+            cell_type: 'markdown',
+            source: 'Notebook attachment from last year.',
+          },
+        ],
+      }),
+    );
+    const engine = engineWith(new Map([['mail', bytesOnlySource(bytes)]]));
+    const account = await store.createAccount({
+      source: 'mail',
+      identifier: 'old',
+    });
+    await store.commit({
+      account: account.id,
+      documents: [
+        attachment('old/notebook', {
+          mime: 'application/octet-stream',
+          filename: 'analysis.ipynb',
+        }),
+      ],
+      cursor: 1,
+    });
+    const oldWorker: Worker = {
+      ...createConvertWorker(),
+      version: 2,
+      matches: () => false,
+    };
+    const old = engine.attach(oldWorker);
+    const head = await store.headSeq();
+    try {
+      await waitFor(
+        async () =>
+          (await store.consumerCursor(workerConsumerName(oldWorker))) >= head,
+      );
+    } finally {
+      await old.stop();
+    }
+    expect((await read(account.id, 'old/notebook')).markdown).toBeNull();
+    const current = engine.attach(createConvertWorker());
+    try {
+      await waitFor(
+        async () =>
+          (await read(account.id, 'old/notebook')).markdown ===
+          'Notebook attachment from last year.',
+      );
+    } finally {
+      await current.stop();
+    }
+  });
+
+  it('upgrade: the current worker re-parses an old too-large PDF, even with several historical changes', async () => {
     const engine = engineWith(
       new Map([['mail', bytesOnlySource(tinyPdf('large pdf body text here'))]]),
     );
@@ -396,7 +453,7 @@ describe('convert pipeline (real store + engine)', () => {
       },
       createdAt: null,
     });
-    // three historical changes for the same doc → one v2 replay batch
+    // Three historical changes for the same document in one replay batch.
     // eslint-disable-next-line no-await-in-loop
     for (const rev of [1, 2, 3])
       await store.commit({
@@ -430,7 +487,7 @@ describe('convert pipeline (real store + engine)', () => {
     );
     await h1.stop();
 
-    // 2. the real v2 worker replays the feed from 0
+    // 2. The current worker replays the feed from 0.
     const h2 = engine.attach(createConvertWorker());
     await waitFor(
       async () =>
@@ -531,7 +588,7 @@ describe('convert pipeline (real store + engine)', () => {
     });
   }, 15000);
 
-  it('v2 replay re-assesses an old garbled PDF row once and never fetches a clean one', async () => {
+  it('a replay re-assesses an old garbled PDF row once and never fetches a clean one', async () => {
     const garbledText = shifted([...PROSE_LINES, ...PROSE_LINES]).join('\n');
     const fetched: string[] = [];
     const src: Source = {

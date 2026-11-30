@@ -1,18 +1,27 @@
 /** Container expansion (spec section B): a mailbox, archive, address book
  *  or note export read BY PATH, page by page, in the converter child. */
 
-export type ContainerKind = 'mbox' | 'zip' | 'vcard' | 'enex' | 'pst';
+import { KINDLE_CLIPPINGS_BASENAME } from '@shared/file-indexability';
+
+export type ContainerKind =
+  | 'mbox'
+  | 'zip'
+  | 'vcard'
+  | 'enex'
+  | 'pst'
+  | 'kindle';
 
 /** Bumped when a pager's output changes enough that expanded containers of
  *  that kind must be expanded again (a `done` record with an older `v` is
  *  treated as changed). */
 export const EXPANDER_VERSION: Record<ContainerKind, number> = {
   mbox: 1,
-  // 2: mailboxes, vCards and ENEX inside a ZIP are expanded (phase 2b).
-  zip: 2,
+  // Revisit existing ZIPs for newly indexable members.
+  zip: 3,
   vcard: 1,
   enex: 1,
   pst: 1,
+  kindle: 1,
 };
 
 /** The container is held open by another program (Outlook's lock on a PST,
@@ -29,7 +38,7 @@ export class ContainerBusyError extends Error {
  *  parent, scope and markers. */
 export interface ChildItem {
   /** `msg:<sha1>` | `zip:<member>` | `vcf:<id>` | `enex:<sha1>` |
-   *  `pst:<NID>` — the
+   *  `pst:<NID>` | `kindle:<title hash>` — the
    *  externalId is `<container externalId>#<key>`. */
   key: string;
   type: 'email.message' | 'file' | 'contact.card' | 'note';
@@ -56,6 +65,8 @@ export const DEFAULT_EXPAND_BUDGET: ExpandBudget = {
 
 export interface ExpandResult {
   items: ChildItem[];
+  /** The file contents contradict its container name and it must be excluded. */
+  rejected?: true;
   /** Opaque per-kind position for the next page; null when done. */
   resume: unknown | null;
   /** The container row's markdown, on the last page. */
@@ -74,6 +85,7 @@ export function containerKindOf(
 ): ContainerKind | null {
   const base = filename.toLowerCase().split(/[\\/]/).pop() ?? '';
   const dot = base.lastIndexOf('.');
+  if (base === KINDLE_CLIPPINGS_BASENAME) return 'kindle';
   const ext = dot > 0 ? base.slice(dot + 1) : '';
   if (ext === 'mbox' || mime === 'application/mbox') return 'mbox';
   if (ext === 'zip') return 'zip';

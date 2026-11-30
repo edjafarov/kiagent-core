@@ -12,10 +12,7 @@ import JSZip from 'jszip';
 import type { Account, Batch, DocumentInput, Session } from '@shared/contracts';
 
 import { createInlineConverter } from '../../../core/converter/converter';
-import {
-  DEFAULT_EXPAND_BUDGET,
-  EXPANDER_VERSION,
-} from '../../../core/converter/containers/types';
+import { DEFAULT_EXPAND_BUDGET } from '../../../core/converter/containers/types';
 import { scratchName } from '../../../core/converter/containers/zip';
 import type { Expansion, LocalFolderCursor, PendingExpansion } from '../cursor';
 import {
@@ -141,19 +138,44 @@ describe('nested containers in a ZIP', () => {
       expect(row[row.length - 1].markdown).toContain('All mail.mbox');
     });
 
-    it('a done zip of the previous expander version expands again', () => {
+    it('reindexes notebooks inside an unchanged v2 ZIP', async () => {
+      await writeZip(zipPath, {
+        'analysis.ipynb': JSON.stringify({
+          cells: [{ cell_type: 'markdown', source: 'Archived results' }],
+        }),
+      });
       const st = fs.statSync(zipPath);
       const old: Expansion = {
         state: 'done',
         kind: 'zip',
-        v: 1,
+        v: 2,
         size: st.size,
         mtimeMs: st.mtimeMs,
       };
-      expect(EXPANDER_VERSION.zip).toBeGreaterThan(1);
       expect(
         noteContainer(old, 'zip', { size: st.size, mtimeMs: st.mtimeMs }),
       ).toMatchObject({ state: 'pending', resume: null, cleared: false });
+      const batches = await collect(
+        pull(
+          session([dir]),
+          {
+            roots: {
+              [dir]: {
+                completedAt: new Date(Date.now() + 60_000).toISOString(),
+              },
+            },
+            policyVersion: 5,
+            expansions: { [toAbsPosix(zipPath)]: old },
+          },
+          { converter, scratchDir: scratch },
+        ),
+      );
+      expect(docs(batches)).toContainEqual(
+        expect.objectContaining({
+          title: 'analysis.ipynb',
+          markdown: 'Archived results',
+        }),
+      );
     });
   });
 

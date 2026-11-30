@@ -6,6 +6,31 @@ import fs from 'node:fs';
 import { openPluginConnection } from '../plugin-connections';
 
 describe('scoped plugin connection', () => {
+  it.each([
+    ["ATTACH ':memory:' AS scratch", 'PLUGIN_SQL_UNAUTHORIZED'],
+    ["ATTACH DATABASE ':memory:' AS scratch", 'PLUGIN_SQL_UNAUTHORIZED'],
+    ["/* fixture */ ATTACH ':memory:' AS scratch", 'PLUGIN_SQL_UNAUTHORIZED'],
+    ["SELECT 1; ATTACH ':memory:' AS scratch", 'PLUGIN_SQL_UNAUTHORIZED'],
+    ["SELECT ';'; ATTACH ':memory:' AS scratch", 'PLUGIN_SQL_UNAUTHORIZED'],
+    ['DETACH DATABASE scratch', 'PLUGIN_SQL_UNAUTHORIZED'],
+    ["VACUUM INTO ':memory:'", 'PLUGIN_SQL_DDL_FORBIDDEN'],
+    ["VACUUM main INTO ':memory:'", 'PLUGIN_SQL_DDL_FORBIDDEN'],
+    ['PRAGMA database_list', 'PLUGIN_SQL_UNAUTHORIZED'],
+    ['PRAGMA journal_mode', 'PLUGIN_SQL_UNAUTHORIZED'],
+    ['PRAGMA user_version', 'PLUGIN_SQL_UNAUTHORIZED'],
+  ])('refuses %s through the live connection', async (sql, code) => {
+    const db = await openPluginConnection(':memory:', {
+      pluginId: 'example.plugin',
+      tables: [],
+    });
+    try {
+      await expect(db.exec(sql)).rejects.toMatchObject({ code });
+      await expect(db.query('SELECT 1 AS ok')).resolves.toEqual([{ ok: 1 }]);
+    } finally {
+      await db.close();
+    }
+  });
+
   it('only executes registered owned tables and exposes normalized rows', async () => {
     const file = path.join(
       os.tmpdir(),

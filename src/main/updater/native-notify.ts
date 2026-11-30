@@ -1,4 +1,4 @@
-import type log from 'electron-log';
+import type { UpdaterLogger } from './logger';
 import type { UpdateState } from './types';
 
 /**
@@ -18,7 +18,7 @@ export interface UpdateNotifierDeps {
   notify: (opts: NotifyOptions) => void;
   /** Restart and install the already-downloaded update. */
   quitAndInstall: () => void;
-  log: typeof log;
+  log: Pick<UpdaterLogger, 'warn'>;
 }
 
 export interface UpdateNotifier {

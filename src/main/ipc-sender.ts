@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 export const SENDER_VALIDATED_CHANNELS = new Set([
   'attention:list',
   'attention:act',
+  'logs:report-error',
   // B1 backstop only: `ext:invoke` is registered in main.ts through
   // `createExtInvokeHandler` directly, NOT through `guardIpcHandler`, so
   // this entry is normally inert in production (see main.ts's registration

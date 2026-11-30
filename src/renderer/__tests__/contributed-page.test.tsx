@@ -96,8 +96,10 @@ it('import failure → load-failed naming the extension; the next visit retries'
   expect(
     await screen.findByText(/Cal couldn.t load this screen/i),
   ).toBeInTheDocument();
-  // No pointer to Logs: renderer console errors never reach the Logs screen.
-  expect(screen.queryByText(/Logs/)).toBeNull();
+  expect(invoke).toHaveBeenCalledWith(
+    'logs:report-error',
+    expect.stringContaining('Cal'),
+  );
   unmount();
   render(<ContributedPage {...props} />);
   await screen.findByText(/Cal couldn.t load this screen/i);
@@ -124,6 +126,10 @@ it('render throw → error state; a new activatedAt reloads and clears it', asyn
     />,
   );
   expect(await screen.findByText(/hit an error/i)).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith(
+    'logs:report-error',
+    expect.stringContaining('Error: x'),
+  );
   bad = false;
   rerender(
     <ContributedPage

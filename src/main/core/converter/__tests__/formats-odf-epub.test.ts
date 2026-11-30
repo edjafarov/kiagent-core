@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import JSZip from 'jszip';
+import { decideFileIndexing, newlyAdmitted } from '@shared/file-indexability';
+import { localCandidate } from '@main/sources/local-folder/ingestible';
 import { parse } from '../parsers';
 import { epubBytes, odsBytes, odtBytes } from './office-fixtures';
 
@@ -35,6 +38,49 @@ it('odt table cells with several paragraphs keep a space between them', async ()
     'a.odt',
   );
   expect(md).toBe('First para Second para');
+});
+
+describe('odp', () => {
+  const mime = 'application/vnd.oasis.opendocument.presentation';
+  it('renders only slides from the presentation body, in order, with notes and ODF spacing', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'content.xml',
+      `<o:document-content
+      xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+      xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+      xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+      xmlns:p="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0">
+      <o:automatic-styles><d:page><t:p>Template</t:p></d:page></o:automatic-styles>
+      <o:body><o:presentation>
+        <d:page><d:frame><d:text-box><t:h>Sales</t:h><t:p>Q1<t:s/>report</t:p></d:text-box></d:frame>
+          <p:notes><d:frame><t:p>Speak slowly</t:p></d:frame></p:notes></d:page>
+        <d:page/><d:page><d:frame><t:p>Last slide</t:p></d:frame></d:page>
+      </o:presentation></o:body></o:document-content>`,
+    );
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const md =
+      '## Slide 1\n\nSales\nQ1 report\n\n### Notes\n\nSpeak slowly\n\n## Slide 2\n\n## Slide 3\n\nLast slide';
+    await expect(parse(bytes, mime)).resolves.toBe(md);
+    await expect(
+      parse(bytes, 'application/octet-stream', 'DECK.ODP'),
+    ).resolves.toBe(md);
+  });
+  it('routes local and cloud decks and recovers existing local files', () => {
+    const local = localCandidate('/slides/a.odp', 100);
+    const expected = { kind: 'index', pipeline: 'converter', bytes: 'eager' };
+    expect(decideFileIndexing(local)).toEqual(expected);
+    expect(newlyAdmitted(local, 6)).toBe(true);
+    expect(newlyAdmitted(local, 7)).toBe(false);
+    for (const cloudMime of [mime, 'application/octet-stream'])
+      expect(
+        decideFileIndexing({
+          profile: 'cloud-drive',
+          filename: 'deck.odp',
+          mime: cloudMime,
+        }),
+      ).toEqual(expected);
+  });
 });
 
 describe('ods', () => {
@@ -98,7 +144,6 @@ describe('epub', () => {
   });
 
   it('an epub without container.xml throws', async () => {
-    const JSZip = (await import('jszip')).default;
     const z = new JSZip();
     z.file('mimetype', 'application/epub+zip');
     await expect(

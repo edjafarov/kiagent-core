@@ -5,7 +5,7 @@ name: kiagent-core CI
 # injected) — i.e. DEFAULT_BRAND-only HostExtensions, neutral @host-impl /
 # @host-contracts / @channels-runtime / @renderer-ext.
 #
-# This is the ONLY workflow that runs automatically — tests on every push/PR.
+# Core CI tests main pushes and pull requests, and the default branch weekly.
 # Release builds were removed from this repo entirely on 2026-07-13
 # (kiagent-core-package.yml deleted): a v* tag push builds nothing here; the
 # shippable product is built from the alpha-cent overlay's release pipeline,
@@ -17,10 +17,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
 
 # A newer push to the same ref cancels the in-flight run.
 concurrency:
-  group: kiagent-core-ci-${{ github.ref }}
+  group: kiagent-core-ci-${{ github.ref }}-${{ github.event_name == 'schedule' && 'scheduled' || 'gate' }}
   cancel-in-progress: true
 
 jobs:
@@ -67,4 +69,12 @@ jobs:
       # jest.fork-suites.js). --forceExit guards against a leaked handle after
       # a green run; --ci pins snapshots.
       - name: test
+        if: github.event_name != 'schedule'
         run: npm test -- --ci --forceExit
+
+      - name: test both lanes with natural Jest shutdown
+        if: github.event_name == 'schedule'
+        timeout-minutes: 45
+        # Jest can terminate a parallel worker even without --forceExit. This
+        # runs each config in-process and names any remaining open handles.
+        run: npm test -- --ci --detectOpenHandles

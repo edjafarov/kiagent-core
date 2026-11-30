@@ -3,12 +3,18 @@ import fs from 'fs';
 import path from 'path';
 
 import type { LogLevel, LogRecord, LogStore } from '@shared/contracts';
+import { MAX_RENDERER_ERROR_CHARS } from '@shared/ipc';
 
 import type { LogSink } from './engine/engine';
 
 const RING_MAX = 5_000;
 const LEVEL_RANK: Record<LogLevel, number> = { info: 0, warn: 1, error: 2 };
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
+
+export function recordRendererError(sink: LogSink, message: unknown): void {
+  if (typeof message === 'string' && message.length)
+    sink.log('renderer', 'error', message.slice(0, MAX_RENDERER_ERROR_CHARS));
+}
 
 export interface CreateLogsOptions {
   /** Rotate once the file exceeds this many bytes. Default 10 MB. */

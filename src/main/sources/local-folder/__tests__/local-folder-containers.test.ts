@@ -128,6 +128,35 @@ describe('local-folder containers', () => {
     expect(deletions(second)).toEqual([]);
   });
 
+  it('replaces the old inline Kindle row and links each book under the existing file ID', async () => {
+    const file = path.join(dir, 'My Clippings.txt');
+    fs.writeFileSync(
+      file,
+      'Book One\n- Highlight | Added yesterday\n\nHello\n==========\n',
+    );
+    const before = {
+      roots: {
+        [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+      },
+      policyVersion: 7,
+    };
+    const batches = await run(before);
+    const result = docs(batches);
+    expect(deletions(batches)).toContain(id(file));
+    expect(result.find((d) => d.externalId === id(file))?.markdown).toContain(
+      '1 book',
+    );
+    expect(result.filter((d) => d.parent?.externalId === id(file))).toEqual([
+      expect.objectContaining({
+        title: 'Book One',
+        type: 'note',
+        scopeRootId: dir,
+        markdown: expect.stringContaining('Hello'),
+      }),
+    ]);
+    expect(files(batches)).not.toContain(id(file));
+  });
+
   it('an appended message emits exactly one new child, no deletion', async () => {
     const first = await run(null);
     await sleep(20);

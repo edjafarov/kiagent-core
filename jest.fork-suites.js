@@ -6,7 +6,10 @@
 // jest.config.dev.js leaves them out, jest.config.forks.js runs only them,
 // and scripts/test.mjs (`npm test`) runs the second with --runInBand.
 module.exports = [
+  'shared-infrastructure-e2e.test.ts',
   'src/main/platform/__tests__/extension-e2e.test.ts',
   'src/main/platform/__tests__/extension-outbound-e2e.test.ts',
   'src/main/platform/__tests__/attention-e2e.test.ts',
+  'src/main/platform/__tests__/transport-fork.test.ts',
+  'src/main/platform/__tests__/ui-capability-e2e.test.ts',
 ];

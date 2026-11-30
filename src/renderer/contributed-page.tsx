@@ -3,6 +3,7 @@ import type { ExtensionSnapshot } from '@shared/contracts';
 import type { View, ViewParams } from '@renderer/state/view';
 import { ContributedScreenBoundary } from '@renderer/screens/ContributedScreenBoundary';
 import { ContributedUnavailable } from '@renderer/screens/ContributedUnavailable';
+import { reportRendererError } from './report-error';
 
 /**
  * Runtime loader for an extension's contributed page (`dist/ui/<id>.js`).
@@ -79,6 +80,10 @@ function Loaded(props: Props & { loadModule: LoadModule }) {
         if (alive) setState({ mod });
       },
       (err) => {
+        void reportRendererError(
+          `Loading ${ext.name} (${contributionId})`,
+          err,
+        );
         // eslint-disable-next-line no-console
         console.error(
           `[contributed-page] ${ext.name} failed to load ${contributionId}:`,
