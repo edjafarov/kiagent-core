@@ -1,7 +1,7 @@
 import type { ExternalRef } from '@shared/contracts';
 
 import { buildExternalId } from './ids';
-import type { FolderCursorEntry, ImapCursor } from './types';
+import type { FolderCursorEntry, ImapCursor, ImapMailboxStatus } from './types';
 
 /** Split an array into fixed-size chunks, preserving order. */
 export function chunk<T>(items: T[], size: number): T[][] {
@@ -25,6 +25,40 @@ export interface MailboxSyncPlan {
   uidsToFetch: number[];
 }
 
+function canResume(
+  prev: FolderCursorEntry | undefined,
+  uidValidity: number,
+): prev is FolderCursorEntry {
+  return (
+    prev !== undefined &&
+    prev.uidValidity === String(uidValidity) &&
+    !prev.stale &&
+    prev.attachments === ATTACHMENTS_VERSION
+  );
+}
+
+export function hasCompleteStatus(status: ImapMailboxStatus): boolean {
+  return (
+    Number.isSafeInteger(status.uidValidity) &&
+    status.uidValidity > 0 &&
+    Number.isSafeInteger(status.uidNext) &&
+    status.uidNext > 0 &&
+    Number.isSafeInteger(status.exists) &&
+    status.exists >= 0
+  );
+}
+
+export function mailboxStatusMatches(
+  prev: FolderCursorEntry | undefined,
+  status: ImapMailboxStatus,
+): boolean {
+  return (
+    canResume(prev, status.uidValidity) &&
+    prev.uidNext === status.uidNext &&
+    prev.exists === status.exists
+  );
+}
+
 /**
  * Pure planning step: given the persisted cursor entry for a mailbox, its
  * CURRENT UIDVALIDITY, and the UIDs currently present, decide what (if
@@ -43,10 +77,7 @@ export function planMailboxSync(
   // mailbox once (unchanged messages are hash-skipped; only the new
   // attachment children land). Not a reset: nothing is archived. A stale
   // entry (mailbox left scope, maybe archived, now back) does the same.
-  const resumeFrom =
-    prev && !reset && !prev.stale && prev.attachments === ATTACHMENTS_VERSION
-      ? prev.lastUid
-      : 0;
+  const resumeFrom = canResume(prev, currentUidValidity) ? prev.lastUid : 0;
   const uidsToFetch = presentUids
     .filter((uid) => uid > resumeFrom)
     .sort((a, b) => a - b);
@@ -61,6 +92,7 @@ export function advanceCursor(
   mailbox: string,
   uidValidity: number,
   lastUid: number,
+  completedStatus?: Pick<ImapMailboxStatus, 'uidNext' | 'exists'>,
 ): ImapCursor {
   return {
     mailboxes: {
@@ -69,6 +101,10 @@ export function advanceCursor(
         uidValidity: String(uidValidity),
         lastUid,
         attachments: ATTACHMENTS_VERSION,
+        ...(completedStatus && {
+          uidNext: completedStatus.uidNext,
+          exists: completedStatus.exists,
+        }),
       },
     },
   };

@@ -83,25 +83,26 @@ export async function connectImapClient(
     },
 
     async status(path: string): Promise<ImapMailboxStatus> {
-      const lock = await flow.getMailboxLock(path);
-      try {
-        const mb = flow.mailbox;
-        if (!mb) throw new Error(`imap: could not open mailbox ${path}`);
-        return {
-          uidValidity: Number(mb.uidValidity),
-          uidNext: Number(mb.uidNext),
-          exists: mb.exists,
-        };
-      } finally {
-        lock.release();
-      }
+      // Callers use the connection sequentially. A fresh SELECT refreshes
+      // UIDNEXT even when the message count stays the same and selects the
+      // right UID generation for any subsequent SEARCH or FETCH.
+      const mb = await flow.mailboxOpen(path);
+      if (!mb) throw new Error(`imap: could not open mailbox ${path}`);
+      return {
+        uidValidity: Number(mb.uidValidity),
+        uidNext: Number(mb.uidNext),
+        exists: mb.exists,
+      };
     },
 
     async listUids(path: string): Promise<number[]> {
       const lock = await flow.getMailboxLock(path);
       try {
         const uids = await flow.search({ all: true }, { uid: true });
-        return Array.isArray(uids) ? uids.map(Number) : [];
+        if (!Array.isArray(uids)) {
+          throw new Error(`imap: could not list UIDs for ${path}`);
+        }
+        return uids.map(Number);
       } finally {
         lock.release();
       }
