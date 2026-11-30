@@ -39,6 +39,23 @@ async function waitFor(predicate: () => Promise<boolean>): Promise<void> {
   }
 }
 
+async function withinFiveSeconds(operation: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('operation timed out')),
+          5_000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function extensionPlatform(
   tmp: string,
   store: CoreStore,
@@ -277,13 +294,7 @@ describe('K9b attention shutdown through the real platform', () => {
   });
 
   it('K9b settles deactivate publication, awaits stop/dispose, and ignores late availability/hints', async () => {
-    const stopResult = await Promise.race([
-      platform.stop().then(() => 'stopped' as const),
-      new Promise<'timed-out'>((resolve) =>
-        setTimeout(() => resolve('timed-out'), 5_000),
-      ),
-    ]);
-    expect(stopResult).toBe('stopped');
+    await withinFiveSeconds(platform.stop());
     const deactivateResult = JSON.parse(
       await fs.promises.readFile(resultPath, 'utf8'),
     ) as { rejected?: unknown[]; code?: unknown };
@@ -292,14 +303,7 @@ describe('K9b attention shutdown through the real platform', () => {
         typeof deactivateResult.code === 'string',
     ).toBe(true);
 
-    await expect(
-      Promise.race([
-        attention.dispose().then(() => 'disposed' as const),
-        new Promise<'timed-out'>((resolve) =>
-          setTimeout(() => resolve('timed-out'), 5_000),
-        ),
-      ]),
-    ).resolves.toBe('disposed');
+    await withinFiveSeconds(attention.dispose());
     expect(() =>
       attention.setExtensions([
         {
