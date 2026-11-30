@@ -41,3 +41,13 @@ before flipping it public.
       release pipeline; local `npm run package:oss` remains for hand-rolled
       OSS builds).
 - [ ] Add the Apache-2.0 LICENSE + source headers.
+
+## SheetJS dependency review
+
+Core and the packaged app pin `xlsx` 0.20.3 from the SheetJS CDN. SheetJS
+distributes current releases there. Registry-based dependency scans can skip
+this URL dependency, so review the pinned version against upstream releases
+and published advisories during dependency updates. Update both package
+manifests and their lockfiles together when a fix applies.
+[SheetJS installation and releases](https://docs.sheetjs.com/docs/getting-started/installation/nodejs/)
+· [Advisories for xlsx](https://github.com/advisories?query=ecosystem%3Anpm+affects%3Axlsx).
