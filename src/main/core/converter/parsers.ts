@@ -7,11 +7,13 @@
 import { PNG } from 'pngjs';
 
 import { HAS_TEXT_CHARS } from '@main/workers/convert/outcome';
+import { MHTML_MIME } from '@shared/file-indexability';
 
 import { guardCfbReader } from '../engine/msg-guard';
 import { assessPage, QUALITY_VERSION } from '../engine/text-quality';
 import { docToMarkdown } from './formats/doc';
 import { epubToMarkdown } from './formats/epub';
+import { extractMhtmlRoot } from './formats/mhtml';
 import { notebookToMarkdown } from './formats/notebook';
 import { odfToMarkdown } from './formats/odf';
 import { pptxToMarkdown } from './formats/pptx';
@@ -39,6 +41,7 @@ export type ConvertibleKind =
   | 'rtf'
   | 'subtitles'
   | 'html'
+  | 'mhtml'
   | 'csv'
   | 'spreadsheet'
   | 'email'
@@ -87,6 +90,12 @@ export function convertibleKind(
     ext === 'vtt'
   )
     return 'subtitles';
+  if (
+    ext === 'mht' ||
+    ext === 'mhtml' ||
+    m.split(';', 1)[0].trim() === MHTML_MIME
+  )
+    return 'mhtml';
   if (m === 'text/html' || ext === 'html' || ext === 'htm') return 'html';
   if (m === 'text/csv' || ext === 'csv') return 'csv';
   if (
@@ -188,10 +197,16 @@ async function parseOther(
   mime: string,
   filename?: string,
 ): Promise<string | null> {
+  const kind = convertibleKind(mime, filename);
+  if (kind === 'mhtml') {
+    const html = await extractMhtmlRoot(bytes);
+    return html === null ? null : htmlToMarkdown(html);
+  }
+
   const buf = Buffer.from(bytes);
   const ext = (filename ?? '').toLowerCase().split('.').pop() ?? '';
 
-  switch (convertibleKind(mime, filename)) {
+  switch (kind) {
     case 'docx': {
       const mammoth = await import('mammoth');
       const out = await mammoth.convertToMarkdown({ buffer: buf });

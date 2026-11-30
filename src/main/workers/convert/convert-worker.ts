@@ -153,8 +153,8 @@ export function createConvertWorker(
   return {
     name: 'convert',
     lendable: true,
-    // Replay attachments that were already past the cursor when new formats were admitted.
-    version: 3,
+    // Replay archived-web and Numbers attachments already passed by v3.
+    version: 4,
     schedule: { every: '5m' }, // re-drive for docs deferred while their source was registering
     matches: (change: Change) =>
       change.kind === 'document' && isConvertCandidate(change.document),

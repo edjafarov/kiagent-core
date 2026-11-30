@@ -120,6 +120,12 @@ describe('converter over a real child process', () => {
         Buffer.from('Subject: Hi\r\nFrom: a@b.c\r\n\r\nHello there body\r\n'),
       ],
       ['page.html', Buffer.from('<h1>Title</h1><p>para <b>bold</b></p>')],
+      [
+        'page.mhtml',
+        fs.readFileSync(
+          path.join(__dirname, 'fixtures', 'formats', 'start-root.mhtml'),
+        ),
+      ],
       ['t.csv', Buffer.from('a,b\n1,2\n')],
     ];
     const onDisk = walk(FIXTURES).map((f): [string, Uint8Array] => [

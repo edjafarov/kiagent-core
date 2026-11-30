@@ -24,6 +24,7 @@ import {
   MAX_LOCAL_AUDIO_BYTES,
 } from '@shared/file-indexability';
 
+import { createConverter } from '../../../core/engine/convert';
 import { BATCH_SIZE, buildItem, chunk } from '../scanner';
 import {
   connect,
@@ -33,7 +34,11 @@ import {
   reconcile,
 } from '../local-folder-source';
 import type { LocalFolderCursor } from '../cursor';
-import type { LocalFileItem, LocalFolderItem } from '../to-document';
+import {
+  toDocument,
+  type LocalFileItem,
+  type LocalFolderItem,
+} from '../to-document';
 
 const NO_ROOTS_ERROR =
   'Local-folder account has no tracked folders — remove this source and re-add its folder.';
@@ -1782,6 +1787,39 @@ describe('policy recovery (FILE_POLICY_VERSION in the cursor)', () => {
     const items = batches.flatMap(fileItems);
     expect(items.map((i) => path.basename(i.absPath))).toEqual(['mail.msg']);
     expect(items[0].binary).not.toBeNull(); // eager bytes, converted at commit
+  });
+
+  it('recovers unchanged MHTML files from a v8 cursor and converts their root page', async () => {
+    const root = mkTmpDir();
+    const fixture = path.join(
+      __dirname,
+      '../../../core/converter/__tests__/fixtures/formats/start-root.mhtml',
+    );
+    for (const filename of ['page.mht', 'page.mhtml']) {
+      fs.copyFileSync(fixture, path.join(root, filename));
+    }
+    writeFile(root, 'unchanged.html', '<p>Already indexed</p>');
+    // Let the filesystem timestamps settle before capturing the new watermark.
+    await sleep(20);
+    const old: LocalFolderCursor = {
+      roots: { [root]: { completedAt: future() } },
+      policyVersion: 8,
+    };
+    const session = makeSession([root], new AbortController().signal, false);
+    const batches = await collect(pull(session, old));
+    const items = batches.flatMap(fileItems);
+    expect(names(batches).sort()).toEqual(['page.mht', 'page.mhtml']);
+    const convert = createConverter({ log: () => {} });
+    const converted = await Promise.all(
+      items.map((item) => convert(toDocument(item)!)),
+    );
+    expect(converted.map((doc) => doc.markdown)).toEqual([
+      '# Café\n\nPrice: **€5**.',
+      '# Café\n\nPrice: **€5**.',
+    ]);
+    const cursor = batches[batches.length - 1].cursor as LocalFolderCursor;
+    expect(versionOf(cursor)).toBe(FILE_POLICY_VERSION);
+    expect(names(await collect(pull(session, cursor)))).toEqual([]);
   });
 
   it('an old cursor emits only newly admitted files once, then stamps policyVersion', async () => {

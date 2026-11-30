@@ -58,7 +58,7 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 8;
+export const FILE_POLICY_VERSION = 9;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -83,6 +83,7 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   6: new Set(['ipynb']),
   7: new Set(['odp']),
   // v8 promotes My Clippings.txt to a container. Containers re-emit on a bump.
+  9: new Set(['mht', 'mhtml']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -236,12 +237,14 @@ const PPTX_MIME =
 const ODT_MIME = 'application/vnd.oasis.opendocument.text';
 const ODS_MIME = 'application/vnd.oasis.opendocument.spreadsheet';
 const ODP_MIME = 'application/vnd.oasis.opendocument.presentation';
+export const MHTML_MIME = 'multipart/related';
 
 // What the local source hands to the engine converter (local-folder/mime.ts
 // re-exports it as BINARY_PARSEABLE_MIMES). The cloud set is SMALLER: no
 // mailbox and no subtitles (each connector's isConvertibleMime mirrors it).
 export const LOCAL_CONVERTER_MIMES = new Set([
   'text/html',
+  MHTML_MIME,
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -263,6 +266,7 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   'text/vtt',
 ]);
 const CLOUD_CONVERTER_MIMES = new Set([
+  MHTML_MIME,
   'application/x-ipynb+json',
   'application/vnd.google.colaboratory',
   'application/pdf',
@@ -297,6 +301,8 @@ const CLOUD_EXT_RESCUE = new Set([
   'csv',
   'xls',
   'html',
+  'mht',
+  'mhtml',
 ]);
 
 const normalizedSize = (v: number | null | undefined): number | null =>
