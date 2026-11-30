@@ -58,7 +58,7 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 6;
+export const FILE_POLICY_VERSION = 7;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -81,6 +81,7 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   4: new Set(['mbox', 'zip', 'vcf', 'enex']),
   5: new Set(['pst']),
   6: new Set(['ipynb']),
+  7: new Set(['odp']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -232,6 +233,7 @@ const PPTX_MIME =
   'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const ODT_MIME = 'application/vnd.oasis.opendocument.text';
 const ODS_MIME = 'application/vnd.oasis.opendocument.spreadsheet';
+const ODP_MIME = 'application/vnd.oasis.opendocument.presentation';
 
 // What the local source hands to the engine converter (local-folder/mime.ts
 // re-exports it as BINARY_PARSEABLE_MIMES). The cloud set is SMALLER: no
@@ -249,6 +251,7 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   PPTX_MIME,
   ODT_MIME,
   ODS_MIME,
+  ODP_MIME,
   'application/x-ipynb+json',
   'application/epub+zip',
   'application/msword',
@@ -269,6 +272,7 @@ const CLOUD_CONVERTER_MIMES = new Set([
   PPTX_MIME,
   ODT_MIME,
   ODS_MIME,
+  ODP_MIME,
   'application/epub+zip',
   'application/msword',
   'application/rtf',
@@ -283,6 +287,7 @@ const CLOUD_EXT_RESCUE = new Set([
   'eml',
   'pptx',
   'odt',
+  'odp',
   'ods',
   'epub',
   'doc',

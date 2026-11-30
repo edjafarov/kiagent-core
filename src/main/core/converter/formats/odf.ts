@@ -1,9 +1,12 @@
-/** OpenDocument text → markdown from content.xml (+ the meta.xml title):
- *  headings, paragraphs, lists, tables and sections, in document order. Pure. */
+/** OpenDocument text and presentations share the same ZIP parts and XML namespaces. */
 import { openZipParts } from './zip-parts';
 import { attr, byLocalName, parseXml, textContent } from './xml';
 
 const OFFICE_NS = 'urn:oasis:names:tc:opendocument:xmlns:office:1.0';
+const DRAW_NS = 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0';
+const TEXT_NS = 'urn:oasis:names:tc:opendocument:xmlns:text:1.0';
+const PRESENTATION_NS =
+  'urn:oasis:names:tc:opendocument:xmlns:presentation:1.0';
 
 function block(el: Element): string | null {
   switch (el.localName) {
@@ -62,18 +65,52 @@ function blocks(parent: Element): string[] {
   return out;
 }
 
-export async function odtToMarkdown(bytes: Uint8Array): Promise<string> {
+function slideParagraphs(el: Element, body: string[], notes: string[]): void {
+  if (
+    el.namespaceURI === TEXT_NS &&
+    (el.localName === 'p' || el.localName === 'h')
+  ) {
+    const text = textContent(el).trim();
+    if (text) body.push(text);
+    return;
+  }
+  const target =
+    el.namespaceURI === PRESENTATION_NS && el.localName === 'notes'
+      ? notes
+      : body;
+  for (let c = el.firstChild; c; c = c.nextSibling)
+    if (c.nodeType === 1) slideParagraphs(c as Element, target, notes);
+}
+
+export async function odfToMarkdown(
+  bytes: Uint8Array,
+  kind: 'text' | 'presentation',
+): Promise<string> {
   const parts = await openZipParts(bytes);
   const content = await parts.text('content.xml');
-  if (!content) throw new Error('odt: no content.xml');
+  if (!content) throw new Error('OpenDocument has no content.xml');
   const out: string[] = [];
   const meta = await parts.text('meta.xml');
   const title = meta ? byLocalName(parseXml(meta), 'title')[0] : undefined;
   if (title && textContent(title).trim())
     out.push(`# ${textContent(title).trim()}`);
-  const text = byLocalName(parseXml(content), 'text').find(
-    (e) => e.namespaceURI === OFFICE_NS,
-  );
-  if (text) out.push(...blocks(text));
+  const root = parseXml(content)
+    .getElementsByTagNameNS(OFFICE_NS, 'body')
+    .item(0);
+  const body = root?.getElementsByTagNameNS(OFFICE_NS, kind).item(0);
+  if (body && kind === 'text') out.push(...blocks(body));
+  if (body && kind === 'presentation') {
+    const slides = Array.from(
+      body.getElementsByTagNameNS(DRAW_NS, 'page'),
+    ).filter((page) => page.parentNode === body);
+    slides.forEach((slide, index) => {
+      const paragraphs: string[] = [];
+      const notes: string[] = [];
+      slideParagraphs(slide, paragraphs, notes);
+      out.push(`## Slide ${index + 1}`);
+      if (paragraphs.length) out.push(paragraphs.join('\n'));
+      if (notes.length) out.push('### Notes', notes.join('\n'));
+    });
+  }
   return out.join('\n\n');
 }

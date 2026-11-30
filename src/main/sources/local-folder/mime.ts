@@ -32,6 +32,7 @@ const EXT_MIME_FALLBACK: Record<string, string> = {
   odt: 'application/vnd.oasis.opendocument.text',
   ipynb: 'application/x-ipynb+json',
   ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
   epub: 'application/epub+zip',
   doc: 'application/msword',
   rtf: 'application/rtf',
