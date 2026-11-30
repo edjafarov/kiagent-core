@@ -16,13 +16,16 @@ import type {
   AccountId,
   ConfirmMode,
   DocumentInput,
+  McpActivityRecord,
   OutboxRow,
   Prefs,
   Sender,
 } from '@shared/contracts';
 
 import { openDb } from '../../../db/app-db';
+import { createOutboundProxy } from '../../../mcp/outbound-proxy';
 import { openStore, type CoreStore } from '../../store/store';
+import { guardDraftTools } from '../../../outbound/follower-tools';
 import {
   createOutboundService,
   type ConfirmOutcome,
@@ -45,6 +48,8 @@ const logSink = { log: () => {} };
 // page-confirm suites (handleRemote's tests unwrap `confirm_url!`, which a
 // leaked 'chat' would make undefined).
 let defaultMode: ConfirmMode = 'review';
+let readOnly = false;
+const activity: McpActivityRecord[] = [];
 const fakePrefs = {
   get: () => ({ outbound: { defaultMode } }),
   patch: async () => {},
@@ -53,6 +58,8 @@ const fakePrefs = {
 
 beforeEach(() => {
   defaultMode = 'review';
+  readOnly = false;
+  activity.length = 0;
 });
 
 let dir: string;
@@ -113,7 +120,11 @@ beforeAll(async () => {
     sqlExecutor: createTestSqlExecutor(path.join(dir, 'kiagent.db')),
     logSink,
     dataDir: dir,
-    outbound: service,
+    outbound: guardDraftTools(service, {
+      readOnly: () => readOnly,
+      masterName: () => 'Work Mac',
+    }),
+    onActivity: (record) => activity.push(record),
     // Ephemeral (OS-assigned) port — this suite's subject is /outbox/*
     // routing, not the candidate walk, so avoid racing every other parallel
     // jest worker's startMcp() over the same fixed PORT_CANDIDATES list.
@@ -134,6 +145,122 @@ const draftUrl = async () => {
   const r = await service.draftReply({ documentId: docId, body: 'Yo' });
   return r.confirm_url!;
 };
+
+describe('discard_draft over MCP', () => {
+  let client: Client;
+
+  beforeAll(async () => {
+    client = new Client({ name: 'discard-client', version: '0.0.0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${base}/mcp`)),
+    );
+  });
+
+  afterAll(async () => client.close());
+
+  const discard = (draftId: string) =>
+    client.callTool({
+      name: 'discard_draft',
+      arguments: { draft_id: draftId },
+    });
+
+  const result = (response: Awaited<ReturnType<typeof discard>>) => {
+    expect(response.isError).toBeFalsy();
+    return JSON.parse((response.content as Array<{ text: string }>)[0].text);
+  };
+
+  it('discards a pending draft, frees its slot and keeps its history', async () => {
+    const body = 'Private draft text';
+    const { draft_id: id } = await service.draftReply({
+      documentId: docId,
+      body,
+    });
+    const pending = await store.outbox.countPending();
+    expect(result(await discard(id))).toEqual({
+      draft_id: id,
+      status: 'discarded',
+      discarded: true,
+    });
+    expect(await store.outbox.countPending()).toBe(pending - 1);
+    expect(await store.outbox.get(id)).toMatchObject({
+      status: 'discarded',
+      bodyMarkdown: body,
+    });
+    expect(activity).toEqual([
+      expect.objectContaining({
+        client: 'discard-client',
+        tool: 'discard_draft',
+        ok: true,
+        summary: `Discarded draft ${id}`,
+      }),
+    ]);
+    expect(JSON.stringify(activity)).not.toContain(body);
+    expect(result(await discard(id))).toEqual({
+      draft_id: id,
+      status: 'discarded',
+      discarded: false,
+    });
+  });
+
+  it('leaves a sent draft unchanged and reports its status', async () => {
+    const { draft_id: id, confirm_url: url } = await service.draftReply({
+      documentId: docId,
+      body: 'Already sent',
+    });
+    await fetch(`${url}/1`, { method: 'POST' });
+    sendMock.mockClear();
+    const sent = await store.outbox.get(id);
+    expect(sent?.status).toBe('sent');
+
+    expect(result(await discard(id))).toEqual({
+      draft_id: id,
+      status: 'sent',
+      discarded: false,
+    });
+    expect(await store.outbox.get(id)).toEqual(sent);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('validates the draft id and reports unknown drafts', async () => {
+    expect(
+      await client.callTool({
+        name: 'discard_draft',
+        arguments: { draft_id: 7 },
+      }),
+    ).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(/draft_id is required/) }],
+    });
+    expect(await discard('missing')).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(/unknown draft/) }],
+    });
+  });
+
+  it('gates HTTP and the stdio proxy on a read-only copy', async () => {
+    const { draft_id: id } = await service.draftReply({
+      documentId: docId,
+      body: 'Leave this on the leader',
+    });
+    readOnly = true;
+    const proxy = createOutboundProxy(undefined, [mcp.port!]);
+    expect(await discard(id)).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringMatching(/Work Mac.*read-only/) }],
+    });
+    await expect(proxy.discardDraft({ draftId: id })).rejects.toThrow(
+      /Work Mac.*read-only/,
+    );
+    expect((await store.outbox.get(id))?.status).toBe('draft');
+
+    readOnly = false;
+    await expect(proxy.discardDraft({ draftId: id })).resolves.toEqual({
+      draft_id: id,
+      status: 'discarded',
+      discarded: true,
+    });
+  });
+});
 
 describe('outbox confirm routes', () => {
   it('startMcp injected the base url into the service', async () => {

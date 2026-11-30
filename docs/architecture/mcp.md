@@ -60,7 +60,7 @@ flowchart TB
 ## Built-in tools
 
 Defined in `src/main/core/mcp/tools/`, assembled by `buildBuiltinTools` (`tools/index.ts`) plus
-`createRawSqlTools` (`tools/raw-sql.ts`): 17 in all. Fifteen are `tier: 'standard'`; `query_sql` and
+`createRawSqlTools` (`tools/raw-sql.ts`): 18 in all. Sixteen are `tier: 'standard'`; `query_sql` and
 `get_schema` are `tier: 'powerful'`.
 
 | Tool | Does |
@@ -74,6 +74,7 @@ Defined in `src/main/core/mcp/tools/`, assembled by `buildBuiltinTools` (`tools/
 | `draft_reply` | Draft a reply to an email or chat document in the corpus; recipient and threading come from the stored document |
 | `draft_message` | Draft a new email to explicit recipients from one of the user's accounts |
 | `revise_draft` | Change a pending draft in place, against the revision the caller last saw |
+| `discard_draft` | Discard a pending outbound draft by ID, attempt to remove its provider mirror, and keep the draft in Kia's Outbox history |
 | `list_outbox` | Recent drafts and their status; pending ones carry a fresh confirmation link |
 | `send_draft` | Send a draft after the user agreed in chat (chat confirmation mode only) |
 | `schedule_drafts` | Set send times for one or many drafts, explicit or spread over a window |
@@ -91,8 +92,9 @@ be interrupted from JS, so a query past its timeout is stopped by killing the pr
 caller gets a message asking to narrow the query.
 
 `tier` is advisory wire metadata (`_meta.tier` on `tools/list`). There is no consent gate behind
-`'powerful'`; `query_sql` and `get_schema` are listed and callable like any other tool. The one
-tool with an irreversible external effect, `send_draft`, is bounded by the review gate below.
+`'powerful'`. `query_sql` and `get_schema` are listed and callable like any other tool.
+`send_draft` follows the review gate below. `discard_draft` attempts to remove the provider's
+copy of a pending draft after recording the discard in Kia's Outbox.
 
 ### How calls run
 
@@ -118,7 +120,7 @@ tool with an irreversible external effect, `send_draft`, is bounded by the revie
 
 ## Drafting and the human-review gate
 
-`draft_reply`, `draft_message`, `revise_draft`, `list_outbox`, `send_draft`, `schedule_drafts`,
+`draft_reply`, `draft_message`, `revise_draft`, `discard_draft`, `list_outbox`, `send_draft`, `schedule_drafts`,
 `list_calendars`, `find_free_time` and `draft_event` front the Outbound service
 (`src/main/outbound/`) and the Calendar-out service (`src/main/calendar-out/`). No tool sends mail
 or adds an event on its own account: a draft is a stored row, and the result tells the model what
@@ -144,8 +146,10 @@ Rules that hold regardless of the client:
   drafting over that transport refuses.
 - `revise_draft` refuses if the draft changed meanwhile (the user edited it) and returns the current
   draft, so the model never overwrites a human edit.
+- `discard_draft` frees a pending slot and keeps the draft in Outbox history. Provider mirror
+  removal is best effort. The `discarded` field reports whether this call made the Outbox transition.
 - A device that holds a read-only copy in multi-device sync refuses `draft_reply`,
-  `draft_message` and `revise_draft` with a message naming the device that leads
+  `draft_message`, `revise_draft` and `discard_draft` with a message naming the device that leads
   (`outbound/follower-tools.ts`).
 - `draft_event` adds nothing: the user confirms the event in the Outbox or on the returned link.
   It targets a calendar that Kia can write to (`list_calendars` reports `can_write`).

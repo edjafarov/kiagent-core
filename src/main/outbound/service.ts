@@ -239,6 +239,13 @@ export interface SendDraftResult {
   external_message_id: string | null;
 }
 
+export interface DiscardDraftResult {
+  draft_id: string;
+  status: OutboxStatus;
+  /** Whether this call moved the pending draft to discarded. */
+  discarded: boolean;
+}
+
 /** The slice the MCP tools (and the stdio proxy) need — JSON-serializable
  *  args and results on every method. */
 export interface OutboundToolApi {
@@ -267,6 +274,8 @@ export interface OutboundToolApi {
   reviseDraft(
     a: DraftRevision & { draftId: string; revision: number },
   ): Promise<DraftToolResult>;
+  /** Discard a pending draft and report the current status. */
+  discardDraft(a: { draftId: string }): Promise<DiscardDraftResult>;
   /** Times for several drafts (spec 2026-10-21 §5.1): scheduled in chat
    *  mode, suggested for the user to confirm otherwise. */
   scheduleDrafts(a: {
@@ -1895,6 +1904,15 @@ export function createOutboundService(deps: {
       return withDraft(draftId, () =>
         reviseLocked('revise_draft', draftId, revision, patch),
       );
+    },
+
+    async discardDraft({ draftId }) {
+      assertReady();
+      return withDraft(draftId, async () => {
+        const { moved, row } = await discardLocked(draftId);
+        if (!row) throw new Error('discard_draft: unknown draft');
+        return { draft_id: row.id, status: row.status, discarded: moved };
+      });
     },
 
     // The review sheet's files come from the user's own file dialog.

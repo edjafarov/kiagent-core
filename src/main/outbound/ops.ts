@@ -28,6 +28,7 @@ export const OUTBOUND_TOOL_OPS = [
   'listOutbox',
   'sendDraft',
   'reviseDraft',
+  'discardDraft',
   'scheduleDrafts',
   'listCalendars',
   'findFreeTime',

@@ -142,6 +142,7 @@ describe('outbound proxy ↔ the real /outbox/api dispatcher', () => {
       listOutbox: record('listOutbox'),
       sendDraft: record('sendDraft'),
       reviseDraft: record('reviseDraft'),
+      discardDraft: record('discardDraft'),
       scheduleDrafts: record('scheduleDrafts'),
     } as unknown as OutboundService;
     return { calls, service };
@@ -255,6 +256,7 @@ describe('outbound proxy ↔ the real /outbox/api dispatcher', () => {
     await proxy.listOutbox({});
     await proxy.sendDraft({ draftId: 'd', revision: 1 });
     await proxy.reviseDraft({ draftId: 'd', revision: 1, body: 'b' });
+    await proxy.discardDraft({ draftId: 'd' });
     await proxy.scheduleDrafts({ drafts: [{ draftId: 'd', revision: 1 }] });
     // No calendar service behind this dispatcher: the ops still go on the
     // wire (that is what is checked) and come back as a refusal.

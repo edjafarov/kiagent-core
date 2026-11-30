@@ -88,6 +88,7 @@ function fakeQuery(): Query {
 const BUILTIN_TOOL_NAMES = [
   'count',
   'digital_memory_info',
+  'discard_draft',
   'draft_event',
   'draft_message',
   'draft_reply',

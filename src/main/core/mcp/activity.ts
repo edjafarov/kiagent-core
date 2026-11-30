@@ -22,6 +22,7 @@ import {
   MCP_ACTIVITY_RECENT_MAX,
   type McpActivityRecord,
 } from '@shared/contracts';
+import type { DiscardDraftResult } from '@main/outbound/service';
 
 export const ROTATE_BYTES = 1_000_000;
 
@@ -230,8 +231,7 @@ function compactArgs(args: Record<string, unknown>): string {
  * `ids`), get_related → GetRelatedSummary[], count → Array<{key, count}>. Unknown
  * (extension) tools fall back to name + compact args, no detail.
  *
- * draft_reply/draft_message/revise_draft/list_outbox/schedule_drafts are outbound-drafting tools
- * (core/mcp/tools/draft-*.ts, list-outbox.ts): their args/result carry real
+ * Outbound drafting tools can carry real
  * email content — recipient addresses, subject, and body text (the result
  * even echoes `to`/`subject`/`body` back verbatim in 'link' confirm mode).
  * NONE of that may reach the feed — same invariant as titlesOf() above, just
@@ -338,6 +338,15 @@ export function summarizeCall(
           ? ` → revision ${(result as { revision: number }).revision}`
           : '';
       return { summary: `Revised draft ${draftId}${rev}` };
+    }
+    case 'discard_draft': {
+      const r = result as DiscardDraftResult | undefined;
+      if (!r) return { summary: 'Checked outbound draft status' };
+      return {
+        summary: r.discarded
+          ? `Discarded draft ${r.draft_id}`
+          : `Draft ${r.draft_id} is ${r.status}`,
+      };
     }
     case 'list_outbox': {
       const rows = Array.isArray(result) ? result : [];

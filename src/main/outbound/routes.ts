@@ -677,6 +677,13 @@ export function createOutboundRoutes(
                 >[0],
               ),
             });
+          } else if (op === 'discardDraft') {
+            sendJson(res, {
+              ok: true,
+              result: await outbound.discardDraft(
+                args as Parameters<OutboundService['discardDraft']>[0],
+              ),
+            });
           } else if (op === 'scheduleDrafts') {
             sendJson(res, {
               ok: true,

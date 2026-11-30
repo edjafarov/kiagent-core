@@ -101,6 +101,7 @@ export function createOutboundProxy(
     listOutbox: (a) => call('listOutbox', a) as never,
     sendDraft: (a) => call('sendDraft', a) as never,
     reviseDraft: (a) => call('reviseDraft', a) as never,
+    discardDraft: (a) => call('discardDraft', a) as never,
     scheduleDrafts: (a) => call('scheduleDrafts', a) as never,
     listCalendars: (a) => call('listCalendars', a) as never,
     findFreeTime: (a) => call('findFreeTime', a) as never,
