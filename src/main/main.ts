@@ -56,6 +56,7 @@ import { createUpdaterLogger } from './updater/logger';
 import { recordRendererError } from './core/logs';
 import { createUpdateNotifier } from './updater/native-notify';
 import { subscribeUpdaterState, updaterInvokeHandlers } from './updater/ipc';
+import type { UpdaterManager } from './updater/types';
 import { runFactoryReset } from './factory-reset';
 import { corpusRefusalDialog, handleBootFailure } from './corpus-recovery';
 import { createExtInvokeHandler } from './platform/ext-invoke';
@@ -449,7 +450,7 @@ function showMainWindow(): void {
 }
 
 /** Everything the renderer can ask for, over the typed contract. */
-function registerIpc(h: RuntimeHandles): void {
+export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
   const {
     platform: p,
     patchState,
@@ -465,26 +466,6 @@ function registerIpc(h: RuntimeHandles): void {
     activity,
   } = h;
   const getLastPush = h.lastPush;
-  // Hoisted above the handler map only because the map needs `updater`;
-  // extracting the rest of the updater bootstrap out of registerIpc is #20.
-  log.transports.file.level = 'info';
-  const updaterLog = createUpdaterLogger(log, p.logSink);
-  if (product.updateFeedUrl) {
-    try {
-      autoUpdater.setFeedURL(product.updateFeedUrl);
-    } catch (e) {
-      updaterLog.warn('setFeedURL failed', e);
-    }
-  }
-  const updater = createUpdater({
-    autoUpdater,
-    log: updaterLog,
-    isPackaged: app.isPackaged,
-    platform: process.platform,
-    currentVersion: app.getVersion(),
-    devUpdates: process.env.KIAGENT_DEV_UPDATES === '1',
-    macUpdatesEnabled: product.macUpdatesEnabled === true,
-  });
 
   // Built once, near where the bundled providers are registered — the
   // dispatch map behind inference:install/cancel (install-registry.ts).
@@ -934,27 +915,6 @@ function registerIpc(h: RuntimeHandles): void {
   // payload) fans out to every renderer window verbatim, same precedent as
   // every other push:* broadcast in this file.
   extensions.onUiBroadcast((evt) => broadcast('ext:push', evt));
-
-  // --- Auto-updater (ported from the alpha-cent overlay) ---------------------
-  // Restart-and-reinstall is a whole-app, main-process concern, so it lives in
-  // core. The manager itself is built above the handler map (which needs it);
-  // everything below is side-effect wiring and stays after registration, so a
-  // state change can never land before the channels exist.
-  subscribeUpdaterState(updater, (s) => broadcast('push:update-state', s));
-  // Gentle native nudge: a one-shot OS notification the moment an update
-  // finishes downloading (click → restart & install).
-  const notifier = createUpdateNotifier({
-    notify: ({ title, body, onClick }) => {
-      if (!Notification.isSupported()) return;
-      const n = new Notification({ title, body });
-      n.on('click', onClick);
-      n.show();
-    },
-    quitAndInstall: () => updater.quitAndInstall(),
-    log: updaterLog,
-  });
-  updater.onStateChange((s) => notifier.handle(s));
-  updater.start();
 }
 
 app
@@ -1005,7 +965,42 @@ app
         },
       ));
     }
-    registerIpc(h);
+
+    log.transports.file.level = 'info';
+    const updaterLog = createUpdaterLogger(log, h.platform.logSink);
+    if (product.updateFeedUrl) {
+      try {
+        autoUpdater.setFeedURL(product.updateFeedUrl);
+      } catch (e) {
+        updaterLog.warn('setFeedURL failed', e);
+      }
+    }
+    const updater = createUpdater({
+      autoUpdater,
+      log: updaterLog,
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      currentVersion: app.getVersion(),
+      devUpdates: process.env.KIAGENT_DEV_UPDATES === '1',
+      macUpdatesEnabled: product.macUpdatesEnabled === true,
+    });
+
+    // Install invoke handlers before the updater can broadcast a transition.
+    registerIpc(h, updater);
+    subscribeUpdaterState(updater, (s) => broadcast('push:update-state', s));
+    // A one-shot native notification when an update finishes downloading.
+    const notifier = createUpdateNotifier({
+      notify: ({ title, body, onClick }) => {
+        if (!Notification.isSupported()) return;
+        const n = new Notification({ title, body });
+        n.on('click', onClick);
+        n.show();
+      },
+      quitAndInstall: () => updater.quitAndInstall(),
+      log: updaterLog,
+    });
+    updater.onStateChange((s) => notifier.handle(s));
+    updater.start();
     bootTimer.mark('ipc');
     // #140 window-first boot: the order lives in boot-tail.ts. Utility-process
     // extensions start AFTER the window.
