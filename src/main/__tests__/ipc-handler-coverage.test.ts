@@ -109,6 +109,7 @@ describe('attention IPC composition', () => {
       new Set([
         'attention:list',
         'attention:act',
+        'logs:report-error',
         'ext:invoke',
         'outbox:send',
         'outbox:reopen',

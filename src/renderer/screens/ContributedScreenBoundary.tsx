@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportRendererError } from '../report-error';
 import {
   ContributedUnavailable,
   type ContributedUnavailableReason,
@@ -35,6 +36,7 @@ export class ContributedScreenBoundary extends React.Component<Props, State> {
   }
 
   componentDidCatch(error: unknown): void {
+    void reportRendererError(`Rendering ${this.props.extensionName}`, error);
     // eslint-disable-next-line no-console
     console.error(
       `[contributed-screen] ${this.props.extensionName} threw while rendering:`,

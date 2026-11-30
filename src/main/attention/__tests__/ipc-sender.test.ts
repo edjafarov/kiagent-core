@@ -29,6 +29,7 @@ describe('trusted attention renderer sender', () => {
       new Set([
         'attention:list',
         'attention:act',
+        'logs:report-error',
         'ext:invoke',
         'outbox:send',
         'outbox:reopen',
