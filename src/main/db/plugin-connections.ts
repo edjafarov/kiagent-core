@@ -113,6 +113,19 @@ export async function openPluginConnection(
         }
       ).takeRoleRefusal?.();
       if (refused) throw new SyncReadOnly('a table copied from the master');
+      // SQLite reports authorizer refusals as SQLITE_AUTH (23).
+      if (
+        typeof e === 'object' &&
+        e !== null &&
+        'errcode' in e &&
+        e.errcode === 23
+      )
+        throw Object.assign(
+          new Error('SQLite access is prohibited', { cause: e }),
+          {
+            code: 'PLUGIN_SQL_UNAUTHORIZED',
+          },
+        );
       throw e;
     }
   };
