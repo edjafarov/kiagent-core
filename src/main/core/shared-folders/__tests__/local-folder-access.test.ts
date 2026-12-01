@@ -11,11 +11,17 @@ const addAccount = (d: Device, id: string) =>
      VALUES(?, 'local-folder', ?, '{}', 'connecting', 'now')`,
     [id, id],
   );
-const addDoc = (d: Device, id: string, account: string, externalId: string) =>
+const addDoc = (
+  d: Device,
+  id: string,
+  account: string,
+  externalId: string,
+  metadata: Record<string, unknown> = {},
+) =>
   d.db.run(
-    `INSERT INTO documents(id, account_id, external_id, type, content_hash, ingested_at, updated_at)
-     VALUES(?, ?, ?, 'file', 'h', 'now', 'now')`,
-    [id, account, externalId],
+    `INSERT INTO documents(id, account_id, external_id, type, content_hash, ingested_at, updated_at, metadata)
+     VALUES(?, ?, ?, 'file', 'h', 'now', 'now', ?)`,
+    [id, account, externalId, JSON.stringify(metadata)],
   );
 const live = async (d: Device, account: string) =>
   (
@@ -85,8 +91,25 @@ it("the migration leaves another Mac's documents at the same absolute path alone
   for (const id of ['mine', 'theirs']) await addAccount(d, id);
   await addDoc(d, 'd1', 'mine', `${sorted}/a.pdf`);
   await addDoc(d, 'd2', 'theirs', `${sorted}/a.pdf`);
+  const deliveryId = `maildir:${sorted}/Inbox/delivery`;
+  const delivery = {
+    maildir: true,
+    absPath: `${sorted}/Inbox/cur/delivery:2,S`,
+  };
+  await addDoc(d, 'd3', 'mine', deliveryId, delivery);
+  await addDoc(d, 'd4', 'theirs', deliveryId, delivery);
+  const sibling =
+    process.platform === 'win32' ? `${sorted}-other` : `${sorted}\\other`;
+  const siblingId = `maildir:${sibling}/Inbox/delivery`;
+  await addDoc(d, 'd5', 'mine', siblingId, {
+    maildir: true,
+    absPath: `${sibling}/Inbox/new/delivery`,
+  });
   await d.svc.setRoots({ incoming: null, sorted });
-  expect(await live(d, 'mine')).toEqual([]);
-  expect(await live(d, 'theirs')).toEqual([`${sorted}/a.pdf`]);
+  expect(await live(d, 'mine')).toEqual([siblingId]);
+  expect((await live(d, 'theirs')).sort()).toEqual([
+    `${sorted}/a.pdf`,
+    deliveryId,
+  ]);
   expect(calls.map((c) => c.id)).toEqual(['mine']);
 });

@@ -4,7 +4,10 @@
 import fs from 'node:fs';
 
 import type { BatchStep } from '../../db/app-db';
-import { walkRoot, type WalkTrouble } from '../../sources/local-folder/scanner';
+import {
+  walkMirrorRoot,
+  type WalkTrouble,
+} from '../../sources/local-folder/scanner';
 import { nameKey, toRel, type NameKey, type SharedRoot } from './paths';
 import { groupByName } from './groups';
 import { DELETE_OP, loadOps } from './pending';
@@ -100,7 +103,7 @@ export async function readDisk(
   const trouble: WalkTrouble = { incomplete: false };
   const files = new Map<string, DiskFile>();
   const seen = new Set<string>();
-  for await (const { absPath, stats } of walkRoot(rootAbs, trouble)) {
+  for await (const { absPath, stats } of walkMirrorRoot(rootAbs, trouble)) {
     const rel = toRel(rootAbs, absPath);
     if (rel === null) continue;
     seen.add(rel);

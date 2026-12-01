@@ -29,6 +29,7 @@ export const OCR_WINDOW = 10;
 interface VisualMeta {
   mime?: string;
   filename?: string;
+  maildir?: true;
   sizeBytes?: number;
   /** Local-folder docs ingested before 2026-07 carry only this key. */
   size?: number;
@@ -40,6 +41,7 @@ interface VisualMeta {
 
 export function isPdfDoc(doc: Document): boolean {
   const meta = doc.metadata as VisualMeta;
+  if (meta.maildir === true) return false;
   const name = meta.filename ?? doc.title ?? '';
   return meta.mime === 'application/pdf' || /\.pdf$/i.test(name);
 }
@@ -94,7 +96,7 @@ export function classifyDocument(doc: Document): 'candidate' | 'skip' {
   if (doc.archivedAt) return 'skip';
   if (doc.type !== 'attachment' && doc.type !== 'file') return 'skip';
   const meta = doc.metadata as VisualMeta;
-  if (meta.extraction != null) return 'skip'; // already enriched
+  if (meta.maildir === true || meta.extraction != null) return 'skip'; // already enriched
   // Windowed OCR in progress: continue it even though markdown exists now.
   if (meta.ocrProgress != null && typeof meta.ocrProgress === 'object')
     return 'candidate';

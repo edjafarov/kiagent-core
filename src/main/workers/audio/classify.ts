@@ -64,6 +64,7 @@ export const MAX_SOURCE_BYTES = MAX_LOCAL_AUDIO_BYTES;
 interface TranscribableMeta {
   mime?: string;
   filename?: string;
+  maildir?: true;
   ext?: string;
   extraction?: unknown;
   sizeBytes?: number;
@@ -104,6 +105,7 @@ export function audioExt(doc: Document): string {
  *  video/webm and silently defeat the mkv/webm exclusion. */
 export function isTranscribableDoc(doc: Document): boolean {
   const meta = doc.metadata as TranscribableMeta;
+  if (meta.maildir === true) return false;
   // Normalize ONCE, before all four steps: a `Content-Type`-style mime can
   // legally carry parameters (`video/webm;codecs=vp9`), and steps 2/4 use
   // `startsWith` (parameter-tolerant) while step 1's `Set.has` is an exact

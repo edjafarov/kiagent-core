@@ -2,11 +2,10 @@
  * The built-in MCP tool set — a straight port of kiagent-ref's
  * src/main/mcp/register.ts tool dictionary (minus `query_sql`/`get_schema`;
  * see server.ts), rebuilt against `Query` instead of raw SQL. Every tool here
- * is `tier: 'standard'` — and for the read tools the reach is bounded by
- * whatever `Query` already exposes, nothing more. `send_draft` is the one
- * exception: it performs an irreversible external side effect, bounded
- * instead by the user's consent observed in chat plus the per-account hourly
- * rate limit (see outbound/service.ts).
+ * is `tier: 'standard'`. Read tools are bounded by `Query`. `send_draft`
+ * requires the user's consent in chat and is subject to a per-account hourly
+ * rate limit. `discard_draft` retains Outbox history and attempts to remove
+ * the provider's mirrored draft (see outbound/service.ts).
  */
 import type { McpTool, Query } from '@shared/contracts';
 import type { CalendarToolApi } from '@main/calendar-out/service';
@@ -20,6 +19,11 @@ import {
   type McpSyncApi,
 } from './refresh';
 import { countDescription, countInputSchema, makeCountTool } from './count';
+import {
+  discardDraftDescription,
+  discardDraftInputSchema,
+  makeDiscardDraftTool,
+} from './discard-draft';
 import {
   digitalMemoryInfoDescription,
   digitalMemoryInfoInputSchema,
@@ -87,6 +91,7 @@ const unavailableOutbound: OutboundToolApi = {
   listOutbox: unavailable,
   sendDraft: unavailable,
   reviseDraft: unavailable,
+  discardDraft: unavailable,
   scheduleDrafts: unavailable,
 };
 const unavailableCalendar: CalendarToolApi = {
@@ -193,6 +198,13 @@ export function buildBuiltinTools(
       inputSchema: reviseDraftInputSchema,
       tier: 'standard',
       call: makeReviseDraftTool(out),
+    },
+    {
+      name: 'discard_draft',
+      description: discardDraftDescription,
+      inputSchema: discardDraftInputSchema,
+      tier: 'standard',
+      call: makeDiscardDraftTool(out),
     },
     {
       name: 'list_outbox',

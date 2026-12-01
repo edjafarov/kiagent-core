@@ -695,6 +695,8 @@ describe('imap folder scope — pull', () => {
       uidValidity: '3',
       lastUid: 3,
       attachments: 1,
+      uidNext: 4,
+      exists: 3,
       stale: true,
     });
     const idx = log.indexOf('list', 1);
@@ -800,9 +802,9 @@ describe('imap folder scope — pull', () => {
     );
     expect(logs.some(([l, m]) => l === 'warn' && /re-list/.test(m))).toBe(true);
     // INBOX kept being polled after the empty re-LIST (initial + 3 polls).
-    expect(log.filter((l) => l === 'uids:INBOX').length).toBeGreaterThanOrEqual(
-      3,
-    );
+    expect(
+      log.filter((l) => l === 'status:INBOX').length,
+    ).toBeGreaterThanOrEqual(3);
   });
 
   it('still throws when declared roots resolve to nothing at start', async () => {

@@ -7,11 +7,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { Account, Batch, DocumentInput, Session } from '@shared/contracts';
+import type {
+  Account,
+  Batch,
+  Document,
+  DocumentInput,
+  Session,
+} from '@shared/contracts';
 
 import type { ExpandResult } from '../../../core/converter/containers/types';
 import type { Expansion, LocalFolderCursor } from '../cursor';
-import { pull, reconcile } from '../local-folder-source';
+import { fetchBytes, pull, reconcile } from '../local-folder-source';
 import { walkRoot, type WalkTrouble } from '../scanner';
 import type { LocalFolderItem } from '../to-document';
 
@@ -126,6 +132,29 @@ describe('local-folder containers', () => {
     const second = await run(lastCursor(first));
     expect(second.flatMap((b) => b.items)).toEqual([]);
     expect(deletions(second)).toEqual([]);
+  });
+
+  it('keeps expansion records and byte access scoped to each case-distinct root', async () => {
+    const roots = ['Docs', 'docs'].map((name) => path.join(dir, name));
+    const archives = roots.map((root) => path.join(root, 'reports.mbox'));
+    for (const root of roots) fs.mkdirSync(root, { recursive: true });
+    for (const archive of archives)
+      fs.writeFileSync(archive, msg('Garden', 16));
+    const configured = session(roots, new AbortController().signal);
+    const first = await collect(pull(configured, null));
+    const cursor = lastCursor(first);
+    expect(Object.keys(cursor.expansions ?? {}).sort()).toEqual(
+      archives.map(id).sort(),
+    );
+    expect(deletions(await collect(pull(configured, cursor)))).toEqual([]);
+
+    const oneRoot = session([roots[0]], new AbortController().signal);
+    const separateFile = path.join(roots[1], 'private.txt');
+    fs.writeFileSync(separateFile, 'Case-distinct folder');
+    const outside = {
+      metadata: { absPath: separateFile },
+    } as unknown as Document;
+    expect(await fetchBytes(oneRoot, outside)).toBeNull();
   });
 
   it('replaces the old inline Kindle row and links each book under the existing file ID', async () => {

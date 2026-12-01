@@ -14,15 +14,14 @@ import {
   type CalendarWriter,
   DRAFT_MIRROR_OPS,
   SYNC_SURFACE_METHODS,
+  type Batch,
   type DraftMirrorOp,
-  type DocumentInput,
   type EventMeta,
   type ExternalRef,
   type ExtensionModule,
   type FolderNode,
   type FolderPickerSpec,
   type McpTool,
-  type PullPhase,
   type SendIntent,
   type Sender,
   type SenderContext,
@@ -35,8 +34,11 @@ import type {
   Contributions,
   ExtensionBootstrap,
   MainToChild,
+  WireItem,
 } from '@shared/extension-rpc';
-import { sourceErrorCode } from '@shared/source-errors';
+import { wireErrorCode } from '@shared/source-errors';
+
+import { isAbortError } from '@main/core/abort';
 
 import {
   createRpcEndpoint,
@@ -589,15 +591,17 @@ export function runExtensionHost(
     };
   }
 
-  function toWireItems(source: Source, items: unknown[]): DocumentInput[] {
-    const out: DocumentInput[] = [];
+  function toWireItems(source: Source, items: unknown[]): WireItem[] {
+    const mapped: WireItem[] = [];
     for (const item of items) {
-      const d = source.toDocument(item);
-      if (d == null) continue;
-      if (Array.isArray(d)) out.push(...d);
-      else out.push(d);
+      try {
+        mapped.push(source.toDocument(item) ?? null);
+      } catch (err) {
+        if (isAbortError(err) || wireErrorCode(err)) throw err;
+        mapped.push('mapping-failed');
+      }
     }
-    return out;
+    return mapped;
   }
 
   /** The picker's DATA half, and the ONE place selected/purpose are
@@ -870,6 +874,7 @@ export function runExtensionHost(
     void (async () => {
       try {
         const r = await pull.iterator.next();
+        if (pull.abort.signal.aborted) return;
         if (r.done) {
           pulls.delete(msg.pullId);
           endpoint.post({
@@ -888,17 +893,7 @@ export function runExtensionHost(
           } satisfies ChildToMain);
           return;
         }
-        // Same untyped-iterator story as src-refs: the extension's own Batch
-        // is only structurally known here, so it is asserted into the wire
-        // shape at this one boundary rather than loosening WireBatch (which
-        // would degrade every main-side consumer's typing for no gain).
-        const b = r.value as {
-          phase: PullPhase;
-          items: unknown[];
-          deletions?: ExternalRef[];
-          cursor: unknown;
-          estimateTotal?: number;
-        };
+        const b = r.value as Batch<unknown, unknown>;
         endpoint.post({
           kind: 'src-batch',
           pullId: msg.pullId,
@@ -912,14 +907,18 @@ export function runExtensionHost(
         } satisfies ChildToMain);
       } catch (e) {
         pulls.delete(msg.pullId);
-        // Forward the taxonomy code (if any) so main can rehydrate an error
-        // that classifies like a bundled source's ('auth' → needsReauth).
-        const code = sourceErrorCode(e);
+        if (pull.abort.signal.aborted) return;
+        // A custom iterator may throw synchronously during cleanup.
+        void Promise.resolve()
+          .then(() => pull.iterator.return?.(undefined))
+          .catch(() => {});
+        const code = wireErrorCode(e);
         endpoint.post({
           kind: 'src-error',
           pullId: msg.pullId,
           error: e instanceof Error ? e.message : String(e),
           ...(code ? { code } : {}),
+          ...(isAbortError(e) ? { name: 'AbortError' } : {}),
         } satisfies ChildToMain);
       }
     })();

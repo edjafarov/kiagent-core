@@ -200,6 +200,70 @@ describe('extension runtime e2e (real forked child)', () => {
     });
     expect(registry.has('basicsrc')).toBe(false);
   });
+
+  it('syncs past a malformed child-side item and keeps each document family together', async () => {
+    await platform.start();
+    const preview = await platform.installPreview(
+      path.join(__dirname, 'fixtures', 'ext-malformed'),
+    );
+    expect(preview).toMatchObject({ ok: true, id: 'test.malformed' });
+    await expect(
+      platform.installCommit((preview as { token: string }).token),
+    ).resolves.toEqual({ ok: true, id: 'test.malformed' });
+
+    const log = jest.fn();
+    const engine = createEngine({
+      store,
+      sources: registry,
+      inference: {
+        complete: async () => '',
+        see: async () => '',
+        read: async () => '',
+        hear: async () => '',
+      },
+      convert: async (input) => {
+        if (input.externalId === 'attachment')
+          throw new TypeError('private attachment data');
+        return input;
+      },
+      logs: { log },
+    });
+    const account = await engine.connect(
+      registry.get('malformedsrc')!,
+      {} as AuthChannel,
+    );
+    const handle = engine.run(account);
+    try {
+      const deadline = Date.now() + 10_000;
+      while (
+        engine.isRunning(account.id) &&
+        Date.now() < deadline &&
+        !log.mock.calls.some(([, level]) => level === 'error')
+      ) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(await store.account(account.id)).toMatchObject({
+        cursor: 1,
+        progress: { done: 5, totalEstimate: 5 },
+        status: 'live',
+      });
+      expect(await handle.stats()).toMatchObject({ done: 5, skipped: 2 });
+      expect(
+        (await store.read.search({ account: account.id }))
+          .map((d) => d.externalId)
+          .sort(),
+      ).toEqual(['after', 'before']);
+      expect(
+        log.mock.calls.filter(([, level]) => level === 'warn'),
+      ).toHaveLength(2);
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(
+        /private (source|attachment) data/,
+      );
+    } finally {
+      await handle.stop();
+    }
+  });
 });
 
 const FIXTURE_EVENTS_A = path.join(__dirname, 'fixtures', 'ext-events-a');

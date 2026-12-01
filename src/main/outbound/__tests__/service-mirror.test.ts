@@ -750,7 +750,13 @@ describe('outbound service — provider draft mirror', () => {
   describe('discard and redraft', () => {
     it('discard removes the provider draft', async () => {
       const r = await draft();
-      await service.discardById(r.draft_id);
+      await expect(
+        service.discardDraft({ draftId: r.draft_id }),
+      ).resolves.toEqual({
+        draft_id: r.draft_id,
+        status: 'discarded',
+        discarded: true,
+      });
       expect(provider.drafts.size).toBe(0);
       expect((await row(r.draft_id))?.status).toBe('discarded');
     });
@@ -761,7 +767,13 @@ describe('outbound service — provider draft mirror', () => {
         state: 'sent',
         externalMessageId: 'm1',
       });
-      await service.discardById(r.draft_id);
+      await expect(
+        service.discardDraft({ draftId: r.draft_id }),
+      ).resolves.toEqual({
+        draft_id: r.draft_id,
+        status: 'sent',
+        discarded: false,
+      });
       expect((await row(r.draft_id))?.status).toBe('sent');
       expect(provider.calls).not.toContain('remove');
     });

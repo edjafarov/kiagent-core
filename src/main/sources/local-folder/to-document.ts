@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { DocumentInput } from '@shared/contracts';
 
@@ -11,11 +12,7 @@ import type { DocumentInput } from '@shared/contracts';
 export interface LocalFileItem {
   /** Absolute path on disk. */
   absPath: string;
-  /** ABSOLUTE posix-style path (`absPath.split(path.sep).join('/')`) — this
-   *  IS the document's `externalId`. Widened from a root-relative path (the
-   *  single-root scheme) to an absolute one so the same filename under two
-   *  different configured roots never collides — see cursor.ts and
-   *  watch.ts, which must agree on this same formula for deletions. */
+  /** Absolute POSIX path, or a mailbox-scoped Maildir delivery ID. */
   externalId: string;
   size: number;
   mtimeIso: string;
@@ -28,6 +25,8 @@ export interface LocalFileItem {
    *  store's pending-OCR stat, the VLM decodability check — see local files
    *  the same way they see mail attachments. */
   mime: string;
+  /** Maildir delivery filenames do not convey a file type. */
+  maildir?: true;
   /** Set for plain-text files — decoded utf-8 by `pull()` itself. */
   markdownText: string | null;
   /** Set for parseable binaries (pdf/docx/xlsx/csv/html) — `markdown` stays
@@ -62,7 +61,9 @@ export function toDocument(item: LocalFolderItem): DocumentInput | null {
     title: path.basename(item.absPath),
     markdown: item.markdownText,
     ...(item.binary ? { binary: item.binary } : {}),
-    url: `file://${encodeURI(item.absPath)}`,
+    url: item.maildir
+      ? pathToFileURL(item.absPath).href
+      : `file://${encodeURI(item.absPath)}`,
     ...(item.scopeRootId ? { scopeRootId: item.scopeRootId } : {}),
     metadata: {
       size: item.size,
@@ -70,6 +71,7 @@ export function toDocument(item: LocalFolderItem): DocumentInput | null {
       mtime: item.mtimeIso,
       ext: item.ext,
       mime: item.mime,
+      ...(item.maildir ? { maildir: true } : {}),
       filename: path.basename(item.absPath),
       absPath: item.absPath,
     },

@@ -72,6 +72,9 @@ export interface ImapClient {
 export interface FolderCursorEntry {
   uidValidity: string;
   lastUid: number;
+  /** Present together after a complete status, UID search and fetch pass. */
+  uidNext?: number;
+  exists?: number;
   /** ATTACHMENTS_VERSION once synced with attachment children (cursor.ts). */
   attachments?: number;
   /** The mailbox left the resolved set mid-session: if it returns it is

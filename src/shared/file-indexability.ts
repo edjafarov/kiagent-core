@@ -44,6 +44,8 @@ export interface FileIndexCandidate {
   mime?: string | null;
   sizeBytes?: number | null;
   path?: string | null;
+  /** The local filesystem adapter verified this is a delivered Maildir message. */
+  maildir?: boolean;
 }
 
 export const MAX_LOCAL_TEXT_BYTES = 2 * 1024 * 1024; // scanner.ts MAX_INLINE_TEXT_BYTES
@@ -58,7 +60,9 @@ export const MAX_CLOUD_IMAGE_BYTES = 20 * 1024 * 1024; // vision would skip anyt
 export const MAX_FETCH_BYTES = 100 * 1024 * 1024;
 /** Bumped whenever a policy change makes previously IGNORED files
  *  indexable; each file source re-enumerates once on a mismatch. */
-export const FILE_POLICY_VERSION = 8;
+export const MAILDIR_POLICY_VERSION = 11;
+export const NUMBERS_POLICY_VERSION = 12;
+export const FILE_POLICY_VERSION = NUMBERS_POLICY_VERSION;
 /** Extensions first admitted at a given policy version (eager files the
  *  old policy ignored by TYPE, not size), plus any whose parser changed
  *  enough that already-indexed local files must be re-read once. */
@@ -83,6 +87,9 @@ export const ADMITTED_SINCE: Record<number, ReadonlySet<string>> = {
   6: new Set(['ipynb']),
   7: new Set(['odp']),
   // v8 promotes My Clippings.txt to a container. Containers re-emit on a bump.
+  9: new Set(['mht', 'mhtml']),
+  10: new Set(['webarchive']),
+  [NUMBERS_POLICY_VERSION]: new Set(['numbers']),
 };
 
 /** Local files the local-folder source expands into child documents. */
@@ -236,12 +243,24 @@ const PPTX_MIME =
 const ODT_MIME = 'application/vnd.oasis.opendocument.text';
 const ODS_MIME = 'application/vnd.oasis.opendocument.spreadsheet';
 const ODP_MIME = 'application/vnd.oasis.opendocument.presentation';
+export const MHTML_MIME = 'multipart/related';
+export const WEBARCHIVE_MIME = 'application/x-webarchive';
+export const NUMBERS_MIME = 'application/vnd.apple.numbers';
+
+const MIME_ADMITTED_SINCE: Record<string, number> = {
+  [MHTML_MIME]: 9,
+  [WEBARCHIVE_MIME]: 10,
+  [NUMBERS_MIME]: NUMBERS_POLICY_VERSION,
+};
 
 // What the local source hands to the engine converter (local-folder/mime.ts
 // re-exports it as BINARY_PARSEABLE_MIMES). The cloud set is SMALLER: no
 // mailbox and no subtitles (each connector's isConvertibleMime mirrors it).
 export const LOCAL_CONVERTER_MIMES = new Set([
   'text/html',
+  MHTML_MIME,
+  WEBARCHIVE_MIME,
+  NUMBERS_MIME,
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -263,6 +282,7 @@ export const LOCAL_CONVERTER_MIMES = new Set([
   'text/vtt',
 ]);
 const CLOUD_CONVERTER_MIMES = new Set([
+  MHTML_MIME,
   'application/x-ipynb+json',
   'application/vnd.google.colaboratory',
   'application/pdf',
@@ -297,10 +317,14 @@ const CLOUD_EXT_RESCUE = new Set([
   'csv',
   'xls',
   'html',
+  'mht',
+  'mhtml',
 ]);
 
 const normalizedSize = (v: number | null | undefined): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+const normalizedMime = (v: string | null | undefined): string =>
+  typeof v === 'string' ? v.toLowerCase().split(';', 1)[0].trim() : '';
 const extension = (name: string): string => {
   const base = name.toLowerCase().split(/[\\/]/).pop() ?? '';
   const i = base.lastIndexOf('.');
@@ -336,10 +360,7 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
   const name = typeof c.filename === 'string' ? c.filename : '';
   const base = name.split(/[\\/]/).pop() ?? '';
   const ext = extension(name);
-  const mime =
-    typeof c.mime === 'string'
-      ? c.mime.toLowerCase().split(';', 1)[0].trim()
-      : '';
+  const mime = normalizedMime(c.mime);
   const size = normalizedSize(c.sizeBytes);
   const path = typeof c.path === 'string' ? c.path.split('\\').join('/') : '';
 
@@ -351,6 +372,9 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
   ) {
     return { kind: 'ignore', reason: 'sensitive' };
   }
+  // Maildir delivery names are opaque, including any apparent extension.
+  if (local && c.maildir)
+    return docCap(size, MAX_LOCAL_BINARY_BYTES, 'converter');
   // 2. Extensionless local files: sniffing content would defeat a gate whose
   //    whole point is being cheap at enumeration time.
   //    A Thunderbird mailbox (extensionless, `.msf` sibling) arrives with
@@ -367,6 +391,14 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
       base.toLowerCase() === KINDLE_CLIPPINGS_BASENAME)
   )
     return { kind: 'index', pipeline: 'container', bytes: 'none' };
+  // Providers can report a modern Numbers workbook as application/zip.
+  if (ext === 'numbers' || mime === NUMBERS_MIME) {
+    return docCap(
+      size,
+      local ? MAX_LOCAL_BINARY_BYTES : MAX_CLOUD_BINARY_BYTES,
+      'converter',
+    );
+  }
   // 3. Archives, at every size, on both profiles. The extension test is the
   //    backstop for a generic or missing provider MIME.
   if (ARCHIVE_EXTENSIONS.has(ext) || ARCHIVE_MIMES.has(mime)) {
@@ -395,6 +427,14 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
       return { kind: 'index', pipeline: 'converter', bytes: 'deferred' };
     }
     return { kind: 'index', pipeline: 'converter', bytes: 'none' };
+  }
+  // Providers may identify an XML WebArchive as a generic XML document.
+  if (ext === 'webarchive' || mime === WEBARCHIVE_MIME) {
+    return docCap(
+      size,
+      local ? MAX_LOCAL_BINARY_BYTES : MAX_CLOUD_BINARY_BYTES,
+      'converter',
+    );
   }
   // 6. Images. Local matches isIngestible (VISUAL_EXTS membership); cloud
   //    matches each connector's isConvertibleMime (any image/*).
@@ -458,7 +498,7 @@ export function decideFileIndexing(c: FileIndexCandidate): FileIndexDecision {
 /** Would a source whose cursor was written under `fromVersion` have
  *  ignored this file? Pure, candidate-only (the local scanner has no
  *  store). Deferred/none rows are cheap to re-emit (no bytes are read), so
- *  every one is re-emitted; eager rows only when their extension is newly
+ *  every one is re-emitted; eager rows only when their file type is newly
  *  admitted since `fromVersion`. */
 export function newlyAdmitted(
   c: FileIndexCandidate,
@@ -468,6 +508,13 @@ export function newlyAdmitted(
   const d = decideFileIndexing(c);
   if (d.kind === 'ignore') return false;
   if (d.bytes !== 'eager') return true;
+  if (c.profile === 'local-folder' && c.maildir)
+    return fromVersion < MAILDIR_POLICY_VERSION;
+  if (
+    d.pipeline === 'converter' &&
+    fromVersion < (MIME_ADMITTED_SINCE[normalizedMime(c.mime)] ?? 0)
+  )
+    return true;
   const ext = extension(typeof c.filename === 'string' ? c.filename : '');
   for (let v = fromVersion + 1; v <= FILE_POLICY_VERSION; v += 1) {
     if (ADMITTED_SINCE[v]?.has(ext)) return true;

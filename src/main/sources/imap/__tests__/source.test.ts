@@ -49,7 +49,7 @@ interface FakeMailbox {
 }
 
 function makeFakeClient(mailboxes: FakeMailbox[]) {
-  const state = { closed: false, statusCalls: 0, fetchCalls: 0 };
+  const state = { closed: false, statusCalls: 0, listCalls: 0, fetchCalls: 0 };
   const find = (path: string): FakeMailbox => {
     const m = mailboxes.find((x) => x.path === path);
     if (!m) throw new Error(`fake client: no such mailbox ${path}`);
@@ -75,6 +75,7 @@ function makeFakeClient(mailboxes: FakeMailbox[]) {
       };
     },
     async listUids(path: string) {
+      state.listCalls += 1;
       return [...find(path).messages.keys()].sort((a, b) => a - b);
     },
     async fetchMany(path: string, uids: number[]) {
@@ -430,15 +431,19 @@ describe('createImapSource — pull', () => {
     expect(batches.every((b) => b.phase === 'backfill')).toBe(true);
     expect(batches.every((b) => b.estimateTotal === 120)).toBe(true);
     expect(batches[0].items[0].uid).toBe(1); // oldest first
+    expect(batches[0].cursor.mailboxes.INBOX).not.toHaveProperty('uidNext');
+    expect(batches[1].cursor.mailboxes.INBOX).not.toHaveProperty('exists');
     expect(batches[2].cursor.mailboxes.INBOX).toEqual({
       uidValidity: '555',
       lastUid: 120,
       attachments: 1,
+      uidNext: 121,
+      exists: 120,
     });
     expect(state.closed).toBe(true);
   });
 
-  it('a returning account with nothing new fetches no mail, but still yields the heartbeat', async () => {
+  it('upgrades a caught-up legacy cursor with one UID search', async () => {
     const messages = new Map<number, string>([
       [1, rfc822(1, 'one')],
       [2, rfc822(2, 'two')],
@@ -461,7 +466,14 @@ describe('createImapSource — pull', () => {
     const session = makeSession(CONFIG, { signal: controller.signal });
 
     const batches = await collect(source.pull(session, cursor));
-    expect(batches.every((b) => b.items.length === 0)).toBe(true);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].items).toEqual([]);
+    expect(batches[0].cursor.mailboxes.INBOX).toMatchObject({
+      lastUid: 2,
+      uidNext: 3,
+      exists: 2,
+    });
+    expect(state.listCalls).toBe(1);
     expect(state.fetchCalls).toBe(0);
     expect(pollCount).toBe(1);
   });
@@ -475,7 +487,7 @@ describe('createImapSource — pull', () => {
     // counter never resets, so socket deaths hours apart still accumulate to
     // SOURCE_MAX_RETRIES and park the account.
     const messages = new Map<number, string>([[1, rfc822(1, 'one')]]);
-    const { client } = makeFakeClient([
+    const { client, state } = makeFakeClient([
       { path: 'INBOX', uidValidity: 1, messages },
     ]);
     const controller = new AbortController();
@@ -483,8 +495,16 @@ describe('createImapSource — pull', () => {
       connect: async () => client,
       sleep: async () => controller.abort(),
     });
-    const cursor: ImapCursor = {
-      mailboxes: { INBOX: { uidValidity: '1', lastUid: 1, attachments: 1 } },
+    const cursor = {
+      mailboxes: {
+        INBOX: {
+          uidValidity: '1',
+          lastUid: 1,
+          attachments: 1,
+          uidNext: 2,
+          exists: 1,
+        },
+      },
     };
     const session = makeSession(CONFIG, { signal: controller.signal });
 
@@ -499,9 +519,11 @@ describe('createImapSource — pull', () => {
     // the engine's progressDone accumulator) is left alone.
     expect(batches[0].cursor).toEqual(cursor);
     expect(batches[0].estimateTotal).toBeUndefined();
+    expect(state.statusCalls).toBe(2);
+    expect(state.listCalls).toBe(0);
   });
 
-  it('picks up new mail that appears between live-phase polls', async () => {
+  it('picks up new mail even when an expunge keeps the message count unchanged', async () => {
     const messages = new Map<number, string>([
       [1, rfc822(1, 'one')],
       [2, rfc822(2, 'two')],
@@ -516,7 +538,7 @@ describe('createImapSource — pull', () => {
       sleep: async () => {
         sleepCalls += 1;
         if (sleepCalls === 1) {
-          // Simulate new mail arriving while parked between polls.
+          messages.delete(1);
           messages.set(3, rfc822(3, 'three'));
         } else {
           controller.abort();
@@ -538,8 +560,266 @@ describe('createImapSource — pull', () => {
       uidValidity: '1',
       lastUid: 3,
       attachments: 1,
+      uidNext: 4,
+      exists: 2,
     });
     expect(sleepCalls).toBe(2);
+  });
+
+  it('lists UIDs when only EXISTS drops and still permits independent deletion reconciliation', async () => {
+    const messages = new Map<number, string>([
+      [1, ''],
+      [2, ''],
+    ]);
+    const { client, state } = makeFakeClient([
+      { path: 'INBOX', uidValidity: 1, messages },
+    ]);
+    const controller = new AbortController();
+    let sleeps = 0;
+    const source = createImapSource({
+      connect: async () => client,
+      sleep: async () => {
+        sleeps += 1;
+        if (sleeps === 1) messages.delete(1);
+        if (sleeps === 3) controller.abort();
+      },
+    });
+    const cursor = {
+      mailboxes: {
+        INBOX: {
+          uidValidity: '1',
+          lastUid: 2,
+          attachments: 1,
+          uidNext: 3,
+          exists: 2,
+        },
+      },
+    };
+    const batches = await collect(
+      source.pull(makeSession(CONFIG, { signal: controller.signal }), cursor),
+    );
+
+    expect(state.listCalls).toBe(1);
+    expect(batches).toHaveLength(2);
+    expect(batches[1]).toMatchObject({
+      items: [],
+      cursor: { mailboxes: { INBOX: { lastUid: 2, uidNext: 3, exists: 1 } } },
+    });
+    expect(batches.flatMap((b) => b.deletions ?? [])).toEqual([]);
+
+    const session = makeSession(CONFIG);
+    session.account.cursor = batches[1].cursor;
+    expect((await collect(source.reconcile!(session))).flat()).toEqual([
+      { externalId: 'INBOX:1:2', type: 'email.message' },
+    ]);
+    expect(state.listCalls).toBe(2);
+  });
+
+  it('resumes an interrupted backfill from the last committed chunk', async () => {
+    const messages = new Map<number, string>();
+    for (let uid = 1; uid <= 51; uid += 1)
+      messages.set(uid, rfc822(uid, `Subject ${uid}`));
+    const { client, state } = makeFakeClient([
+      { path: 'INBOX', uidValidity: 1, messages },
+    ]);
+    const firstController = new AbortController();
+    const firstSource = createImapSource({ connect: async () => client });
+    const firstSession = makeSession(CONFIG, {
+      signal: firstController.signal,
+    });
+    let checkpoint: ImapCursor | null = null;
+    for await (const batch of firstSource.pull(firstSession, null)) {
+      checkpoint = batch.cursor;
+      firstController.abort();
+    }
+    expect(checkpoint?.mailboxes.INBOX).toEqual({
+      uidValidity: '1',
+      lastUid: 50,
+      attachments: 1,
+    });
+
+    const resumedController = new AbortController();
+    const resumedSource = createImapSource({
+      connect: async () => client,
+      sleep: async () => resumedController.abort(),
+    });
+    const resumedSession = makeSession(CONFIG, {
+      signal: resumedController.signal,
+    });
+    const batches = await collect(
+      resumedSource.pull(resumedSession, checkpoint),
+    );
+    expect(batches.flatMap((b) => b.items.map((item) => item.uid))).toEqual([
+      51,
+    ]);
+    expect(batches[0].cursor.mailboxes.INBOX).toMatchObject({
+      lastUid: 51,
+      uidNext: 52,
+      exists: 51,
+    });
+    expect(state.listCalls).toBe(2);
+  });
+
+  it.each([
+    { scenario: 'short response', expected: [51, 52] },
+    { scenario: 'duplicate response', replay: true, expected: [51, 52] },
+    { scenario: 'expunge during fetch', expunge: true, expected: [52] },
+  ])(
+    'retries missing FETCH UIDs from the last committed chunk after $scenario',
+    async ({ replay, expunge, expected }) => {
+      const messages = new Map<number, string>();
+      for (let uid = 1; uid <= 52; uid += 1)
+        messages.set(uid, rfc822(uid, `Subject ${uid}`));
+      const { client, state } = makeFakeClient([
+        { path: 'INBOX', uidValidity: 1, messages },
+      ]);
+      const fetch = client.fetchMany.bind(client);
+      const requests = jest
+        .spyOn(client, 'fetchMany')
+        .mockImplementationOnce(fetch)
+        .mockImplementationOnce(async (path, uids) => {
+          const [, last] = await fetch(path, uids);
+          if (expunge) messages.delete(51);
+          return replay ? [last, last] : [last];
+        });
+      const controller = new AbortController();
+      const source = createImapSource({
+        connect: async () => client,
+        sleep: async () => controller.abort(),
+      });
+      let checkpoint: ImapCursor | null = null;
+      await expect(async () => {
+        const session = makeSession(CONFIG, { signal: controller.signal });
+        for await (const batch of source.pull(session, null)) {
+          checkpoint = batch.cursor;
+        }
+      }).rejects.toThrow('incomplete FETCH');
+      expect(checkpoint).toEqual({
+        mailboxes: { INBOX: { uidValidity: '1', lastUid: 50, attachments: 1 } },
+      });
+
+      const retryController = new AbortController();
+      const retry = makeSession(CONFIG, { signal: retryController.signal });
+      const retried: number[] = [];
+      for await (const batch of source.pull(retry, checkpoint)) {
+        retried.push(...batch.items.map((item) => item.uid));
+        expect(batch.cursor.mailboxes.INBOX).toMatchObject({
+          lastUid: 52,
+          uidNext: 53,
+          exists: expunge ? 51 : 52,
+        });
+        retryController.abort();
+      }
+      expect(retried).toEqual(expected);
+      expect(requests).toHaveBeenLastCalledWith('INBOX', expected);
+      expect(state.listCalls).toBe(2);
+    },
+  );
+
+  it.each([
+    ['stale scope', { stale: true as const, attachments: 1 }],
+    ['old attachment version', { attachments: 0 }],
+  ])(
+    'refetches for %s even with matching status values',
+    async (_label, recovery) => {
+      const { client, state } = makeFakeClient([
+        {
+          path: 'INBOX',
+          uidValidity: 1,
+          messages: new Map([[1, rfc822(1, 'one')]]),
+        },
+      ]);
+      const controller = new AbortController();
+      const source = createImapSource({
+        connect: async () => client,
+        sleep: async () => controller.abort(),
+      });
+      const cursor = {
+        mailboxes: {
+          INBOX: {
+            uidValidity: '1',
+            lastUid: 1,
+            uidNext: 2,
+            exists: 1,
+            ...recovery,
+          },
+        },
+      };
+      const batches = await collect(
+        source.pull(makeSession(CONFIG, { signal: controller.signal }), cursor),
+      );
+
+      expect(batches.flatMap((b) => b.items.map((item) => item.uid))).toEqual([
+        1,
+      ]);
+      expect(batches[batches.length - 1].cursor.mailboxes.INBOX).toEqual({
+        uidValidity: '1',
+        lastUid: 1,
+        attachments: 1,
+        uidNext: 2,
+        exists: 1,
+      });
+      expect(state.listCalls).toBe(1);
+    },
+  );
+
+  it('keeps listing UIDs when the status response lacks a usable UIDNEXT', async () => {
+    const { client, state } = makeFakeClient([
+      {
+        path: 'INBOX',
+        uidValidity: 1,
+        messages: new Map([[1, rfc822(1, 'one')]]),
+      },
+    ]);
+    const status = client.status.bind(client);
+    jest.spyOn(client, 'status').mockImplementation(async (path) => ({
+      ...(await status(path)),
+      uidNext: Number.NaN,
+    }));
+    const controller = new AbortController();
+    const source = createImapSource({
+      connect: async () => client,
+      sleep: async () => controller.abort(),
+    });
+    const batches = await collect(
+      source.pull(makeSession(CONFIG, { signal: controller.signal }), null),
+    );
+
+    expect(batches.flatMap((b) => b.items.map((item) => item.uid))).toEqual([
+      1,
+    ]);
+    expect(batches[0].cursor.mailboxes.INBOX).not.toHaveProperty('uidNext');
+    expect(state.listCalls).toBe(2);
+  });
+
+  it('only caches status after the UID search agrees with it', async () => {
+    const { client } = makeFakeClient([
+      { path: 'INBOX', uidValidity: 1, messages: new Map([[1, '']]) },
+    ]);
+    const search = jest.spyOn(client, 'listUids').mockResolvedValueOnce([]);
+    const controller = new AbortController();
+    let sleeps = 0;
+    const source = createImapSource({
+      connect: async () => client,
+      sleep: async () => {
+        sleeps += 1;
+        if (sleeps === 2) controller.abort();
+      },
+    });
+    const cursor: ImapCursor = {
+      mailboxes: { INBOX: { uidValidity: '1', lastUid: 1, attachments: 1 } },
+    };
+    const batches = await collect(
+      source.pull(makeSession(CONFIG, { signal: controller.signal }), cursor),
+    );
+
+    expect(batches).toHaveLength(2);
+    expect(batches[0].cursor.mailboxes.INBOX).not.toHaveProperty('uidNext');
+    expect(batches[1].cursor.mailboxes.INBOX).toMatchObject({
+      uidNext: 2,
+      exists: 1,
+    });
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it('treats a UIDVALIDITY change as a from-scratch resync, forcing phase=backfill', async () => {
@@ -556,8 +836,16 @@ describe('createImapSource — pull', () => {
       sleep: async () => controller.abort(),
     });
     // Stale cursor from before the rollover.
-    const cursor: ImapCursor = {
-      mailboxes: { INBOX: { uidValidity: '1', lastUid: 50, attachments: 1 } },
+    const cursor = {
+      mailboxes: {
+        INBOX: {
+          uidValidity: '1',
+          lastUid: 50,
+          attachments: 1,
+          uidNext: 3,
+          exists: 2,
+        },
+      },
     };
     const session = makeSession(CONFIG, { signal: controller.signal });
 
@@ -582,6 +870,8 @@ describe('createImapSource — pull', () => {
       uidValidity: '1',
       lastUid: 50, // stale entry preserved until the resync lands
       attachments: 1,
+      uidNext: 3,
+      exists: 2,
     });
 
     // Then: the from-scratch resync under the new UIDVALIDITY.
@@ -591,6 +881,8 @@ describe('createImapSource — pull', () => {
       uidValidity: '999',
       lastUid: 2,
       attachments: 1,
+      uidNext: 3,
+      exists: 2,
     });
 
     // Finally the heartbeat, on the post-rollover cursor — the resync it
@@ -601,6 +893,8 @@ describe('createImapSource — pull', () => {
       uidValidity: '999',
       lastUid: 2,
       attachments: 1,
+      uidNext: 3,
+      exists: 2,
     });
   });
 

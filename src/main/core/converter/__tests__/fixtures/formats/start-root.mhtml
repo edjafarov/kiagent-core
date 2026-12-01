@@ -1,0 +1,27 @@
+MIME-Version: 1.0
+Content-Type: multipart/related;
+ boundary="archive"; type="text/html"; start="<root@archive>"
+
+This preamble should not be indexed.
+--archive
+Content-Type: text/html; charset=UTF-8
+Content-ID: <resource@archive>
+Content-Location: https://example.com/embedded.html
+
+<h1>Embedded HTML resource</h1>
+--archive
+Content-Type: text/html; charset=windows-1252
+Content-ID: <root@archive>
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://example.com/
+
+<html><head><title>Page title</title></head><body><h1>Caf=E9</h1>
+<p>Price: <strong>=80=
+5</strong>.</p></body></html>
+--archive
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-Location: https://example.com/banner.png
+
+aW1hZ2UgcmVzb3VyY2U=
+--archive--

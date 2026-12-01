@@ -7,6 +7,9 @@ import type {
   Session,
 } from '@shared/contracts';
 import type { Contributions } from '@shared/extension-rpc';
+import { SourceAuthError } from '@shared/source-errors';
+
+import { abortError } from '@main/core/abort';
 
 import { runExtensionHost } from '../extension-host-entry';
 import { createSourceProxySet } from '../source-proxy';
@@ -75,7 +78,7 @@ const fixtureModule = {
   },
 };
 
-async function setup() {
+async function setup(mod: unknown = fixtureModule) {
   const { main, child } = createInMemoryHostPair();
   const mainEp = createRpcEndpoint(main);
   const proxySet = createSourceProxySet(mainEp);
@@ -89,7 +92,7 @@ async function setup() {
     });
   });
   runExtensionHost(child, {
-    requireModule: () => fixtureModule,
+    requireModule: () => mod,
     exit: jest.fn(),
   });
   mainEp.post(BOOT);
@@ -241,73 +244,99 @@ describe('source proxy ↔ real child runtime', () => {
     );
   });
 
-  it("a child pull failure's taxonomy code survives the wire", async () => {
-    // Drives the REAL child runtime: the fixture throws a SourceAuthError in
-    // the child, the entry posts src-error with code:'auth', and the proxy
-    // must rehydrate an Error whose `code` PROPERTY carries it — that
-    // property (not instanceof) is what the engine's catch classifies on.
-    const throwingFixture = {
+  it.each([
+    [
+      'pull auth failure',
+      'pull',
+      new SourceAuthError('401 token revoked'),
+      { code: 'auth' },
+    ],
+    [
+      'mapping auth failure',
+      'mapping',
+      new SourceAuthError('401 token revoked'),
+      { code: 'auth' },
+    ],
+    [
+      'mapping infrastructure failure',
+      'mapping',
+      Object.assign(new Error('DB worker crashed'), {
+        code: 'DB_WORKER_CRASHED',
+      }),
+      { code: 'DB_WORKER_CRASHED' },
+    ],
+    ['mapping abort', 'mapping', abortError(), { name: 'AbortError' }],
+  ])(
+    'preserves a child %s across the wire',
+    async (_label, stage, failure, expected) => {
+      const { source } = await setup({
+        async activate() {
+          const { sources } = await fixtureModule.activate();
+          return {
+            sources: [
+              {
+                ...sources[0],
+                async *pull() {
+                  if (stage === 'pull') throw failure;
+                  yield { phase: 'live', items: [{ n: 0 }], cursor: { n: 1 } };
+                },
+                toDocument() {
+                  throw failure;
+                },
+              },
+            ],
+          };
+        },
+      });
+      const iterator = source.pull(makeSession(), null)[Symbol.asyncIterator]();
+      await expect(iterator.next()).rejects.toMatchObject({
+        message: failure.message,
+        ...expected,
+      });
+    },
+  );
+
+  it('reports the mapping error when the child iterator throws during cleanup', async () => {
+    const cleanup = jest.fn(() => {
+      throw new Error('iterator cleanup failed');
+    });
+    const { source } = await setup({
       async activate() {
+        const { sources } = await fixtureModule.activate();
         return {
           sources: [
             {
-              descriptor: {
-                id: 'authfail',
-                name: 'AuthFail',
-                documentTypes: ['t'],
-                auth: 'oauth' as const,
-              },
-              async connect() {
-                return { identifier: 'x' };
-              },
-              // eslint-disable-next-line require-yield
-              async *pull() {
-                const err = new Error('401 token revoked') as Error & {
-                  code: string;
+              ...sources[0],
+              pull() {
+                return {
+                  [Symbol.asyncIterator]() {
+                    return {
+                      next: async () => ({
+                        done: false,
+                        value: {
+                          phase: 'live',
+                          items: [{ n: 0 }],
+                          cursor: { n: 1 },
+                        },
+                      }),
+                      return: cleanup,
+                    };
+                  },
                 };
-                err.code = 'auth'; // same shape SourceAuthError carries
-                throw err;
               },
-              toDocument(item: unknown) {
-                return item as never;
+              toDocument() {
+                throw new SourceAuthError('expired while mapping');
               },
             },
           ],
         };
       },
-    };
-    const { main, child } = createInMemoryHostPair();
-    const mainEp = createRpcEndpoint(main);
-    const proxySet = createSourceProxySet(mainEp);
-    mainEp.onCall((ns, m, a) => proxySet.handleCall(ns, m, a));
-    const activated = new Promise<Contributions>((resolve) => {
-      const off = mainEp.onNotify((msg) => {
-        if (msg.kind === 'activated') {
-          off();
-          resolve(msg.contributions as Contributions);
-        }
-      });
     });
-    runExtensionHost(child, {
-      requireModule: () => throwingFixture,
-      exit: jest.fn(),
+    const iterator = source.pull(makeSession(), null)[Symbol.asyncIterator]();
+    await expect(iterator.next()).rejects.toMatchObject({
+      message: 'expired while mapping',
+      code: 'auth',
     });
-    mainEp.post({ ...BOOT, extensionId: 'test.authfail' });
-    const contributions = await activated;
-    const source = proxySet.makeSource(contributions.sources[0]);
-
-    const failure = await (async () => {
-      try {
-        // eslint-disable-next-line no-unused-vars, @typescript-eslint/no-unused-vars
-        for await (const b of source.pull(makeSession(), null)) {
-          /* never yields */
-        }
-        throw new Error('expected pull to reject');
-      } catch (e) {
-        return e as Error & { code?: string };
-      }
-    })();
-    expect(failure.message).toContain('401 token revoked');
-    expect(failure.code).toBe('auth');
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });

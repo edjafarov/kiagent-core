@@ -16,8 +16,8 @@ export type ContainerKind =
  *  treated as changed). */
 export const EXPANDER_VERSION: Record<ContainerKind, number> = {
   mbox: 1,
-  // Revisit existing ZIPs for newly indexable members.
-  zip: 3,
+  // Revisit existing ZIPs for newly indexable web archives and Numbers workbooks.
+  zip: 5,
   vcard: 1,
   enex: 1,
   pst: 1,

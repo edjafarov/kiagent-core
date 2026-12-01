@@ -12,4 +12,5 @@
 *.woff2 binary
 *.msg   binary
 *.doc   binary
+src/main/core/converter/__tests__/fixtures/formats/reading.webarchive binary
 *.gz    binary

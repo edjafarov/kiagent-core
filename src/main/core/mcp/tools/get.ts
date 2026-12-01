@@ -6,16 +6,27 @@
  */
 import type { Document, DocumentId, Query } from '@shared/contracts';
 import { sourceUrlOf, type LocalPathOf } from './local-path';
+import {
+  ensureJsonResultFits,
+  resolveMaxChars,
+  truncateText,
+} from './result-budget';
 
 /** Children inlined per document. Enough for a chat day's media or a normal
  *  thread; a 200-message thread is paged through `get_related` instead. */
 export const GET_CHILDREN_LIMIT = 20;
 const CHILD_SNIPPET_CHARS = 280;
+const MAX_BATCH_IDS = 25;
+const DEFAULT_MAX_CHARS = 32_000;
+const MAX_MAX_CHARS = 128_000;
+const GET_RESULT_ADVICE =
+  'Split the ids into smaller batches or lower max_chars. If a single document still exceeds the limit, use get_schema and query_sql to select only the needed columns or a slice of markdown with substr().';
 
-export const getDescription = `Fetch a document by id; returns full markdown body, \`source_url\`, and metadata. Use after \`search\` when snippets aren't enough.
+export const getDescription = `Fetch a document by id; returns the markdown body, \`source_url\`, and metadata. Use after \`search\` when snippets aren't enough.
 \`source_url\` is a deep link back to the original (a \`file://\` absolute path for local files, the app's web link for cloud sources; null when the source has none). Every document has a url — when presenting documents to the user, link each one, not just the first; if url is empty or non-http, cite by title and date.
-\`children\` lists the document's child records (an email thread's messages, attachments, a chat's voice-note transcripts and photos) — id, type, title, created_at and a short text snippet, at most ${GET_CHILDREN_LIMIT}; \`children_total\` is the full count. A snippet is only the start of the text: \`get\` the child id for its full body, and \`get_related(children)\` pages past the first ${GET_CHILDREN_LIMIT}.
-Batch mode: pass \`ids\` (array of document ids) to fetch several documents in one round-trip. Returns an array in the same order, with \`null\` for ids that don't exist.`;
+\`children\` lists the document's child records (an email thread's messages, attachments, a chat's voice-note transcripts and photos) — id, type, title, created_at and a short text snippet, at most ${GET_CHILDREN_LIMIT}; \`children_total\` is the full count. A snippet is only the start of the text: \`get\` the child id for its markdown body, and \`get_related(children)\` pages past the first ${GET_CHILDREN_LIMIT}.
+Batch mode: pass up to ${MAX_BATCH_IDS} document ids in \`ids\`. Returns an array in the same order, with \`null\` for ids that don't exist.
+\`max_chars\` limits the markdown body per document in Unicode code points (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}). A shortened body includes \`truncated: true\`. The serialized result has a 1 MiB limit.`;
 
 export const getInputSchema = {
   type: 'object',
@@ -27,8 +38,15 @@ export const getInputSchema = {
     ids: {
       type: 'array',
       items: { type: 'string' },
-      description:
-        'batch: array of document ids. Mutually exclusive with `id`.',
+      maxItems: MAX_BATCH_IDS,
+      description: `batch: up to ${MAX_BATCH_IDS} document ids. Mutually exclusive with \`id\`.`,
+    },
+    max_chars: {
+      type: 'integer',
+      minimum: 1,
+      maximum: MAX_MAX_CHARS,
+      default: DEFAULT_MAX_CHARS,
+      description: `Unicode code points of markdown per document (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}).`,
     },
   },
 } as const;
@@ -51,6 +69,7 @@ export interface McpDocument {
   type: string;
   title: string | null;
   markdown: string | null;
+  truncated?: true;
   metadata: unknown;
   source_url: string | null;
   content_hash: string | null;
@@ -67,7 +86,7 @@ function toChildSummary(c: Document): McpChildSummary {
     type: c.type,
     title: c.title,
     created_at: c.createdAt,
-    snippet: text ? text.slice(0, CHILD_SNIPPET_CHARS) : null,
+    snippet: text ? truncateText(text, CHILD_SNIPPET_CHARS) : null,
   };
 }
 
@@ -75,15 +94,19 @@ async function toMcpDoc(
   d: Document,
   sourceOf: Map<string, string>,
   query: Query,
+  maxChars: number,
   localPathOf?: LocalPathOf,
 ): Promise<McpDocument> {
   const children = await query.children(d.id);
+  const markdown =
+    d.markdown === null ? null : truncateText(d.markdown, maxChars);
   return {
     id: d.id,
     source: sourceOf.get(d.accountId) ?? 'unknown',
     type: d.type,
     title: d.title,
-    markdown: d.markdown,
+    markdown,
+    ...(markdown !== d.markdown ? { truncated: true } : {}),
     metadata: d.metadata,
     source_url: await sourceUrlOf(d, sourceOf.get(d.accountId), localPathOf),
     content_hash: d.contentHash,
@@ -97,8 +120,24 @@ async function toMcpDoc(
 export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
   return async function get(args: Record<string, unknown>): Promise<unknown> {
     const a = args as { id?: string; ids?: string[] };
+    const maxChars = resolveMaxChars(
+      args.max_chars,
+      DEFAULT_MAX_CHARS,
+      MAX_MAX_CHARS,
+    );
 
-    if (Array.isArray(a.ids)) {
+    if (a.ids !== undefined) {
+      if (!Array.isArray(a.ids)) {
+        throw new Error('ids must be an array of document ID strings.');
+      }
+      if (a.ids.length > MAX_BATCH_IDS) {
+        throw new Error(
+          `get accepts up to ${MAX_BATCH_IDS} ids per call. Split the ids into smaller batches.`,
+        );
+      }
+      if (a.ids.some((id) => typeof id !== 'string')) {
+        throw new Error('ids must contain only document ID strings.');
+      }
       if (a.id != null) throw new Error('pass either `id` or `ids` — not both');
       const accounts = await query.accounts();
       const sourceOf = new Map(
@@ -107,9 +146,12 @@ export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
       const docs = await Promise.all(
         a.ids.map((id) => query.document(id as DocumentId)),
       );
-      return Promise.all(
-        docs.map((d) => (d ? toMcpDoc(d, sourceOf, query, localPathOf) : null)),
+      const result = await Promise.all(
+        docs.map((d) =>
+          d ? toMcpDoc(d, sourceOf, query, maxChars, localPathOf) : null,
+        ),
       );
+      return ensureJsonResultFits(result, GET_RESULT_ADVICE);
     }
 
     if (a.id == null) throw new Error('missing `id` (or `ids` for batch mode)');
@@ -119,6 +161,9 @@ export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
     const sourceOf = new Map(
       accounts.map((acc) => [acc.id as string, acc.source]),
     );
-    return toMcpDoc(doc, sourceOf, query, localPathOf);
+    return ensureJsonResultFits(
+      await toMcpDoc(doc, sourceOf, query, maxChars, localPathOf),
+      GET_RESULT_ADVICE,
+    );
   };
 }

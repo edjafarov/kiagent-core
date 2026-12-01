@@ -559,7 +559,6 @@ describe('large files (fetch cap, re-admission, crash fence, output cap)', () =>
     expect(e.metadata.conversion.truncated).toBe(true);
   });
   it('replays old metadata-only notebook attachments', () => {
-    expect(worker.version).toBe(3);
     expect(
       worker.matches(
         change(

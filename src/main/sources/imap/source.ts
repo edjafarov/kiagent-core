@@ -18,6 +18,8 @@ import {
   advanceCursor,
   chunk,
   generationRefs,
+  hasCompleteStatus,
+  mailboxStatusMatches,
   planMailboxSync,
 } from './cursor';
 import { describeConnectError } from './errors';
@@ -430,12 +432,22 @@ export function createImapSource(
 
         // First pass (a UIDVALIDITY change forces a from-scratch resync of
         // that mailbox regardless: planMailboxSync.reset).
-        for await (const batch of sweep()) yield batch;
+        for await (const batch of sweep()) {
+          // The heartbeat below can commit cursor-only live updates from this
+          // pass alongside the healthy connection status.
+          if (
+            batch.phase === 'backfill' ||
+            batch.items.length ||
+            batch.deletions?.length
+          ) {
+            yield batch;
+          }
+        }
 
         // Heartbeat: one empty batch per session, right after the catch-up
-        // pass. This is the ONLY commit a quiet account ever produces — no
-        // new mail means syncMailboxOnce yields nothing, reconcile() with no
-        // deletions commits nothing, and the live loop below never returns,
+        // pass. This is the ONLY commit a quiet account ever produces —
+        // unchanged mailboxes yield nothing, reconcile() with no deletions
+        // commits nothing, and the live loop below never returns,
         // so the engine's end-of-pull commit is unreachable by design.
         // Without it the engine cannot tell a healthy connection from a dead
         // one: a stale `error` (and the Sources error card, which is keyed on
@@ -443,9 +455,8 @@ export function createImapSource(
         // Retry until mail happens to arrive, and the engine's retry counter
         // — reset only on a batch commit — keeps climbing across socket
         // deaths HOURS apart until it hits SOURCE_MAX_RETRIES and parks the
-        // account. Carries the cursor forward untouched, with no
-        // estimateTotal, so it reads as "connected and caught up" and never
-        // as sync progress.
+        // account. Carries the latest cursor with no estimateTotal, so it
+        // reads as "connected and caught up" and never as sync progress.
         if (session.signal.aborted) return;
         yield { phase: 'live', items: [], cursor: cur };
 
@@ -715,8 +726,19 @@ async function* syncMailboxOnce(
   const { path } = mb;
   const status = await client.status(path);
   const prev = cur.mailboxes[path];
+  const completeStatus = hasCompleteStatus(status);
+  if (completeStatus && mailboxStatusMatches(prev, status)) return;
+
   const presentUids = await client.listUids(path);
   const plan = planMailboxSync(prev, status.uidValidity, presentUids);
+  // The status and UID search can observe different mailbox contents if mail
+  // arrives or is expunged between them. Cache only when the listing agrees.
+  const completedStatus =
+    completeStatus &&
+    presentUids.length === status.exists &&
+    presentUids.every((uid) => uid < status.uidNext)
+      ? status
+      : undefined;
 
   if (plan.reset) {
     session.log(
@@ -752,13 +774,19 @@ async function* syncMailboxOnce(
   }
 
   if (plan.uidsToFetch.length === 0) {
-    // Floor the cursor so an empty (or newly-reset) mailbox still gets a
-    // baseline entry for future delta comparisons, even with zero messages.
-    if (!prev || plan.reset) {
+    // Record a completed status even for an empty mailbox, an upgraded
+    // cursor, or a deletion-only change. Reconcile owns those deletions.
+    if (!prev || plan.reset || completedStatus) {
       yield {
         phase,
         items: [],
-        cursor: advanceCursor(cur, path, status.uidValidity, 0),
+        cursor: advanceCursor(
+          cur,
+          path,
+          status.uidValidity,
+          plan.reset ? 0 : (prev?.lastUid ?? 0),
+          completedStatus,
+        ),
         estimateTotal,
       };
     }
@@ -766,10 +794,20 @@ async function* syncMailboxOnce(
   }
 
   let cursorNow = cur;
-  for (const uidChunk of chunk(plan.uidsToFetch, BATCH_SIZE)) {
+  const chunks = chunk(plan.uidsToFetch, BATCH_SIZE);
+  for (const [index, uidChunk] of chunks.entries()) {
     const raws = await client.fetchMany(path, uidChunk);
+    const missingUids = new Set(uidChunk);
+    const fetched = raws.filter((raw) => missingUids.delete(raw.uid));
+    if (missingUids.size > 0) {
+      // FETCH can omit expunged mail or replay UIDs after a retry. Keep the
+      // last committed checkpoint so the next run searches for survivors.
+      throw new Error(
+        `imap: incomplete FETCH for "${path}" (${missingUids.size} UIDs missing)`,
+      );
+    }
     const items: ImapMessageItem[] = [];
-    for (const raw of raws) {
+    for (const raw of fetched) {
       try {
         items.push({
           ...(await parseImapMessage(raw, path, status.uidValidity)),
@@ -783,7 +821,13 @@ async function* syncMailboxOnce(
       }
     }
     const lastUid = Math.max(...uidChunk);
-    cursorNow = advanceCursor(cursorNow, path, status.uidValidity, lastUid);
+    cursorNow = advanceCursor(
+      cursorNow,
+      path,
+      status.uidValidity,
+      lastUid,
+      index === chunks.length - 1 ? completedStatus : undefined,
+    );
     yield { phase, items, cursor: cursorNow, estimateTotal };
   }
 }

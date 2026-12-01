@@ -2,7 +2,9 @@
  *  parser asks for are inflated; media never are. Inflation is streamed and
  *  counted, so a forged size in the zip directory cannot smuggle a bomb past
  *  the caps. Pure (converter child). */
+import type { Readable } from 'node:stream';
 import JSZip from 'jszip';
+import yauzl from 'yauzl';
 
 export const MAX_ZIP_PART_BYTES = 20 * 1024 * 1024;
 export const MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024;
@@ -101,4 +103,95 @@ export async function assertZipInflatesWithin(
       false,
     );
   }
+}
+
+/** Reads one central-directory entry from a lazy yauzl archive. */
+export const nextZipEntry = (zf: yauzl.ZipFile): Promise<yauzl.Entry | null> =>
+  new Promise((resolve, reject) => {
+    const done = () => {
+      zf.removeListener('entry', onEntry);
+      zf.removeListener('end', onEnd);
+      zf.removeListener('error', onError);
+    };
+    const onEntry = (e: yauzl.Entry) => {
+      done();
+      resolve(e);
+    };
+    const onEnd = () => {
+      done();
+      resolve(null);
+    };
+    const onError = (e: Error) => {
+      done();
+      reject(e);
+    };
+    zf.on('entry', onEntry);
+    zf.on('end', onEnd);
+    zf.on('error', onError);
+    zf.readEntry();
+  });
+
+function openBufferedZip(bytes: Buffer): Promise<yauzl.ZipFile> {
+  return new Promise((resolve, reject) => {
+    yauzl.fromBuffer(
+      bytes,
+      {
+        lazyEntries: true,
+        autoClose: false,
+        strictFileNames: true,
+        // The reader below counts actual output, independent of declared sizes.
+        validateEntrySizes: false,
+      },
+      (err, zip) => {
+        if (err || !zip) reject(err ?? new Error('Unable to open ZIP archive'));
+        else resolve(zip);
+      },
+    );
+  });
+}
+
+/** Uses one lazy reader to count entries and stream data. A caller that
+ *  opens an inner ZIP with the same reader shares the actual byte budget. */
+export function boundedZipReader(maxBytes: number, maxEntries: number) {
+  let total = 0;
+  return async (
+    bytes: Buffer,
+    keep: (name: string) => boolean,
+  ): Promise<Map<string, Buffer>> => {
+    const zip = await openBufferedZip(bytes);
+    const selected = new Map<string, Buffer>();
+    let count = 0;
+    try {
+      for (
+        let entry = await nextZipEntry(zip);
+        entry;
+        entry = await nextZipEntry(zip)
+      ) {
+        count += 1;
+        if (count > maxEntries) throw new Error('zip entry limit exceeded');
+        if (entry.fileName.endsWith('/')) continue;
+        const retain = keep(entry.fileName);
+        if (retain && selected.has(entry.fileName))
+          throw new Error('duplicate ZIP index member');
+        if (entry.uncompressedSize > maxBytes - total)
+          throw new Error('zip inflate budget exceeded');
+        const stream = await new Promise<Readable>((resolve, reject) => {
+          zip.openReadStream(entry!, (err, data) => {
+            if (err) reject(err);
+            else resolve(data);
+          });
+        });
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream) {
+          total += chunk.length;
+          if (total > maxBytes) throw new Error('zip inflate budget exceeded');
+          if (retain) chunks.push(chunk);
+        }
+        if (retain) selected.set(entry.fileName, Buffer.concat(chunks));
+      }
+      return selected;
+    } finally {
+      zip.close();
+    }
+  };
 }

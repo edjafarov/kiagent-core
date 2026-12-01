@@ -432,6 +432,76 @@ describe('convert pipeline (real store + engine)', () => {
     }
   });
 
+  it('replays an MHTML attachment skipped by v3 without refetching a converted attachment', async () => {
+    const bytes = fs.readFileSync(
+      path.join(
+        __dirname,
+        '../../../core/converter/__tests__/fixtures/formats/start-root.mhtml',
+      ),
+    );
+    const fetched: string[] = [];
+    const source: Source = {
+      ...bytesOnlySource(bytes),
+      fetchBytes: async (_session, doc) => {
+        fetched.push(doc.externalId);
+        return bytes;
+      },
+    };
+    const engine = engineWith(new Map([['mail', source]]));
+    const account = await store.createAccount({
+      source: 'mail',
+      identifier: 'x',
+    });
+    await store.commit({
+      account: account.id,
+      documents: [
+        attachment('old/page', {
+          mime: 'application/octet-stream',
+          filename: 'saved.mhtml',
+        }),
+        {
+          ...attachment('old/converted', { conversion: { status: 'ok' } }),
+          markdown: 'Previously extracted text.',
+        },
+      ],
+      cursor: 1,
+    });
+    const v3: Worker = {
+      ...createConvertWorker(),
+      version: 3,
+      matches: () => false,
+    };
+    const head = await store.headSeq();
+    const old = engine.attach(v3);
+    try {
+      await waitFor(
+        async () =>
+          (await store.consumerCursor(workerConsumerName(v3))) >= head,
+      );
+    } finally {
+      await old.stop();
+    }
+    expect((await read(account.id, 'old/page')).markdown).toBeNull();
+
+    const worker = createConvertWorker();
+    const current = engine.attach(worker);
+    try {
+      await waitFor(
+        async () =>
+          (await store.consumerCursor(workerConsumerName(worker))) >= head,
+      );
+      const replayed = await read(account.id, 'old/page');
+      expect(replayed.markdown).toBe('# Café\n\nPrice: **€5**.');
+      expect(replayed.metadata).toHaveProperty('conversion.status', 'ok');
+      expect((await read(account.id, 'old/converted')).markdown).toBe(
+        'Previously extracted text.',
+      );
+      expect(fetched).toEqual(['old/page']);
+    } finally {
+      await current.stop();
+    }
+  });
+
   it('upgrade: the current worker re-parses an old too-large PDF, even with several historical changes', async () => {
     const engine = engineWith(
       new Map([['mail', bytesOnlySource(tinyPdf('large pdf body text here'))]]),

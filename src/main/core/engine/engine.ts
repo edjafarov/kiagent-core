@@ -31,7 +31,7 @@ import type {
   Connected,
 } from '@shared/contracts';
 
-import { sourceErrorCode } from '@shared/source-errors';
+import { sourceErrorCode, wireErrorCode } from '@shared/source-errors';
 import { optionValue } from '@shared/source-options';
 
 import {
@@ -45,6 +45,12 @@ import { isDbWorkerTransientError } from '../../db/worker-client';
 
 import { RECONCILE_ERROR_PREFIX } from '../store/last-error';
 import { NOOP_ADMISSION, type Admission } from '../admission';
+import { abortError, isAbortError } from '../abort';
+import {
+  ConverterCrashedError,
+  ConverterTimeoutError,
+  ConverterUnavailableError,
+} from '../converter/converter';
 import { seedConsumerName } from '../store/maintenance-keys';
 import type { CoreStore } from '../store/store';
 import { readMessageEvidence as readMessageEvidenceOperation } from './message-evidence';
@@ -1365,6 +1371,7 @@ export function createEngine(deps: EngineDeps): Engine & {
       }
       const abort = new AbortController();
       let status: SyncStatus = 'connecting';
+      let skippedItems = 0;
       /** This run's last SUCCESSFULLY committed batch was a backfill batch.
        *  The truthful "still syncing" signal: every run starts at
        *  'connecting', quiet watchers never yield, and `status` flips to
@@ -1424,23 +1431,26 @@ export function createEngine(deps: EngineDeps): Engine & {
               // fresh backfill (no cursor yet) starts the count over. Items
               // are counted rather than emitted documents so filtered items
               // (e.g. imap's automated-mail skip) still advance the bar
-              // toward the source's item-based estimate. The stored document
-              // count floors the seed: it's a lower bound on items already
-              // processed, which rescues accounts whose earlier batches were
-              // committed by a build that didn't accumulate the counter.
+              // toward the source's item-based estimate.
               let progressDone = 0;
+              let progressEstimate: number | undefined;
               if (fresh.cursor !== null) {
+                const { progress } = fresh;
+                progressEstimate = progress?.totalEstimate;
                 // An intermediate sub-commit (#147) left `base` = the count at
                 // the stored cursor: the half-committed batch replays from
                 // that cursor, so count up from base — `done` and the
-                // document count both include items about to be replayed.
-                // No base: today's legacy seed, unchanged.
+                // document count both include results from the partial batch.
+                // A stored document count can repair an unmarked legacy
+                // counter. New counters track items, which may fan out.
                 progressDone =
-                  fresh.progress?.base ??
-                  Math.max(
-                    fresh.progress?.done ?? 0,
-                    await store.read.count({ account: account.id }),
-                  );
+                  progress?.base ??
+                  (progress?.itemBased === true
+                    ? progress.done
+                    : Math.max(
+                        progress?.done ?? 0,
+                        await store.read.count({ account: account.id }),
+                      ));
               }
               // §5.3: a folder-scoped account that declares no scope (a
               // legacy account before its first Save) enumerates the
@@ -1500,12 +1510,19 @@ export function createEngine(deps: EngineDeps): Engine & {
                 }
                 status = batch.phase === 'backfill' ? 'backfilling' : 'live';
                 const { items } = batch;
+                // Backfill can omit an estimate for any page. Keep its count
+                // aligned to the cursor, and leave routine live updates out.
+                const trackProgress =
+                  batch.phase === 'backfill' ||
+                  batch.estimateTotal !== undefined;
+                const totalEstimate = batch.estimateTotal ?? progressEstimate;
                 // `base` only on intermediate progress (see AccountProgress).
                 const progressAt = (consumed: number, intermediate: boolean) =>
-                  batch.estimateTotal !== undefined
+                  trackProgress
                     ? {
                         done: progressDone + consumed,
-                        totalEstimate: batch.estimateTotal,
+                        totalEstimate,
+                        itemBased: true as const,
                         ...(intermediate ? { base: progressDone } : {}),
                       }
                     : undefined;
@@ -1514,6 +1531,7 @@ export function createEngine(deps: EngineDeps): Engine & {
                   parent: ExternalRef;
                 }> = [];
                 let next = 0;
+                let batchSkipped = 0;
                 // One admitted unit per sub-commit (#147 §3): the batch is in
                 // hand, so the slot covers toDocument + convert + ONE bounded
                 // write and nothing else — never the wait for the next batch.
@@ -1532,28 +1550,61 @@ export function createEngine(deps: EngineDeps): Engine & {
                       bytes < SUB_COMMIT_BYTES
                     ) {
                       if (abort.signal.aborted) break;
-                      const out = src.toDocument(items[next]);
+                      const item = items[next];
                       next += 1;
-                      for (const input of out
-                        ? Array.isArray(out)
-                          ? out
-                          : [out]
-                        : []) {
-                        // eslint-disable-next-line no-await-in-loop
-                        const converted = await deps.convert(
-                          input,
-                          abort.signal,
+                      let stage = 'toDocument';
+                      try {
+                        const out = src.toDocument(item);
+                        stage = 'conversion';
+                        const itemDocuments: DocumentInput[] = [];
+                        const itemRelinks: typeof relink = [];
+                        let itemBytes = 0;
+                        for (const input of out
+                          ? Array.isArray(out)
+                            ? out
+                            : [out]
+                          : []) {
+                          if (abort.signal.aborted) throw abortError();
+                          // eslint-disable-next-line no-await-in-loop
+                          const converted = await deps.convert(
+                            input,
+                            abort.signal,
+                          );
+                          itemDocuments.push(converted);
+                          itemBytes += textBytes(converted);
+                          if (converted.parent)
+                            itemRelinks.push({
+                              child: {
+                                externalId: converted.externalId,
+                                type: converted.type,
+                              },
+                              parent: converted.parent,
+                            });
+                        }
+                        // Publish the whole family only after every document
+                        // converted successfully.
+                        for (const d of itemDocuments) documents.push(d);
+                        for (const link of itemRelinks) relink.push(link);
+                        bytes += itemBytes;
+                      } catch (err) {
+                        if (
+                          abort.signal.aborted ||
+                          isAbortError(err) ||
+                          wireErrorCode(err) ||
+                          (err as { code?: unknown })?.code ===
+                            'SYNC_READ_ONLY' ||
+                          err instanceof ConverterCrashedError ||
+                          err instanceof ConverterTimeoutError ||
+                          err instanceof ConverterUnavailableError
+                        )
+                          throw err;
+                        batchSkipped += 1;
+                        // Connector errors may embed the original item.
+                        logs.log(
+                          scope,
+                          'warn',
+                          `skipping source item ${next} in batch (${stage})`,
                         );
-                        documents.push(converted);
-                        bytes += textBytes(converted);
-                        if (converted.parent)
-                          relink.push({
-                            child: {
-                              externalId: converted.externalId,
-                              type: converted.type,
-                            },
-                            parent: converted.parent,
-                          });
                       }
                       // Real event-loop turn between items: toDocument is CPU
                       // work on this thread, and awaits on settled promises
@@ -1592,6 +1643,9 @@ export function createEngine(deps: EngineDeps): Engine & {
                             errorScope,
                           },
                     );
+                    // Count this batch once its cursor is durable, even if
+                    // an earlier sub-commit had to be replayed.
+                    if (last) skippedItems += batchSkipped;
                   } finally {
                     release();
                   }
@@ -1601,8 +1655,10 @@ export function createEngine(deps: EngineDeps): Engine & {
                   return;
                 }
                 committedCursor = batch.cursor;
-                if (batch.estimateTotal !== undefined)
+                if (trackProgress) {
                   progressDone += items.length;
+                  progressEstimate = totalEstimate;
+                }
                 backfillCommitted = batch.phase === 'backfill';
                 retries = 0;
               }
@@ -1735,7 +1791,7 @@ export function createEngine(deps: EngineDeps): Engine & {
           return {
             pending: 0,
             done: done2,
-            skipped: 0,
+            skipped: skippedItems,
             failed: 0,
             deferred: 0,
           };

@@ -9,6 +9,9 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import JSZip from 'jszip';
 
 import type {
   Account,
@@ -22,18 +25,32 @@ import type {
 import {
   FILE_POLICY_VERSION,
   MAX_LOCAL_AUDIO_BYTES,
+  MAX_LOCAL_BINARY_BYTES,
 } from '@shared/file-indexability';
 
-import { BATCH_SIZE, buildItem, chunk } from '../scanner';
+import { parse } from '../../../core/converter/parsers';
+import { createConverter } from '../../../core/engine/convert';
+import {
+  BATCH_SIZE,
+  buildItem,
+  chunk,
+  countFiles as countLocalFiles,
+  walkMirrorRoot,
+} from '../scanner';
 import {
   connect,
+  createLocalFolderSource,
   fetchBytes,
   localFolderSource,
   pull,
   reconcile,
 } from '../local-folder-source';
 import type { LocalFolderCursor } from '../cursor';
-import type { LocalFileItem, LocalFolderItem } from '../to-document';
+import {
+  toDocument,
+  type LocalFileItem,
+  type LocalFolderItem,
+} from '../to-document';
 
 const NO_ROOTS_ERROR =
   'Local-folder account has no tracked folders — remove this source and re-add its folder.';
@@ -55,6 +72,14 @@ function writeFile(dir: string, rel: string, content: string): string {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, content);
   return abs;
+}
+
+const maildirMessage =
+  'Subject: Garden roster\r\n\r\nGreenhouse volunteers.\r\n';
+
+function makeMaildir(dir: string): void {
+  for (const name of ['cur', 'new', 'tmp'])
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
 }
 
 function toExternalId(abs: string): string {
@@ -1090,6 +1115,821 @@ describe('live watcher (pull after the scan)', () => {
   });
 });
 
+describe('Numbers packages', () => {
+  const nativeIndex = fs.readFileSync(
+    path.join(
+      __dirname,
+      '../../../core/converter/__tests__/fixtures/formats/orchard-index.numbers',
+    ),
+  );
+
+  it('leaves ordinary files inside a folder with a .numbers suffix indexable', async () => {
+    const dir = mkTmpDir();
+    const folder = path.join(dir, 'Project.numbers');
+    const note = writeFile(folder, 'Index/notes.txt', 'Planning note');
+    const sheet = writeFile(folder, 'budget.csv', 'Week,Cost\n1,2');
+    const ids = [note, sheet].map(toExternalId).sort();
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const items = (await collect(pull(session, null))).flatMap(fileItems);
+      expect(items.map((item) => item.externalId).sort()).toEqual(ids);
+      expect(await countLocalFiles(dir)).toEqual({ count: 2, capped: false });
+      expect(
+        (await collect(reconcile(session)))
+          .flat()
+          .map((ref) => ref.externalId)
+          .sort(),
+      ).toEqual(ids);
+      const doc = toDocument(
+        items.find((item) => item.absPath === toExternalId(note))!,
+      ) as Parameters<typeof fetchBytes>[1];
+      expect(Buffer.from((await fetchBytes(session, doc))!).toString()).toBe(
+        'Planning note',
+      );
+      const older: LocalFolderCursor = {
+        roots: {
+          [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+        },
+        policyVersion: 11,
+      };
+      expect(
+        (await collect(pull(session, older))).flatMap((b) => b.deletions ?? []),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps generic index.xml and Index.zip names from hiding ordinary documents', async () => {
+    const dir = mkTmpDir();
+    const plain = path.join(dir, 'Plain.numbers');
+    const note = writeFile(plain, 'notes.txt', 'Planning note');
+    writeFile(plain, 'index.xml', '<project>Generic index</project>');
+    const index = await new JSZip()
+      .file('readme.txt', 'Generic archive')
+      .generateAsync({ type: 'nodebuffer' });
+    fs.writeFileSync(path.join(plain, 'Index.zip'), index);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      expect(
+        (await collect(pull(session, null)))
+          .flatMap(fileItems)
+          .map((item) => item.externalId),
+      ).toContain(toExternalId(note));
+      expect(
+        (await collect(reconcile(session))).flat().map((ref) => ref.externalId),
+      ).toContain(toExternalId(note));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['direct IWA', 'Index.zip'])(
+    'retires indexed previews and archives when the %s layout arrives',
+    async (layout) => {
+      const dir = mkTmpDir();
+      const workbook = path.join(dir, 'Orchard.numbers');
+      fs.mkdirSync(workbook);
+      const ordinary = await new JSZip()
+        .file('note.txt', 'Previously indexed ZIP child')
+        .generateAsync({ type: 'nodebuffer' });
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 8_000);
+      const session = makeSession([dir], controller.signal, true);
+      const it = pull(session, null)[Symbol.asyncIterator]();
+      try {
+        await pastScan({ [Symbol.asyncIterator]: () => it });
+        await sleep(600);
+        const previewId = toExternalId(
+          writeFile(workbook, 'preview.png', 'Image preview'),
+        );
+        const archive = path.join(workbook, 'archive.zip');
+        const archiveId = toExternalId(archive);
+        fs.writeFileSync(archive, ordinary);
+        let previewIndexed = false;
+        let archiveIndexed = false;
+        for (
+          let batch = await it.next();
+          !batch.done;
+          batch = await it.next()
+        ) {
+          previewIndexed ||= fileItems(batch.value).some(
+            (item) => item.externalId === previewId,
+          );
+          archiveIndexed ||=
+            batch.value.cursor?.expansions?.[archiveId]?.state === 'done';
+          if (previewIndexed && archiveIndexed) break;
+        }
+        expect(previewIndexed).toBe(true);
+        expect(archiveIndexed).toBe(true);
+        if (layout === 'Index.zip') {
+          fs.writeFileSync(path.join(workbook, 'Index.zip'), nativeIndex);
+        } else {
+          const parts = await JSZip.loadAsync(nativeIndex);
+          await Promise.all(
+            Object.values(parts.files).map(async (entry) => {
+              if (entry.dir) return;
+              const output = path.join(workbook, entry.name);
+              fs.mkdirSync(path.dirname(output), { recursive: true });
+              fs.writeFileSync(output, await entry.async('nodebuffer'));
+            }),
+          );
+        }
+        const deleted = new Set<string>();
+        let workbookIndexed = false;
+        for (
+          let batch = await it.next();
+          !batch.done;
+          batch = await it.next()
+        ) {
+          batch.value.deletions?.forEach((ref) => deleted.add(ref.externalId));
+          if (
+            fileItems(batch.value).some(
+              (item) => item.externalId === toExternalId(workbook),
+            )
+          ) {
+            workbookIndexed = true;
+            expect(batch.value.cursor?.expansions?.[archiveId]).toBeUndefined();
+            break;
+          }
+        }
+        expect(workbookIndexed).toBe(true);
+        expect(deleted).toContain(previewId);
+        expect(deleted).toContain(archiveId);
+      } finally {
+        clearTimeout(deadline);
+        controller.abort();
+        await it.return?.();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    12_000,
+  );
+
+  it('indexes one workbook and keeps mirror entries physical', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Orchard.numbers');
+    const preview = writeFile(workbook, 'preview.png', 'image');
+    const index = path.join(workbook, 'Index.zip');
+    fs.writeFileSync(index, nativeIndex);
+    const { size, mtimeMs } = fs.statSync(index);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const start: LocalFolderCursor = {
+        roots: {
+          [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+        },
+        policyVersion: 11,
+        expansions: {
+          [toExternalId(index)]: {
+            state: 'done',
+            kind: 'zip',
+            v: 4,
+            size,
+            mtimeMs,
+          },
+        },
+      };
+      const batches = await collect(pull(session, start));
+      expect(batches.flatMap((batch) => batch.deletions ?? [])).toEqual(
+        expect.arrayContaining(
+          [preview, index].map((absPath) => ({
+            externalId: toExternalId(absPath),
+            type: 'file',
+          })),
+        ),
+      );
+      const { cursor } = batches[batches.length - 1];
+      expect(cursor?.expansions?.[toExternalId(index)]).toBeUndefined();
+      expect(await collect(pull(session, cursor))).toEqual([]);
+      const items = batches.flatMap(fileItems);
+      expect(items.map((item) => item.externalId)).toEqual([
+        toExternalId(workbook),
+      ]);
+      expect(await countLocalFiles(dir)).toEqual({ count: 1, capped: false });
+      expect((await collect(reconcile(session))).flat()).toEqual([
+        { externalId: toExternalId(workbook), type: 'file' },
+      ]);
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      const bytes = await fetchBytes(session, doc);
+      expect(Buffer.from(bytes!)).toEqual(nativeIndex);
+      expect(await parse(bytes!, items[0].mime, 'Orchard.numbers')).toContain(
+        '24.5',
+      );
+      const physical = await collect(
+        walkMirrorRoot(dir, { incomplete: false }),
+      );
+      expect(physical.map((entry) => entry.absPath).sort()).toEqual(
+        [toExternalId(preview), toExternalId(index)].sort(),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an oversized Numbers package findable by name without reading its index', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Large.numbers');
+    const index = writeFile(workbook, 'Index/Document.iwa', 'placeholder');
+    fs.truncateSync(index, MAX_LOCAL_BINARY_BYTES + 1);
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const items = (await collect(pull(session, null))).flatMap(fileItems);
+      expect(items).toEqual([
+        expect.objectContaining({
+          externalId: toExternalId(workbook),
+          size: MAX_LOCAL_BINARY_BYTES + 1,
+          binary: null,
+        }),
+      ]);
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      expect(await fetchBytes(session, doc)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not follow a linked index or emit previews as a fallback', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Linked.numbers');
+    const outside = mkTmpDir();
+    fs.writeFileSync(path.join(outside, 'Index.zip'), nativeIndex);
+    writeFile(workbook, 'preview.png', 'image');
+    fs.symlinkSync(
+      path.join(outside, 'Index.zip'),
+      path.join(workbook, 'Index.zip'),
+    );
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      expect((await collect(pull(session, null))).flatMap(fileItems)).toEqual(
+        [],
+      );
+      expect(await countLocalFiles(dir)).toEqual({ count: 0, capped: false });
+      expect(
+        await fetchBytes(session, {
+          metadata: { absPath: workbook },
+        } as unknown as Parameters<typeof fetchBytes>[1]),
+      ).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rescans and refetches an index edited inside a directory package', async () => {
+    const dir = mkTmpDir();
+    const workbook = path.join(dir, 'Orchard.numbers');
+    const zip = await JSZip.loadAsync(nativeIndex);
+    await Promise.all(
+      Object.values(zip.files).map(async (entry) => {
+        if (entry.dir) return;
+        const output = path.join(workbook, entry.name);
+        fs.mkdirSync(path.dirname(output), { recursive: true });
+        fs.writeFileSync(output, await entry.async('nodebuffer'));
+      }),
+    );
+    try {
+      const session = makeSession([dir], new AbortController().signal, false);
+      const batches = await collect(pull(session, null));
+      const { cursor } = batches[batches.length - 1];
+      const before = fs.statSync(workbook).mtimeMs;
+      await sleep(20);
+      const now = new Date();
+      fs.utimesSync(path.join(workbook, 'Index', 'Document.iwa'), now, now);
+      expect(fs.statSync(workbook).mtimeMs).toBe(before);
+      const items = (await collect(pull(session, cursor))).flatMap(fileItems);
+      expect(items.map((item) => item.externalId)).toEqual([
+        toExternalId(workbook),
+      ]);
+      expect(await parse(items[0].binary!.bytes, items[0].mime)).toContain(
+        'Café pears',
+      );
+      const doc = toDocument(items[0]) as Parameters<typeof fetchBytes>[1];
+      expect(
+        await parse((await fetchBytes(session, doc))!, items[0].mime),
+      ).toContain('24.5');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Maildir', () => {
+  it('resumes an interrupted transition without touching shared delivery paths', async () => {
+    const dir = mkTmpDir();
+    const mailbox = path.join(dir, 'Garden');
+    const shared = path.join(mailbox, 'cur');
+    const sharedDelivery = writeFile(shared, 'agenda.eml', maildirMessage);
+    const localDelivery = writeFile(mailbox, 'new/agenda.eml', maildirMessage);
+    const count = BATCH_SIZE + 1;
+    for (let i = 0; i < count; i += 1)
+      writeFile(mailbox, `new/opaque${i}`, maildirMessage);
+    const session = makeSession([dir], new AbortController().signal, false);
+    const src = createLocalFolderSource({
+      converter: {
+        expandPage: async () => ({ items: [], done: true, resume: null }),
+      },
+      excluded: () => [shared],
+    });
+    try {
+      await sleep(20);
+      const initial = await collect(src.pull(session, null));
+      fs.mkdirSync(path.join(mailbox, 'tmp'));
+      const interrupted = src
+        .pull(session, initial.at(-1)!.cursor)
+        [Symbol.asyncIterator]();
+      const first = await interrupted.next();
+      await interrupted.return?.();
+      expect(first.done).toBe(false);
+      expect(fileItems(first.value)).toHaveLength(BATCH_SIZE);
+      const resumed = await collect(src.pull(session, first.value.cursor));
+      expect(resumed.flatMap(fileItems)).toHaveLength(count + 1);
+      const deletions = resumed.flatMap((page) => page.deletions ?? []);
+      expect(deletions).toContainEqual({
+        externalId: toExternalId(localDelivery),
+        type: 'file',
+      });
+      expect(deletions).not.toContainEqual({
+        externalId: toExternalId(sharedDelivery),
+        type: 'file',
+      });
+      expect(await collect(src.pull(session, resumed.at(-1)!.cursor))).toEqual(
+        [],
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('catches up an offline layout change without reopening unchanged deliveries on the next pull', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    const oldDelivery = writeFile(dir, 'Garden/new/agenda.eml', maildirMessage);
+    writeFile(dir, 'Garden/new/opaque', maildirMessage);
+    const temporary = writeFile(
+      dir,
+      'Garden/tmp/drafts/unsent.eml',
+      maildirMessage,
+    );
+    const outside = writeFile(dir, 'Garden/tmp-not-mail/keep.txt', 'keep');
+    const oldExpansion = toExternalId(path.join(dir, 'Garden/tmp/gone.zip'));
+    try {
+      await sleep(20);
+      const initial = await collect(pull(session, null));
+      expect(
+        initial
+          .flatMap(fileItems)
+          .map((item) => item.externalId)
+          .sort(),
+      ).toEqual([oldDelivery, temporary, outside].map(toExternalId).sort());
+      const cursor = initial.at(-1)!.cursor!;
+      cursor.expansions = {
+        [oldExpansion]: {
+          state: 'done',
+          kind: 'zip',
+          v: 1,
+          size: 10,
+          mtimeMs: 1,
+        },
+      };
+      await sleep(20);
+      fs.mkdirSync(path.join(dir, 'Garden/cur'));
+      const changed = await collect(pull(session, cursor));
+      const folder = toExternalId(path.join(dir, 'Garden'));
+      expect(
+        changed
+          .flatMap(fileItems)
+          .map((item) => item.externalId)
+          .sort(),
+      ).toEqual([`maildir:${folder}/agenda.eml`, `maildir:${folder}/opaque`]);
+      const deleted = changed
+        .flatMap((batch) => batch.deletions ?? [])
+        .map((ref) => ref.externalId);
+      expect(deleted).toEqual(
+        expect.arrayContaining(
+          [oldDelivery, temporary].map(toExternalId).concat(oldExpansion),
+        ),
+      );
+      expect(deleted).not.toContain(toExternalId(outside));
+      const updated = changed.at(-1)!.cursor!;
+      expect(updated.expansions).toBeUndefined();
+      expect(await collect(pull(session, updated))).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['cur', 'new', 'tmp'])(
+    'migrates unchanged files when %s is the last Maildir directory created live',
+    async (last) => {
+      const dir = mkTmpDir();
+      const mailbox = path.join(dir, 'Garden');
+      const earlier = last === 'new' ? 'cur' : 'new';
+      const oldDelivery = writeFile(
+        mailbox,
+        `${earlier}/agenda.eml`,
+        maildirMessage,
+      );
+      writeFile(mailbox, `${earlier}/opaque`, maildirMessage);
+      const temporary =
+        last === 'tmp'
+          ? null
+          : writeFile(mailbox, 'tmp/unsent.eml', maildirMessage);
+      const nested = writeFile(
+        mailbox,
+        `${earlier}/nested/keep.txt`,
+        'ordinary',
+      );
+      const control = writeFile(mailbox, 'elsewhere/keep.txt', 'ordinary');
+      for (const name of ['cur', 'new', 'tmp'])
+        if (name !== last)
+          fs.mkdirSync(path.join(mailbox, name), { recursive: true });
+      const controller = new AbortController();
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const live = pull(
+        makeSession([dir], controller.signal, true),
+        initial.at(-1)!.cursor,
+      )[Symbol.asyncIterator]();
+      const ids = new Set(
+        initial.flatMap(fileItems).map((item) => item.externalId),
+      );
+      const timeout = setTimeout(() => controller.abort(), 5_000);
+      const opened = jest.spyOn(fs.promises, 'opendir');
+      const subscriber = (async () => {
+        for (
+          let next = await live.next();
+          !next.done;
+          next = await live.next()
+        ) {
+          for (const ref of next.value.deletions ?? [])
+            ids.delete(ref.externalId);
+          for (const item of fileItems(next.value)) ids.add(item.externalId);
+        }
+      })();
+      try {
+        expect(ids).toContain(toExternalId(oldDelivery));
+        if (temporary) expect(ids).toContain(toExternalId(temporary));
+        await sleep(400);
+        const observer = writeFile(dir, 'observer.txt', 'Watching');
+        while (!controller.signal.aborted && !ids.has(toExternalId(observer)))
+          await sleep(20);
+        expect(ids).toContain(toExternalId(observer));
+        opened.mockClear();
+        fs.mkdirSync(path.join(mailbox, last));
+        const maildir = `maildir:${toExternalId(mailbox)}`;
+        const expected = new Set([
+          ...[control, nested, observer].map(toExternalId),
+          `${maildir}/agenda.eml`,
+          `${maildir}/opaque`,
+        ]);
+        while (
+          !controller.signal.aborted &&
+          [...expected].some((id) => !ids.has(id))
+        )
+          await sleep(20);
+        expect(ids).toEqual(expected);
+        expect(opened.mock.calls.map(([dirPath]) => dirPath)).not.toContain(
+          path.dirname(control),
+        );
+        expect(opened.mock.calls.map(([dirPath]) => dirPath)).not.toContain(
+          path.dirname(nested),
+        );
+      } finally {
+        clearTimeout(timeout);
+        controller.abort();
+        await subscriber;
+        opened.mockRestore();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    8_000,
+  );
+
+  it('replaces v10 physical rows with delivered messages and still lists real paths', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    makeMaildir(path.join(dir, 'Inbox'));
+    makeMaildir(path.join(dir, 'Inbox', '.Sent'));
+    const draft = writeFile(dir, 'Inbox/tmp/draft.eml', maildirMessage);
+    const ordinary = writeFile(dir, 'ordinary/new/notes.txt', 'ordinary');
+    const oldMoved = path.join(dir, 'Inbox', 'new', 'renamed.txt');
+    const movedDelivery =
+      process.platform === 'win32' ? 'renamed.txt' : 'renamed.txt:2,S';
+    writeFile(dir, 'ordinary/new/extensionless', maildirMessage);
+    writeFile(dir, 'ordinary/tmp/notes.txt', 'ordinary tmp');
+    const messages = [
+      'Inbox/new/hostname#M023P54',
+      'Inbox/new/opaque.pdf',
+      'Inbox/cur/opaque.emlx',
+      'Inbox/cur/opaque.mbox',
+      'Inbox/cur/opaque.tmp',
+      'Inbox/.Sent/new/extensionless',
+      `Inbox/cur/${movedDelivery}`,
+    ].map((name) => writeFile(dir, name, maildirMessage));
+    // Stabilize filesystem timestamps before the migration captures a watermark.
+    await sleep(20);
+    const legacyContainer: NonNullable<LocalFolderCursor>['expansions'] = {
+      [toExternalId(messages[3])]: {
+        state: 'done',
+        kind: 'mbox',
+        v: 1,
+        size: 10,
+        mtimeMs: 1,
+      },
+    };
+    const old: LocalFolderCursor = {
+      roots: {
+        [dir]: { completedAt: new Date(Date.now() + 60_000).toISOString() },
+      },
+      policyVersion: 10,
+      expansions: legacyContainer,
+    };
+
+    const batches = await collect(pull(session, old));
+    const oldPaths = [draft, messages[1], messages[2], messages[3], oldMoved];
+    const inbox = new Map<string, DocumentInput>(
+      oldPaths.map((absPath) => {
+        const externalId = toExternalId(absPath);
+        return [
+          externalId,
+          {
+            externalId,
+            type: 'file',
+            title: 'Legacy',
+            markdown: 'old content',
+            metadata: { absPath },
+            createdAt: null,
+          },
+        ];
+      }),
+    );
+    const convert = createConverter({ log: () => {} });
+    const expandedId = toExternalId(messages[3]);
+    for (const batch of batches) {
+      for (const item of batch.items) {
+        // eslint-disable-next-line no-await-in-loop
+        const doc = await convert(toDocument(item)!);
+        inbox.set(doc.externalId, doc);
+      }
+      for (const deletion of batch.deletions ?? [])
+        inbox.delete(deletion.externalId);
+    }
+    expect(inbox.has(expandedId)).toBe(false);
+    expect(oldPaths.every((absPath) => !inbox.has(toExternalId(absPath)))).toBe(
+      true,
+    );
+    expect(inbox.size).toBe(messages.length);
+    for (const absPath of messages) {
+      expect(
+        [...inbox.values()].find(
+          (doc) => doc.metadata?.absPath === toExternalId(absPath),
+        ),
+      ).toMatchObject({
+        markdown: expect.stringContaining('Greenhouse volunteers.'),
+        metadata: { absPath: toExternalId(absPath), mime: 'message/rfc822' },
+        url: pathToFileURL(absPath).href,
+      });
+    }
+    const refs = (await collect(reconcile(session))).flat();
+    expect(refs.map((ref) => ref.externalId).sort()).toEqual(
+      [
+        ...inbox.keys(),
+        toExternalId(ordinary),
+        toExternalId(path.join(dir, 'ordinary/tmp/notes.txt')),
+      ].sort(),
+    );
+    const mirrored = await collect(walkMirrorRoot(dir, { incomplete: false }));
+    expect(mirrored.map((e) => e.absPath).sort()).toEqual(
+      [
+        draft,
+        ordinary,
+        path.join(dir, 'ordinary/tmp/notes.txt'),
+        ...messages.slice(1, 4),
+        ...(process.platform === 'win32'
+          ? [messages[messages.length - 1]]
+          : []),
+      ]
+        .map(toExternalId)
+        .sort(),
+    );
+    const { cursor } = batches[batches.length - 1];
+    expect(cursor?.policyVersion).toBe(FILE_POLICY_VERSION);
+    expect(await collect(pull(session, cursor))).toEqual([]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('upserts the same delivery on add-first and ignores the old path’s late unlink', async () => {
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close: async () => {},
+    });
+    jest.resetModules();
+    jest.doMock('chokidar', () => ({ watch: () => fakeWatcher }));
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { pull: livePull } =
+      require('../local-folder-source') as typeof import('../local-folder-source');
+    const dir = mkTmpDir();
+    const controller = new AbortController();
+    try {
+      makeMaildir(dir);
+      const original = writeFile(dir, 'new/hostname.M023P54', maildirMessage);
+      const flagged = path.join(
+        dir,
+        'cur',
+        process.platform === 'win32'
+          ? 'hostname.M023P54'
+          : 'hostname.M023P54:2,S',
+      );
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const originalId = fileItems(initial[0])[0].externalId;
+      // The watcher never saw or scanned the original path.
+      fs.renameSync(original, flagged);
+      const it = await pastScan(
+        livePull(makeSession([dir], controller.signal, true), null),
+      );
+      const next = it.next();
+      fakeWatcher.emit('add', flagged);
+      // A filtered add must fail the assertion without leaving the test waiting.
+      fakeWatcher.emit('add', writeFile(dir, 'observer.txt', 'observer'));
+      expect((await next).value).toMatchObject({
+        items: [{ externalId: originalId, absPath: flagged }],
+      });
+      await it.next(); // observer
+
+      fakeWatcher.emit('unlink', original);
+      fakeWatcher.emit('change', flagged);
+      expect((await it.next()).value).toMatchObject({
+        items: [{ externalId: originalId, absPath: flagged }],
+      });
+      fs.truncateSync(flagged, MAX_LOCAL_BINARY_BYTES + 1);
+      fakeWatcher.emit('change', flagged);
+      expect((await it.next()).value).toMatchObject({
+        items: [
+          {
+            externalId: originalId,
+            absPath: flagged,
+            binary: null,
+            markdownText: null,
+          },
+        ],
+      });
+      controller.abort();
+      await it.next();
+    } finally {
+      controller.abort();
+      jest.dontMock('chokidar');
+      jest.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('shares one cur scan across a burst of unlinks without holding ordinary adds', async () => {
+    const fakeWatcher = Object.assign(new EventEmitter(), {
+      close: async () => {},
+    });
+    jest.resetModules();
+    jest.doMock('chokidar', () => ({ watch: () => fakeWatcher }));
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { pull: livePull } =
+      require('../local-folder-source') as typeof import('../local-folder-source');
+    const dir = mkTmpDir();
+    const cur = path.join(dir, 'cur');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5_000);
+    makeMaildir(dir);
+    const removed = Array.from({ length: 32 }, (_, i) =>
+      writeFile(dir, `cur/message${i}`, maildirMessage),
+    );
+    writeFile(dir, 'cur/kept', maildirMessage);
+    const it = livePull(makeSession([dir], controller.signal, true), null)[
+      Symbol.asyncIterator
+    ]();
+    const open = jest.spyOn(fs.promises, 'opendir');
+    try {
+      await pastScan({ [Symbol.asyncIterator]: () => it });
+      open.mockClear();
+      const observer = writeFile(dir, 'observer.txt', 'ready');
+      for (const absPath of removed) {
+        fs.unlinkSync(absPath);
+        fakeWatcher.emit('unlink', absPath);
+      }
+      fakeWatcher.emit('add', observer);
+      const deletions: string[] = [];
+      let firstPath: string | undefined;
+      let sawObserver = false;
+      for (let batch = await it.next(); !batch.done; batch = await it.next()) {
+        const item = fileItems(batch.value)[0];
+        if (deletions.length === 0) firstPath ??= item?.absPath;
+        sawObserver ||= item?.absPath === observer;
+        for (const ref of batch.value.deletions ?? [])
+          deletions.push(ref.externalId);
+        if (deletions.length === removed.length && sawObserver) break;
+      }
+      expect(deletions).toHaveLength(removed.length);
+      expect(
+        open.mock.calls.filter(([candidate]) => candidate === cur),
+      ).toHaveLength(1);
+      expect(firstPath).toBe(observer);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+      await it.return?.();
+      open.mockRestore();
+      jest.dontMock('chokidar');
+      jest.resetModules();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('archives opaque deliveries when a whole nested mailbox vanishes', async () => {
+    const dir = mkTmpDir();
+    const mailbox = path.join(dir, 'Inbox', '.Sent');
+    const controller = new AbortController();
+    makeMaildir(mailbox);
+    writeFile(mailbox, 'new/opaque.tmp', maildirMessage);
+    writeFile(mailbox, 'cur/opaque.swp', maildirMessage);
+    const it = pull(makeSession([dir], controller.signal, true), null)[
+      Symbol.asyncIterator
+    ]();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const initial = await collect(
+        pull(makeSession([dir], controller.signal, false), null),
+      );
+      const wanted = new Set(
+        initial.flatMap(fileItems).map((item) => item.externalId),
+      );
+      expect(wanted.size).toBe(2);
+      await pastScan({ [Symbol.asyncIterator]: () => it });
+      await sleep(600);
+      const observer = writeFile(dir, 'observer.txt', 'ready');
+      let ready = false;
+      for (let batch = await it.next(); !batch.done; batch = await it.next()) {
+        if (fileItems(batch.value).some((item) => item.absPath === observer)) {
+          ready = true;
+          break;
+        }
+      }
+      expect(ready).toBe(true);
+      fs.rmSync(mailbox, { recursive: true, force: true });
+      while (wanted.size > 0) {
+        const batch = await it.next();
+        if (batch.done) break;
+        for (const ref of batch.value.deletions ?? [])
+          wanted.delete(ref.externalId);
+      }
+      expect(wanted.size).toBe(0);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+      await it.return?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 12_000);
+
+  it('reuses all 150 delivery identities after offline flag moves', async () => {
+    const dir = mkTmpDir();
+    const session = makeSession([dir], new AbortController().signal, false);
+    makeMaildir(dir);
+    try {
+      const names = Array.from(
+        { length: 150 },
+        (_, index) => `delivery.${index}`,
+      );
+      const portable = process.platform === 'win32';
+      for (const name of names)
+        writeFile(
+          dir,
+          portable ? `new/${name}` : `cur/${name}:2,S`,
+          maildirMessage,
+        );
+      await sleep(20);
+      const first = await collect(pull(session, null));
+      const originals = new Set(
+        first.flatMap(fileItems).map((item) => item.externalId),
+      );
+      expect(originals.size).toBe(150);
+      await sleep(20);
+      for (const name of names)
+        fs.renameSync(
+          path.join(dir, portable ? `new/${name}` : `cur/${name}:2,S`),
+          path.join(dir, portable ? `cur/${name}` : `cur/${name}:2,RS`),
+        );
+      const { cursor } = first[first.length - 1];
+      const moved = (await collect(pull(session, cursor))).flatMap(fileItems);
+      expect(new Set(moved.map((item) => item.externalId))).toEqual(originals);
+      expect(moved.every((item) => item.absPath.includes('/cur/'))).toBe(true);
+      const refs = (await collect(reconcile(session))).flat();
+      expect(new Set(refs.map((ref) => ref.externalId))).toEqual(originals);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('live watcher — a change event that fails the post-stat policy check', () => {
   it('indexes photo.jpg, then a change event on a file grown past the image cap archives it instead of leaving a stale row', async () => {
     // NOTE ON THE BRIEF: it describes this scenario as "rename/change [the
@@ -1273,7 +2113,8 @@ describe('ingestion allowlist parity (scanner vs watcher)', () => {
     const pump = (async () => {
       while (!ctl.signal.aborted) {
         for (let ev = watcher.take(); ev; ev = watcher.take())
-          seen.push(toExternalId(ev.absPath).slice(live.length));
+          if (ev.kind !== 'maildir-unlinks')
+            seen.push(toExternalId(ev.absPath).slice(live.length));
         // eslint-disable-next-line no-await-in-loop
         await watcher.wait();
       }
@@ -1782,6 +2623,69 @@ describe('policy recovery (FILE_POLICY_VERSION in the cursor)', () => {
     const items = batches.flatMap(fileItems);
     expect(items.map((i) => path.basename(i.absPath))).toEqual(['mail.msg']);
     expect(items[0].binary).not.toBeNull(); // eager bytes, converted at commit
+  });
+
+  it('recovers unchanged MHTML files from a v8 cursor and converts their root page', async () => {
+    const root = mkTmpDir();
+    const fixture = path.join(
+      __dirname,
+      '../../../core/converter/__tests__/fixtures/formats/start-root.mhtml',
+    );
+    for (const filename of ['page.mht', 'page.mhtml']) {
+      fs.copyFileSync(fixture, path.join(root, filename));
+    }
+    writeFile(root, 'unchanged.html', '<p>Already indexed</p>');
+    // Let the filesystem timestamps settle before capturing the new watermark.
+    await sleep(20);
+    const old: LocalFolderCursor = {
+      roots: { [root]: { completedAt: future() } },
+      policyVersion: 8,
+    };
+    const session = makeSession([root], new AbortController().signal, false);
+    const batches = await collect(pull(session, old));
+    const items = batches.flatMap(fileItems);
+    expect(names(batches).sort()).toEqual(['page.mht', 'page.mhtml']);
+    const convert = createConverter({ log: () => {} });
+    const converted = await Promise.all(
+      items.map((item) => convert(toDocument(item)!)),
+    );
+    expect(converted.map((doc) => doc.markdown)).toEqual([
+      '# Café\n\nPrice: **€5**.',
+      '# Café\n\nPrice: **€5**.',
+    ]);
+    const cursor = batches[batches.length - 1].cursor as LocalFolderCursor;
+    expect(versionOf(cursor)).toBe(FILE_POLICY_VERSION);
+    expect(names(await collect(pull(session, cursor)))).toEqual([]);
+  });
+
+  it('recovers unchanged Safari WebArchives from a v9 cursor', async () => {
+    const root = mkTmpDir();
+    fs.copyFileSync(
+      path.join(
+        __dirname,
+        '../../../core/converter/__tests__/fixtures/formats/reading.webarchive',
+      ),
+      path.join(root, 'Reading.WEBARCHIVE'),
+    );
+    writeFile(root, 'unchanged.html', '<p>Already indexed</p>');
+    await sleep(20);
+    const old: LocalFolderCursor = {
+      roots: { [root]: { completedAt: future() } },
+      policyVersion: 9,
+    };
+    const session = makeSession([root], new AbortController().signal, false);
+    const batches = await collect(pull(session, old));
+    const items = batches.flatMap(fileItems);
+    expect(names(batches)).toEqual(['Reading.WEBARCHIVE']);
+    const input = toDocument(items[0])!;
+    expect(input.binary?.mime).toBe('application/x-webarchive');
+    const convert = createConverter({ log: () => {} });
+    expect((await convert(input)).markdown).toBe(
+      '# Reading Room\n\nCafé notes.',
+    );
+    const cursor = batches[batches.length - 1].cursor as LocalFolderCursor;
+    expect(versionOf(cursor)).toBe(FILE_POLICY_VERSION);
+    expect(names(await collect(pull(session, cursor)))).toEqual([]);
   });
 
   it('an old cursor emits only newly admitted files once, then stamps policyVersion', async () => {

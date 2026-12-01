@@ -23,7 +23,7 @@ import {
   isDeviceOwned,
   ownedByThisDeviceSql,
 } from '../sync/sources';
-import { splitBatch, type OwnedAccount } from '../sync/owned';
+import { MAX_BATCH_BYTES, splitBatch, type OwnedAccount } from '../sync/owned';
 import { copiedTables, primaryKeyColumns } from '../sync/tables';
 import { NEWER, STAMP_EPOCH, STAMP_N } from '../sync/vault-stamp';
 import {
@@ -125,10 +125,15 @@ function isFolderScopedAccount(acc: AccountRow): boolean {
 export interface ReconcileCounts {
   /** Rows the connector's listing staged this pass. */
   listedCount: number;
-  /** Live documents eligible for archiving (committed at or before startSeq). */
+  /** Eligible live roots, committed at or before startSeq. */
   liveCount: number;
   /** Of those, the ones the listing did not mention. */
   deletionCount: number;
+}
+
+interface ArchiveRange {
+  after: Seq;
+  through: Seq;
 }
 
 /** Spec §5.8: a reconcile pass whose connection-scoped staging vanished
@@ -370,8 +375,8 @@ export interface WriteTx {
   reconcileStage(accountId: string, refs: ExternalRef[]): void;
   /** Count the anti-join. Returns scalars — never the refs themselves. */
   reconcileDiff(accountId: string, startSeq: Seq): ReconcileCounts;
-  /** ONE bounded archive transaction (#147 §4). `done` when it archived
-   *  fewer than `limit` — the pass is then ended. A DB-worker respawn
+  /** ONE archive transaction for up to `limit` roots and their descendants
+   *  (#147 §4). Fewer selected roots ends the pass. A DB-worker respawn
    *  mid-pass surfaces as ReconcileStagingLost, never a partial archive. */
   reconcileArchiveChunk(
     accountId: string,
@@ -664,38 +669,65 @@ export function createWriteTx(
       ),
     );
 
-  const archiveByRef = (accountId: string, ref: ExternalRef): Seq | null => {
-    const row = findDocRow(accountId, ref.externalId, ref.type);
-    if (!row || row.archived_at !== null) return null;
-    const seq = appendChange('document', row.id);
-    conn
-      .prepare(
-        `UPDATE documents SET archived_at = ?, seq = ?, updated_at = ? WHERE id = ?`,
-      )
-      .run(deps.now(), seq, deps.now(), row.id);
-    return archiveChildren(row.id) ?? seq;
+  const changeHead = conn
+    .prepare(`SELECT COALESCE(MAX(seq), 0) FROM changes`)
+    .pluck();
+  const appendTreeArchiveChanges = conn.prepare(
+    `WITH RECURSIVE tree(id) AS (
+       SELECT value FROM json_each(@roots)
+       UNION
+       SELECT child.id FROM tree
+         JOIN documents child INDEXED BY idx_documents_parent ON child.parent_id = tree.id
+        WHERE child.account_id = @accountId
+     )
+     INSERT INTO changes(kind, ref_id, at)
+     SELECT 'document', d.id, @at
+       FROM tree CROSS JOIN documents d ON d.id = tree.id
+      WHERE d.account_id = @accountId AND d.archived_at IS NULL`,
+  );
+  const applyTreeArchiveChanges = conn.prepare(
+    `UPDATE documents AS d SET archived_at = c.at, seq = c.seq, updated_at = c.at
+      FROM changes c WHERE c.seq > ? AND c.kind = 'document' AND d.id = c.ref_id`,
+  );
+  const archiveRefId = conn
+    .prepare(
+      `SELECT id FROM documents WHERE account_id = ? AND external_id = ? AND type = ?`,
+    )
+    .pluck();
+
+  // Traverse already archived rows to reach live descendants left by older
+  // versions. UNION visits each id once, including cycles and overlapping
+  // roots. SQLite keeps the traversal and change log off the JS heap.
+  const archiveTrees = (accountId: string, roots: string[]) => {
+    if (roots.length === 0) return null;
+    const before = changeHead.get() as Seq;
+    const result = appendTreeArchiveChanges.run({
+      roots: JSON.stringify(roots),
+      accountId,
+      at: deps.now(),
+    });
+    if (result.changes === 0) return null;
+    // Both statements run inside the caller's transaction. The new feed
+    // range contains exactly the rows this cascade just appended.
+    applyTreeArchiveChanges.run(before);
+    appended += result.changes;
+    return {
+      after: before,
+      through: Number(result.lastInsertRowid),
+      count: result.changes,
+    };
   };
 
-  /** Children (attachments) live and die with their parent: archiving a
-   *  document archives its live children in the same transaction. One level
-   *  — attachments have no children of their own. */
-  const archiveChildren = (parentId: string): Seq | null => {
-    const kids = conn
-      .prepare(
-        `SELECT id FROM documents WHERE parent_id = ? AND archived_at IS NULL`,
-      )
-      .all(parentId) as Array<{ id: string }>;
-    let last: Seq | null = null;
-    for (const { id } of kids) {
-      last = appendChange('document', id);
-      conn
-        .prepare(
-          `UPDATE documents SET archived_at = ?, seq = ?, updated_at = ? WHERE id = ?`,
-        )
-        .run(deps.now(), last, deps.now(), id);
-    }
-    return last;
-  };
+  const archiveByRefs = (accountId: string, refs: ExternalRef[]) =>
+    archiveTrees(
+      accountId,
+      refs.flatMap((ref) => {
+        const id = archiveRefId.get(accountId, ref.externalId, ref.type) as
+          | string
+          | undefined;
+        return id === undefined ? [] : [id];
+      }),
+    );
 
   // ── the write primitive ───────────────────────────────────────────────────
 
@@ -976,14 +1008,11 @@ export function createWriteTx(
     },
   );
 
-  const commitTx = conn.transaction((batch: CommitBatch): Seq => {
-    let last: Seq = Number(
-      (
-        conn.prepare(`SELECT MAX(seq) AS s FROM changes`).get() as {
-          s: number | null;
-        }
-      ).s ?? 0,
-    );
+  const writeCommit = (
+    batch: CommitBatch,
+    recordArchive?: (range: ArchiveRange) => void,
+  ): Seq => {
+    let last = changeHead.get() as Seq;
 
     if ('consumer' in batch) {
       // Consumer-cursor contract (#147 §4): no cursor ⇒ no statement against
@@ -1196,9 +1225,10 @@ export function createWriteTx(
       const relinked = relinkPairs(acc.id, batch.relink);
       if (relinked !== null) last = relinked;
     }
-    for (const ref of batch.deletions ?? []) {
-      const seq = archiveByRef(acc.id, ref);
-      if (seq !== null) last = seq;
+    const archived = archiveByRefs(acc.id, batch.deletions ?? []);
+    if (archived) {
+      last = archived.through;
+      recordArchive?.(archived);
     }
     const lastError = lastErrorAssignment(batch.error, batch.errorScope);
     // #135: append an `account` change only when a feed reader can see
@@ -1238,7 +1268,8 @@ export function createWriteTx(
         acc.id,
       );
     return last;
-  });
+  };
+  const commitTx = conn.transaction(writeCommit);
 
   const getOrCreateAccountTx = (
     source: string,
@@ -1340,69 +1371,60 @@ export function createWriteTx(
     },
   );
 
-  // Live and eligible: committed at or before the caller's snapshot. Anything
-  // pull() landed mid-pass is newer than the listing could possibly know
-  // about, so it is excluded rather than treated as a deletion (the TOCTOU
-  // guard that used to live in reconcilePass).
-  const ELIGIBLE = `account_id = ? AND archived_at IS NULL AND seq <= ?`;
-  // A CHILD (attachment under a message) is not judged on its own: no mail
-  // source lists attachments, and they live and die with their message. It
-  // is kept while its parent is live and either listed or newer than the
-  // snapshot (refreshed mid-pass, so protected by ELIGIBLE); otherwise it
-  // goes with the parent (archiveChildren covers the parent's side).
-  // `startSeq` is interpolated, not bound: the diff and archive queries bind
-  // ELIGIBLE's params in different positions relative to this predicate.
-  const unlisted = (startSeq: Seq): string => {
+  const UNLISTED = `NOT EXISTS (
+    SELECT 1 FROM reconcile_listing l
+     WHERE l.account_id = d.account_id AND l.external_id = d.external_id AND l.type = d.type)`;
+
+  // Judge a live tree by its root. Only follow the ancestor chain when the
+  // immediate parent is archived, since older cascades can leave gaps in
+  // a live tree. UNION terminates even if those archived links form a cycle.
+  const NO_LIVE_ANCESTOR = `(d.parent_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM documents p
+     WHERE p.id = d.parent_id AND p.account_id = d.account_id
+       AND (p.archived_at IS NULL OR EXISTS (
+         WITH RECURSIVE ancestors(id, parent_id, archived_at) AS (
+           SELECT p.id, p.parent_id, p.archived_at
+           UNION
+           SELECT a.id, a.parent_id, a.archived_at FROM ancestors prev
+             JOIN documents a ON a.id = prev.parent_id
+            WHERE a.account_id = d.account_id AND prev.archived_at IS NOT NULL
+         )
+         SELECT 1 FROM ancestors WHERE archived_at IS NULL
+       ))
+  ))`;
+
+  // Both the guard and each archive chunk judge the same live roots at the
+  // snapshot. A subtree without a live ancestor counts as one root, including
+  // when its former parent is archived or missing.
+  const ELIGIBLE_ROOT = `d.account_id = @accountId AND d.archived_at IS NULL
+    AND d.seq <= @startSeq AND ${NO_LIVE_ANCESTOR}`;
+
+  const reconcileSnapshot = (startSeq: Seq): Seq => {
     const seq = Number(startSeq);
     if (!Number.isSafeInteger(seq)) throw new Error(`bad startSeq ${startSeq}`);
-    return `NOT EXISTS (
-      SELECT 1 FROM reconcile_listing l
-       WHERE l.account_id = documents.account_id
-         AND l.external_id = documents.external_id
-         AND l.type = documents.type)
-     AND NOT EXISTS (
-      SELECT 1 FROM documents p
-       WHERE p.id = documents.parent_id
-         AND p.archived_at IS NULL
-         AND (p.seq > ${seq}
-              OR EXISTS (
-               SELECT 1 FROM reconcile_listing lp
-                WHERE lp.account_id = p.account_id
-                  AND lp.external_id = p.external_id
-                  AND lp.type = p.type)))`;
+    return seq;
   };
 
-  let archivedRefs: ExternalRef[] | null = null;
   const archiveBatchTx = conn.transaction(
-    (accountId: string, startSeq: Seq, limit: number): number => {
+    (accountId: string, startSeq: Seq, limit: number) => {
       const rows = conn
         .prepare(
-          `SELECT id, external_id, type FROM documents
-            WHERE ${ELIGIBLE} AND ${unlisted(startSeq)}
-            LIMIT ?`,
+          `SELECT d.id FROM documents d
+            WHERE ${ELIGIBLE_ROOT} AND ${UNLISTED}
+            LIMIT @limit`,
         )
-        .all(accountId, startSeq, limit) as Array<{
-        id: string;
-        external_id: string;
-        type: string;
-      }>;
-      // An owner's pass tells the leader which documents went (see the guard).
-      for (const r of rows)
-        archivedRefs?.push({
-          externalId: r.external_id,
-          type: r.type,
-        } as ExternalRef);
-      const upd = conn.prepare(
-        `UPDATE documents SET archived_at = ?, seq = ?, updated_at = ? WHERE id = ?`,
+        .all({
+          accountId,
+          startSeq: reconcileSnapshot(startSeq),
+          limit,
+        }) as Array<{ id: string }>;
+      // The snapshot applies to roots; a descendant touched by a worker
+      // mid-pass still goes with its archived root.
+      const archive = archiveTrees(
+        accountId,
+        rows.map(({ id }) => id),
       );
-      for (const { id } of rows) {
-        const seq = appendChange('document', id);
-        upd.run(deps.now(), seq, deps.now(), id);
-        // Past the seq snapshot too: a child the convert worker touched
-        // mid-pass must not outlive its archived parent.
-        archiveChildren(id);
-      }
-      return rows.length;
+      return { roots: rows.length, archived: archive?.count ?? 0 };
     },
   );
 
@@ -1577,10 +1599,9 @@ export function createWriteTx(
         archived += rows.length;
         if (rows.length < FOLDER_SCOPE_ARCHIVE_PAGE) break;
       }
-      // After the stamp archive: `archiveByRef` returns null for a row it
-      // already archived (or never had), so every row counts once.
+      // Count the explicit refs that still have something to archive.
       for (const ref of input.archiveRefs) {
-        if (archiveByRef(acc.id, ref) !== null) archived += 1;
+        if (archiveByRefs(acc.id, [ref]) !== null) archived += 1;
       }
 
       const remaining = Number(
@@ -1902,6 +1923,16 @@ export function createWriteTx(
     },
   );
 
+  const commitPublishing = publishing(
+    (
+      batch: CommitBatch,
+      recordArchive?: (range: ArchiveRange) => void,
+    ): CommitResult => {
+      appended = 0;
+      const seq = commitTx(batch, recordArchive);
+      return { seq, logged: appended > 0 };
+    },
+  );
   const tx: WriteTx = {
     applyDelta: (stagePath) => {
       const { target, epoch, rows } = validateStage(stagePath);
@@ -1923,11 +1954,7 @@ export function createWriteTx(
       };
     },
 
-    commit: publishing((batch: CommitBatch): CommitResult => {
-      appended = 0;
-      const seq = commitTx(batch);
-      return { seq, logged: appended > 0 };
-    }),
+    commit: commitPublishing,
 
     accountWrite: publishing((w: AccountWriteOp) => accountWriteTx(w)),
 
@@ -1954,16 +1981,16 @@ export function createWriteTx(
             .get(accountId) as { n: number }
         ).n,
       );
-      // The guard judges the listing on TOP-LEVEL rows: children live and
-      // die with their parent, so a 100k-message mailbox deleted offline is
-      // one row of shrinkage, not 100k (archiveBatchTx still cascades).
       const counts = conn
         .prepare(
           `SELECT COUNT(*) AS live,
-                  SUM(CASE WHEN ${unlisted(startSeq)} THEN 1 ELSE 0 END) AS gone
-             FROM documents WHERE ${ELIGIBLE} AND parent_id IS NULL`,
+                  SUM(CASE WHEN ${UNLISTED} THEN 1 ELSE 0 END) AS gone
+             FROM documents d WHERE ${ELIGIBLE_ROOT}`,
         )
-        .get(accountId, startSeq) as { live: number; gone: number | null };
+        .get({ accountId, startSeq: reconcileSnapshot(startSeq) }) as {
+        live: number;
+        gone: number | null;
+      };
       return {
         listedCount,
         liveCount: Number(counts.live),
@@ -1977,8 +2004,8 @@ export function createWriteTx(
       limit = RECONCILE_ARCHIVE_BATCH,
     ) => {
       requirePass(accountId);
-      const archived = archiveBatchTx(accountId, startSeq, limit);
-      const done = archived < limit;
+      const { roots, archived } = archiveBatchTx(accountId, startSeq, limit);
+      const done = roots < limit;
       if (done) endPass(accountId);
       return { archived, done };
     },
@@ -2067,20 +2094,71 @@ export function createWriteTx(
   const insertQueued = conn.prepare(
     `INSERT INTO sync_outbound(kind, extension_id, payload, created_at) VALUES(?, NULL, ?, ?)`,
   );
+  const ownedCommitPayload = (account: OwnedAccount, batch: CommitBatch) =>
+    Buffer.from(
+      JSON.stringify({
+        kind: 'commit',
+        name: 'core.commitBatch',
+        payload: { account, batch },
+      }),
+      'utf8',
+    );
   const queueOwned = (account: OwnedAccount, batch: CommitBatch): void => {
     for (const piece of splitBatch(batch))
       insertQueued.run(
         'core.commitBatch',
-        Buffer.from(
-          JSON.stringify({
-            kind: 'commit',
-            name: 'core.commitBatch',
-            payload: { account, batch: piece },
-          }),
-          'utf8',
-        ),
+        ownedCommitPayload(account, piece),
         deps.now(),
       );
+  };
+  const archiveRefPage = conn.prepare(
+    `SELECT c.seq, d.external_id AS externalId, d.type FROM changes c
+      CROSS JOIN documents d ON d.id = c.ref_id
+     WHERE c.seq > ? AND c.seq <= ? AND c.kind = 'document'
+       AND d.account_id = ? AND d.archived_at IS NOT NULL AND d.seq = c.seq
+     ORDER BY c.seq LIMIT 1000`,
+  );
+  // Older leaders cascade only one level. Queue each archived ref through
+  // the existing commit protocol, paging the feed inside the same transaction.
+  const queueOwnedArchiveRefs = (
+    account: OwnedAccount,
+    { after, through }: ArchiveRange,
+    cursor?: unknown,
+    alreadySent: ExternalRef[] = [],
+  ): void => {
+    if (through <= after) return;
+    const refKey = ({ externalId, type }: ExternalRef) =>
+      JSON.stringify([externalId, type]);
+    const seen = new Set(alreadySent.map(refKey));
+    const batch = { account: account.id as AccountId, documents: [], cursor };
+    const overhead = ownedCommitPayload(account, {
+      ...batch,
+      deletions: [],
+    }).length;
+    let deletions: ExternalRef[] = [];
+    let bytes = overhead;
+    const flush = (): void => {
+      if (deletions.length > 0) queueOwned(account, { ...batch, deletions });
+      deletions = [];
+      bytes = overhead;
+    };
+    let since = after;
+    while (since < through) {
+      const rows = archiveRefPage.all(since, through, account.id) as Array<
+        ExternalRef & { seq: Seq }
+      >;
+      if (rows.length === 0) break;
+      for (const { seq, externalId, type } of rows) {
+        since = seq;
+        const ref = { externalId, type };
+        if (seen.has(refKey(ref))) continue;
+        const size = Buffer.byteLength(JSON.stringify(ref)) + 1;
+        if (bytes + size > MAX_BATCH_BYTES) flush();
+        deletions.push(ref);
+        bytes += size;
+      }
+      flush();
+    }
   };
   for (const name of Object.keys(guard)) {
     if (name === 'applyDelta' || name === 'importSecrets') continue;
@@ -2099,43 +2177,31 @@ export function createWriteTx(
             const account = ownedAccountOf({
               account: ownerOf.get(name)!(args),
             } as unknown as CommitBatch);
-            archivedRefs = [];
-            let result: unknown;
-            try {
-              result = real(...args);
-              const refs = archivedRefs as ExternalRef[];
-              if (
-                account &&
-                name === 'reconcileArchiveChunk' &&
-                refs.length > 0
-              ) {
-                queueOwned(account, {
-                  account: account.id as AccountId,
-                  documents: [],
-                  deletions: refs,
-                  cursor: undefined,
-                } as unknown as CommitBatch);
-              }
-              if (
-                account &&
-                name === 'applyFolderScope' &&
-                !(result as { stale?: boolean }).stale
-              ) {
-                insertQueued.run(
-                  'core.folderScope',
-                  Buffer.from(
-                    JSON.stringify({
-                      kind: 'commit',
-                      name: 'core.folderScope',
-                      payload: { account, scope: args[0] },
-                    }),
-                    'utf8',
-                  ),
-                  deps.now(),
-                );
-              }
-            } finally {
-              archivedRefs = null;
+            const before = changeHead.get() as Seq;
+            const result = real(...args);
+            if (account && name === 'reconcileArchiveChunk') {
+              queueOwnedArchiveRefs(account, {
+                after: before,
+                through: changeHead.get() as Seq,
+              });
+            }
+            if (
+              account &&
+              name === 'applyFolderScope' &&
+              !(result as { stale?: boolean }).stale
+            ) {
+              insertQueued.run(
+                'core.folderScope',
+                Buffer.from(
+                  JSON.stringify({
+                    kind: 'commit',
+                    name: 'core.folderScope',
+                    payload: { account, scope: args[0] },
+                  }),
+                  'utf8',
+                ),
+                deps.now(),
+              );
             }
             return result;
           })();
@@ -2144,8 +2210,21 @@ export function createWriteTx(
           const batch = args[0] as CommitBatch;
           return conn.transaction(() => {
             const account = ownedAccountOf(batch);
-            const result = real(...args);
-            if (account) queueOwned(account, batch);
+            const archive: { range?: ArchiveRange } = {};
+            const result = commitPublishing(batch, (range) => {
+              archive.range = range;
+            });
+            if (account) {
+              queueOwned(account, batch);
+              if (archive.range && 'account' in batch) {
+                queueOwnedArchiveRefs(
+                  account,
+                  archive.range,
+                  batch.cursor,
+                  batch.deletions,
+                );
+              }
+            }
             return result;
           })();
         }
