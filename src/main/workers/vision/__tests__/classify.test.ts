@@ -193,8 +193,27 @@ it('needs-ocr with markdown and no extraction is a candidate', () => {
       markdown: 'x'.repeat(500),
       metadata: {
         mime: 'application/pdf',
-        conversion: { status: 'needs-ocr', pages: [2], quality: 1 },
+        conversion: { status: 'needs-ocr', pages: [2], quality: 2 },
       },
+    }),
+  ).toBe('candidate');
+});
+
+it('a file listed under the old rules waits for the re-check to make its list again', () => {
+  const old = {
+    ...base,
+    markdown: 'x'.repeat(500),
+    metadata: {
+      mime: 'application/pdf',
+      conversion: { status: 'needs-ocr', pages: [2], quality: 1 },
+    },
+  };
+  expect(classifyDocument(old)).toBe('skip');
+  // Recognition already under way keeps its list.
+  expect(
+    classifyDocument({
+      ...old,
+      metadata: { ...old.metadata, ocrProgress: { pageCount: 3, pages: {} } },
     }),
   ).toBe('candidate');
 });

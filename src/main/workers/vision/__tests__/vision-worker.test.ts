@@ -313,6 +313,44 @@ describe('a device with no text recognition', () => {
       },
     ]);
   });
+  it('an image is not fetched when it is known up front that nothing can read it', async () => {
+    const fetchBytes = jest.fn(async () => new Uint8Array(100));
+    const session = fakeSession({
+      read: noRead,
+      fetchBytes,
+      hasProvider: (kind) => kind !== 'read',
+    });
+    const worker = createVisionWorker({
+      rasterizer: { pdfToPngs: jest.fn() },
+      laneOpen: () => true,
+    });
+    expect(await worker.work(pngDoc(), session)).toBe('done');
+    expect(fetchBytes).not.toHaveBeenCalled();
+    expect(session.enriched[0].metadata.describe).toEqual({
+      pages: [1],
+      at: ANY,
+      ungrounded: true,
+    });
+  });
+  it('a parked PDF is taken back from the model as soon as recognition starts on it', async () => {
+    const rasterizer: Rasterizer = {
+      pdfToPngs: jest.fn(async (_b, { pages }) => ({
+        pageCount: 25,
+        pages: pages.map((n) => ({ page: n, png: new Uint8Array([n]) })),
+      })),
+    };
+    const session = fakeSession({ read: async () => 'now readable' });
+    const worker = createVisionWorker({ rasterizer, laneOpen: () => true });
+    const parked = change({
+      metadata: {
+        ...baseDoc.metadata,
+        describe: { pages: [1, 2], at: 'x', ungrounded: true },
+      },
+    });
+    expect(await worker.work(parked, session)).toBe('done');
+    expect(session.enriched[0].metadata.ocrProgress.pageCount).toBe(25);
+    expect(session.enriched[0].metadata).toHaveProperty('describe', undefined);
+  });
   it('later visits defer without fetching while there is still no recognition', async () => {
     const fetchBytes = jest.fn(async () => new Uint8Array(100));
     const session = fakeSession({
@@ -664,7 +702,7 @@ describe('needs-ocr: only the listed pages', () => {
       metadata: {
         ...baseDoc.metadata,
         mime: 'application/pdf',
-        conversion: { status: 'needs-ocr', pages, quality: 1 },
+        conversion: { status: 'needs-ocr', pages, quality: 2 },
         ...extra,
       },
     });
@@ -803,23 +841,20 @@ describe('needs-ocr: only the listed pages', () => {
     expect(s.enriched[0].metadata.extraction.pagesSkipped).toBe(50);
   });
 
-  it('no read provider: later needs-ocr docs defer WITHOUT fetching until the retry window passes', async () => {
+  it('no recognition on this device: a listed PDF defers without being fetched', async () => {
     const { r } = pagedRasterizer(2);
     const fetchBytes = jest.fn(async () =>
       multiPagePdf([{ text: PROSE_LINES }, { scan: true }]),
     );
     const s = fakeSession({
-      read: async () => {
-        throw new NoProviderError('read');
-      },
+      read: noRead,
       fetchBytes,
+      hasProvider: (kind) => kind !== 'read',
     });
     const w = createVisionWorker({ rasterizer: r, laneOpen: () => true });
     expect(await w.work(needsOcr([2]), s)).toBe('defer');
-    expect(await w.work(needsOcr([2], { filename: 'other.pdf' }), s)).toBe(
-      'defer',
-    );
-    expect(fetchBytes).toHaveBeenCalledTimes(1);
+    expect(fetchBytes).not.toHaveBeenCalled();
+    expect(s.enriched).toEqual([]);
   });
   it('a listed page the rasterizer skips does not loop: the doc completes with its text-layer text', async () => {
     const skipping = {
@@ -933,7 +968,7 @@ describe('a read provider still starting (selftest pending) is waited for', () =
         markdown: PROSE_LINES.join('\n'),
         metadata: {
           ...baseDoc.metadata,
-          conversion: { status: 'needs-ocr', pages: [1], quality: 1 },
+          conversion: { status: 'needs-ocr', pages: [1], quality: 2 },
         },
       });
     const bytes = multiPagePdf([{ text: shifted(PROSE_LINES) }]);
@@ -989,7 +1024,7 @@ describe('converter failures (#136 §1)', () => {
       markdown: 'layer text that must survive',
       metadata: {
         ...baseDoc.metadata,
-        conversion: { status: 'needs-ocr', pages: [2], quality: 1 },
+        conversion: { status: 'needs-ocr', pages: [2], quality: 2 },
         ocrProgress: { pageCount: 3, pages: { '1': 'partial' } },
       },
     });

@@ -43,8 +43,6 @@ import type { PageResult } from './merge';
 import { HelperTimeoutError } from './rasterize';
 import type { RasterResult, Rasterizer } from './rasterize';
 
-const READ_RETRY_MS = 25 * 60_000;
-
 /** needs-ocr rendering: every page in order, text layer or recognised text.
  *  Not mergeExtraction: a long text-layer PDF keeps up to
  *  MAX_MARKDOWN_CHARS, and layer text carries no label. */
@@ -118,10 +116,6 @@ export function createVisionWorker(deps: {
     rssBefore: number;
     layer?: string[];
   } | null = null;
-  // One probe per cadence across ALL needs-ocr docs while no read provider
-  // exists (a Linux host, or Windows before OCR ships). Without it every
-  // needs-ocr doc re-downloads, parses and rasterizes every 30 min.
-  let readUnavailableUntil = 0;
   const keyOf = (d: Document) => `${d.id}:${d.contentHash}`;
 
   const parsePdfPages =
@@ -222,23 +216,11 @@ export function createVisionWorker(deps: {
     const listed = listedAll?.slice(0, MAX_OCR_PAGES) ?? null;
     // Nothing on this device recognises text (absent probe = assume it does).
     const noRead = session.hasProvider?.('read') === false;
-    // Already left for the model alone (spec §5.5): nothing to do here, and
-    // nothing to fetch, until recognition appears.
+    // Already left for the model alone (spec §5.5), or a listed PDF, whose
+    // text layer is indexed: nothing to do, and nothing to fetch, until
+    // recognition appears.
     const parked = meta.describe?.ungrounded === true;
-    if (parked && noRead) return 'defer';
-    if (listed && Date.now() < readUnavailableUntil) return 'defer';
-    const key = keyOf(doc);
-    let bytes = cache?.key === key ? cache.bytes : null;
-    if (!bytes) {
-      const rssBefore = process.memoryUsage().rss;
-      // A fetch that fails right now (source still registering, offline)
-      // throws FetchDeferredError, which the engine parks for the re-drive.
-      bytes = await session.fetchBytes(doc);
-      if (!bytes) return 'skip'; // source can't serve bytes — terminal
-      if (bytes.length > (pdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) return 'skip';
-      cache = pdf ? { key, bytes, rssBefore } : null;
-    }
-
+    if (noRead && (parked || listed)) return 'defer';
     const now = () => new Date().toISOString();
     /** No recognition here and none coming: the vision model is the only
      *  reader. Nothing is closed, so recognition that appears later (a
@@ -252,6 +234,21 @@ export function createVisionWorker(deps: {
       });
       return 'done';
     };
+    // An image's list is page 1 whatever it holds: no need for its bytes.
+    if (!pdf && noRead && !session.mayBecomeReady('read'))
+      return leaveToModel([1]);
+    const key = keyOf(doc);
+    let bytes = cache?.key === key ? cache.bytes : null;
+    if (!bytes) {
+      const rssBefore = process.memoryUsage().rss;
+      // A fetch that fails right now (source still registering, offline)
+      // throws FetchDeferredError, which the engine parks for the re-drive.
+      bytes = await session.fetchBytes(doc);
+      if (!bytes) return 'skip'; // source can't serve bytes — terminal
+      if (bytes.length > (pdf ? MAX_PDF_BYTES : MAX_IMAGE_BYTES)) return 'skip';
+      cache = pdf ? { key, bytes, rssBefore } : null;
+    }
+
     /** The ONE completion writer: the text is saved and the file is closed
      *  for this worker; `describe` hands its visual pages to the model. */
     const complete = (
@@ -356,15 +353,9 @@ export function createVisionWorker(deps: {
       } catch (err) {
         const outcome = readFailure(err, `${doc.id} page ${page}`);
         if (outcome) return outcome;
-        if (listed) {
-          // Its text layer is already indexed: park every needs-ocr doc for
-          // a while instead of re-fetching each.
-          readUnavailableUntil = Date.now() + READ_RETRY_MS;
-          return 'defer';
-        }
-        // Recognition vanished between windows: closing now would leave the
-        // unread pages unsearchable for good.
-        if (prog) return 'defer';
+        // A listed PDF keeps its indexed text layer. A resumed one must not
+        // be closed with its remaining pages unread.
+        if (listed || prog) return 'defer';
         return leaveToModel(
           Array.from(
             { length: Math.min(pageCount, MAX_PAGES) },
@@ -390,10 +381,14 @@ export function createVisionWorker(deps: {
         bytes.length,
         cache.rssBefore,
       );
-    const progress: OcrProgress = {
-      pageCount,
-      pages: done,
-      ...(failed.size ? { failed: [...failed] } : {}),
+    const progress = {
+      ocrProgress: {
+        pageCount,
+        pages: done,
+        ...(failed.size ? { failed: [...failed] } : {}),
+      } satisfies OcrProgress,
+      // Recognition has started: the file is no longer the model's alone.
+      ...(parked ? { describe: undefined } : {}),
     };
     /** Recognised text of the pages that were rendered, in page order. */
     const recognised = (pages: number[]): [number, string][] =>
@@ -422,7 +417,7 @@ export function createVisionWorker(deps: {
         session.enrich({
           documentId: doc.id,
           markdown: out.markdown,
-          metadata: { ocrProgress: progress },
+          metadata: progress,
         });
         return 'done';
       }
@@ -444,7 +439,7 @@ export function createVisionWorker(deps: {
       session.enrich({
         documentId: doc.id,
         markdown,
-        metadata: { ocrProgress: progress },
+        metadata: progress,
       });
       return 'done';
     }

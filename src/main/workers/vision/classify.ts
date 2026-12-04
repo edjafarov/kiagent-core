@@ -5,6 +5,8 @@ import {
   VISUAL_EXTENSIONS,
 } from '@shared/file-indexability';
 
+import { QUALITY_VERSION } from '@main/core/engine/text-quality';
+
 import { HAS_TEXT_CHARS, pdfReadyForOcr } from '../convert/outcome';
 
 /** Canonical visual-candidate extensions. Also consumed by the store's
@@ -100,8 +102,13 @@ export function classifyDocument(doc: Document): 'candidate' | 'skip' {
   if (meta.ocrProgress != null && typeof meta.ocrProgress === 'object')
     return 'candidate';
   // A PDF with listed pages to OCR keeps its text layer; markdown exists.
-  const conv = meta.conversion as { status?: unknown } | undefined;
-  if (conv?.status === 'needs-ocr') return 'candidate';
+  // One listed under older rules waits for the convert worker's re-check,
+  // which makes the list again (and re-feeds the file here).
+  const conv = meta.conversion as
+    | { status?: unknown; quality?: unknown }
+    | undefined;
+  if (conv?.status === 'needs-ocr')
+    return conv.quality === QUALITY_VERSION ? 'candidate' : 'skip';
   const name = meta.filename ?? doc.title ?? '';
   const pdf = isPdfDoc(doc);
   // typeof guard: metadata is connector-supplied JSON and a throw out of
