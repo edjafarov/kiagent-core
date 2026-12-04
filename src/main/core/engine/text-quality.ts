@@ -2,7 +2,9 @@
  *  constants tuned on the fixtures. `garbled` needs POSITIVE corruption
  *  evidence — low letter density alone never qualifies (numeric pages). */
 export type PageQuality = 'good' | 'sparse' | 'garbled';
-export const QUALITY_VERSION = 1;
+/** 2: a page that is a picture is listed whatever its text layer says, and
+ *  watermark text is left out (scan-text spec §4). */
+export const QUALITY_VERSION = 2;
 
 const SPARSE_BELOW = 16; // non-whitespace chars
 const BAD_RATIO = 0.05; // signal (a)

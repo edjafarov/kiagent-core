@@ -23,6 +23,10 @@ import {
 export interface ParseResult {
   markdown: string | null;
   ocrPages?: number[];
+  /** Every listed page is a picture with a good text layer. */
+  readable?: true;
+  /** Watermark text was left out of `markdown`. */
+  watermark?: true;
 }
 
 export interface ConverterStats {

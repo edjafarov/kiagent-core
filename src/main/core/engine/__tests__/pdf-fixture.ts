@@ -2,7 +2,35 @@
 export type FixturePage =
   | { text?: string[] }
   | { scan: true }
-  | { blank: true };
+  | { blank: true }
+  /** A page covered by picture: `picture` strips stacked to fill the page,
+   *  with optional horizontal text and optional text drawn at 55 degrees
+   *  (a data-room watermark) over it. */
+  | { picture: number; text?: string[]; angled?: string[] };
+const esc = (l: string) => l.replace(/[()\\]/g, '\\$&');
+const textOps = (lines: string[]) =>
+  `BT /F1 11 Tf 72 740 Td 14 TL ${lines.map((l) => `(${esc(l)}) '`).join(' ')} ET`;
+function pictureStream(p: {
+  picture: number;
+  text?: string[];
+  angled?: string[];
+}): string {
+  const h = 792 / p.picture;
+  const strips = Array.from(
+    { length: p.picture },
+    (_, i) =>
+      `q 612 0 0 ${h} 0 ${i * h} cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x80\x40\x40\x80 EI Q`,
+  ).join(' ');
+  const angled = (p.angled ?? [])
+    .map(
+      (l, i) =>
+        `BT /F1 40 Tf 0.574 0.819 -0.819 0.574 ${60 + i * 60} 60 Tm (${esc(l)}) Tj ET`,
+    )
+    .join(' ');
+  return [strips, angled, p.text ? textOps(p.text) : '']
+    .filter(Boolean)
+    .join(' ');
+}
 export function multiPagePdf(pages: FixturePage[]): Uint8Array {
   const objs: string[] = [
     '<< /Type /Catalog /Pages 2 0 R >>',
@@ -12,7 +40,9 @@ export function multiPagePdf(pages: FixturePage[]): Uint8Array {
   const kids: string[] = [];
   for (const p of pages) {
     const stream =
-      'text' in p && p.text
+      'picture' in p
+        ? pictureStream(p)
+        : 'text' in p && p.text
         ? `BT /F1 11 Tf 72 740 Td 14 TL ${p.text.map((l) => `(${l.replace(/[()\\]/g, '\\$&')}) '`).join(' ')} ET`
         : 'scan' in p
           ? 'q 400 0 0 500 100 150 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x80\x40\x40\x80 EI Q'

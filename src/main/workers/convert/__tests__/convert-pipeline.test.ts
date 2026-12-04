@@ -654,7 +654,7 @@ describe('convert pipeline (real store + engine)', () => {
     expect((d.metadata as { conversion?: unknown }).conversion).toEqual({
       status: 'needs-ocr',
       pages: [2],
-      quality: 1,
+      quality: 2,
     });
   }, 15000);
 
@@ -706,7 +706,7 @@ describe('convert pipeline (real store + engine)', () => {
     expect(await conv('garbled')).toEqual({
       status: 'needs-ocr',
       pages: [1],
-      quality: 1,
+      quality: 2,
     });
     expect((await read(account.id, 'garbled')).markdown).toBe(garbledText);
     expect(fetched).toEqual(['garbled']);

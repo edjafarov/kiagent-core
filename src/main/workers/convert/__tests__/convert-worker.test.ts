@@ -335,7 +335,7 @@ describe('large files (fetch cap, re-admission, crash fence, output cap)', () =>
     expect(s.enriched[0].metadata.conversion).toEqual({
       status: 'needs-ocr',
       pages: [2],
-      quality: 1,
+      quality: 2,
     });
     expect(s.enriched[0].markdown).toContain('tenant shall pay');
   });
@@ -642,7 +642,7 @@ describe('re-assessing old garbled PDF rows (garbled-PDF §5)', () => {
     expect(s.enriched[0]).toEqual({
       documentId: 'd',
       metadata: {
-        conversion: { status: 'needs-ocr', pages: [1], quality: 1 },
+        conversion: { status: 'needs-ocr', pages: [1], quality: 2 },
       },
     });
   });

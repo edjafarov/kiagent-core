@@ -42,7 +42,11 @@ export function createConverter(
     if (!input.binary || input.markdown !== null) return stripBinary(input);
     const { bytes, mime, filename } = input.binary;
     try {
-      const { markdown: md, ocrPages } = await converter.parseDetailed(
+      const {
+        markdown: md,
+        ocrPages,
+        readable,
+      } = await converter.parseDetailed(
         bytes,
         mime,
         filename,
@@ -62,7 +66,7 @@ export function createConverter(
             ...base,
             metadata: {
               ...input.metadata,
-              conversion: needsOcrMarker(ocrPages),
+              conversion: needsOcrMarker(ocrPages, readable),
             },
           };
         if (convertibleKind(mime, filename) === 'pdf')

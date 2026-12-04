@@ -124,69 +124,219 @@ export function convertibleKind(
   return null;
 }
 
-/** pdf-parse's default page renderer, kept verbatim (line joining by y),
- *  but recording each page's text by its index. A page pdf.js fails on is
- *  caught inside pdf-parse and never reaches the hook → stays ''. */
-export async function parsePdfPages(bytes: Uint8Array): Promise<string[]> {
+interface PdfTextItem {
+  str: string;
+  transform: number[];
+}
+
+/** Drawn at an angle: neither horizontal nor a quarter turn. `transform` is
+ *  [a b c d e f]; a horizontal item has b = 0, a quarter turn has a = 0. */
+function isAngled(t: number[]): boolean {
+  const scale = Math.hypot(t[0], t[1]);
+  if (scale === 0) return false;
+  return Math.abs(t[0]) > 0.05 * scale && Math.abs(t[1]) > 0.05 * scale;
+}
+
+/** The text layer, page by page, with watermark text left out (scan-text
+ *  spec §4.1): an item drawn at an angle whose string repeats on at least
+ *  half the pages, and on at least two. Line joining is pdf-parse's default
+ *  (by y). A page pdf.js fails on is caught inside pdf-parse and never
+ *  reaches the hook → stays ''. */
+async function parsePdfText(
+  bytes: Uint8Array,
+): Promise<{ pages: string[]; watermark: boolean }> {
   const pdfParse = (await import('pdf-parse')).default;
-  const pages: string[] = [];
+  const items: PdfTextItem[][] = [];
   // A fresh copy: Buffer.from() places inputs under 4 KB in a slice of
   // Node's shared pool, and pdf-parse's pdf.js reads the whole underlying
   // ArrayBuffer — every small PDF failed "bad XRef entry".
   const out = await pdfParse(new Uint8Array(bytes) as Buffer, {
     pagerender: async (pageData: {
       pageIndex: number;
-      getTextContent: (o: object) => Promise<{
-        items: Array<{ str: string; transform: number[] }>;
-      }>;
+      getTextContent: (o: object) => Promise<{ items: PdfTextItem[] }>;
     }) => {
       const tc = await pageData.getTextContent({
         normalizeWhitespace: false,
         disableCombineTextItems: false,
       });
-      let lastY: number | undefined;
-      let text = '';
-      for (const item of tc.items) {
-        const y = item.transform[5];
-        text += lastY === y || lastY === undefined ? item.str : `\n${item.str}`;
-        lastY = y;
-      }
-      pages[pageData.pageIndex] = text;
-      return text;
+      items[pageData.pageIndex] = tc.items;
+      return '';
     },
   });
-  return Array.from({ length: out.numpages }, (_, i) => pages[i] ?? '');
+  const pageCount = out.numpages;
+  // How many pages carry each angled string.
+  const angledOn = new Map<string, number>();
+  for (const page of items) {
+    const seen = new Set<string>();
+    for (const it of page ?? []) {
+      if (!it.str.trim() || !isAngled(it.transform)) continue;
+      seen.add(it.str);
+    }
+    for (const str of seen) angledOn.set(str, (angledOn.get(str) ?? 0) + 1);
+  }
+  const need = Math.max(2, Math.ceil(pageCount / 2));
+  const marks = new Set(
+    [...angledOn].filter(([, n]) => n >= need).map(([str]) => str),
+  );
+  let watermark = false;
+  const pages = Array.from({ length: pageCount }, (_, i) => {
+    let lastY: number | undefined;
+    let text = '';
+    for (const it of items[i] ?? []) {
+      if (marks.has(it.str) && isAngled(it.transform)) {
+        watermark = true;
+        continue;
+      }
+      const y = it.transform[5];
+      text += lastY === y || lastY === undefined ? it.str : `\n${it.str}`;
+      lastY = y;
+    }
+    return text;
+  });
+  return { pages, watermark };
 }
 
-/** The deterministic `conversion` marker for a PDF whose listed pages
- *  (1-based, ascending) have a missing or garbled text layer. No `at`. */
-export function needsOcrMarker(pages: number[]) {
-  return { status: 'needs-ocr' as const, pages, quality: QUALITY_VERSION };
+/** The text layer page by page (watermark text left out). What the vision
+ *  worker reads when it merges recognised text into a listed page. */
+export async function parsePdfPages(bytes: Uint8Array): Promise<string[]> {
+  return (await parsePdfText(bytes)).pages;
 }
 
-/** Bytes → markdown, plus — for a PDF — the pages whose text layer needs
- *  OCR. `markdown: null` means text-poor (a scan, or nothing to parse); a
- *  throw means the file could not be parsed. */
+/** A page is a scan page when pictures cover at least this share of it. */
+const SCAN_SHARE = 0.5;
+/** Pages looked at for pictures: the text-recognition cap. */
+const SCAN_LOOKUP_PAGES = 200;
+
+/** The 1-based pages that are pictures (scan-text spec §4.2): the bounds of
+ *  the page's image objects, clipped to the page and added up (a scanner may
+ *  save a page as strips). pdfium, not pdf.js: its operator list loads
+ *  embedded fonts through a browser `document` and crashes in Node. A file
+ *  pdfium cannot open has no scan pages. */
+export async function scanPages(bytes: Uint8Array): Promise<Set<number>> {
+  const found = new Set<number>();
+  try {
+    const { PDFiumLibrary } = await import('@hyzyla/pdfium');
+    const library = await PDFiumLibrary.init();
+    try {
+      const doc = await library.loadDocument(bytes);
+      try {
+        const count = Math.min(doc.getPageCount(), SCAN_LOOKUP_PAGES);
+        for (let i = 0; i < count; i += 1) {
+          const page = doc.getPage(i);
+          const { originalWidth: w, originalHeight: h } =
+            page.getOriginalSize();
+          if (!(w > 0 && h > 0)) continue;
+          let area = 0;
+          for (const obj of page.objects()) {
+            if (obj.type !== 'image') continue;
+            // The wrapper exposes no bounds; its fields are the raw handle.
+            const raw = obj as unknown as {
+              module: {
+                wasmExports: {
+                  malloc(n: number): number;
+                  free(p: number): void;
+                };
+                HEAPU8: Uint8Array;
+                _FPDFPageObj_GetBounds(
+                  o: number,
+                  l: number,
+                  b: number,
+                  r: number,
+                  t: number,
+                ): number;
+              };
+              objectIdx: number;
+            };
+            const m = raw.module;
+            const ptr = m.wasmExports.malloc(16);
+            try {
+              if (
+                m._FPDFPageObj_GetBounds(
+                  raw.objectIdx,
+                  ptr,
+                  ptr + 4,
+                  ptr + 8,
+                  ptr + 12,
+                )
+              ) {
+                const f = new Float32Array(m.HEAPU8.buffer, ptr, 4);
+                const left = Math.max(0, f[0]);
+                const bottom = Math.max(0, f[1]);
+                const right = Math.min(w, f[2]);
+                const top = Math.min(h, f[3]);
+                if (right > left && top > bottom)
+                  area += (right - left) * (top - bottom);
+              }
+            } finally {
+              m.wasmExports.free(ptr);
+            }
+          }
+          if (Math.min(1, area / (w * h)) >= SCAN_SHARE) found.add(i + 1);
+        }
+      } finally {
+        doc.destroy();
+      }
+    } finally {
+      library.destroy();
+    }
+  } catch {
+    return new Set();
+  }
+  return found;
+}
+
+/** The deterministic `conversion` marker for a PDF with pages listed for
+ *  text recognition (1-based, ascending). `readable`: every listed page is
+ *  listed only for being a picture and has a good text layer, so the file
+ *  already has all its text. No `at`. */
+export function needsOcrMarker(pages: number[], readable?: boolean) {
+  return {
+    status: 'needs-ocr' as const,
+    pages,
+    quality: QUALITY_VERSION,
+    ...(readable ? { readable: true as const } : {}),
+  };
+}
+
+/** Bytes → markdown, plus — for a PDF — the pages listed for text
+ *  recognition: a page that is a picture, or whose text layer is sparse or
+ *  garbled. `markdown: null` means text-poor (a scan, or nothing to parse);
+ *  a throw means the file could not be parsed. `watermark`: watermark text
+ *  was left out of the result. */
 export async function parseDetailed(
   bytes: Uint8Array,
   mime: string,
   filename?: string,
-): Promise<{ markdown: string | null; ocrPages?: number[] }> {
+): Promise<{
+  markdown: string | null;
+  ocrPages?: number[];
+  readable?: true;
+  watermark?: true;
+}> {
   if (convertibleKind(mime, filename) !== 'pdf')
     return { markdown: await parseOther(bytes, mime, filename) };
-  const pages = await parsePdfPages(bytes);
+  const { pages, watermark } = await parsePdfText(bytes);
+  const mark = watermark ? { watermark: true as const } : {};
   const text = pages.join('\n\n').trim();
-  // Whole doc under the chain's "has real text" bar (HAS_TEXT_CHARS, not
-  // OCR's 200-char sufficiency bar): today's text-poor path (whole-doc OCR +
-  // VLM). Above it the text is KEPT — a short real PDF (a receipt) must keep
-  // its text, since OCR is off by default — and only
-  // the pages that are not `good` are listed for OCR.
+  // Whole doc under the chain's "has real text" bar (HAS_TEXT_CHARS): the
+  // text-poor path (every page recognised). Above it the text is KEPT — a
+  // short real PDF (a receipt) must keep its text where recognition does
+  // not run — and pages are listed one by one.
   if (text.replace(/\s+/g, '').length < HAS_TEXT_CHARS)
-    return { markdown: null };
-  const ocrPages = pages.flatMap((t, i) =>
-    assessPage(t) === 'good' ? [] : [i + 1],
+    return { markdown: null, ...mark };
+  const scans = await scanPages(bytes);
+  const bad = new Set(
+    pages.flatMap((t, i) => (assessPage(t) === 'good' ? [] : [i + 1])),
   );
-  return { markdown: text, ...(ocrPages.length ? { ocrPages } : {}) };
+  const ocrPages = pages
+    .map((_, i) => i + 1)
+    .filter((n) => bad.has(n) || scans.has(n));
+  return {
+    markdown: text,
+    ...(ocrPages.length ? { ocrPages } : {}),
+    ...(ocrPages.length && bad.size === 0 ? { readable: true as const } : {}),
+    ...mark,
+  };
 }
 
 /** Bytes → markdown (see parseDetailed). */
