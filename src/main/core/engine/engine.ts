@@ -2608,15 +2608,45 @@ export function createEngine(deps: EngineDeps): Engine & {
           if (seqs.length === 0) return undefined;
           after = seqs[seqs.length - 1];
           const changes = await store.changesAt(seqs);
-          const enrich: EnrichInput[] = [];
-          const docs: DocumentInput[] = [];
+          let enrich: EnrichInput[] = [];
+          let docs: DocumentInput[] = [];
           const ledger: LedgerEntry[] = [];
+          let staged = 0;
+          let savedAt = Date.now();
+          // Like rerunDeferred (#147 §4): one admitted 'redrive' unit and NO
+          // cursor — a read-then-write of the consumer's cursor could rewind a
+          // live tail that advanced meanwhile.
+          const flush = async (): Promise<void> => {
+            if (!enrich.length && !docs.length) return;
+            const release = await admission.acquire('redrive', abort.signal);
+            try {
+              await store.commit({
+                consumer,
+                documents: docs.length ? docs : undefined,
+                enrich: enrich.length ? enrich : undefined,
+              });
+            } finally {
+              release();
+            }
+            enrich = [];
+            docs = [];
+            staged = 0;
+          };
+          // Like rerunDeferred: the ledger row is this repair's only driver, so
+          // it lands only after the output so far is committed.
+          const save = async (): Promise<void> => {
+            await flush();
+            savedAt = Date.now();
+            if (abort.signal.aborted || !ledger.length) return;
+            await store.ledgerRecordMany(consumer, ledger.splice(0));
+          };
           for (const change of changes) {
             if (abort.signal.aborted) return undefined; // between changes
             if (!worker.matches(change)) {
               ledger.push({ seq: change.seq, attempts: 0, outcome: 'skip' });
               continue;
             }
+            // eslint-disable-next-line no-await-in-loop
             const result = await workOne(
               worker,
               change,
@@ -2630,26 +2660,22 @@ export function createEngine(deps: EngineDeps): Engine & {
               attempts: result.attempts,
               outcome: result.outcome,
             });
-          }
-          // Like rerunDeferred (#147 §4): one admitted 'redrive' unit and NO
-          // cursor — a read-then-write of the consumer's cursor could rewind a
-          // live tail that advanced meanwhile.
-          if (enrich.length || docs.length) {
-            const release = await admission.acquire('redrive', abort.signal);
-            try {
-              await store.commit({
-                consumer,
-                documents: docs.length ? docs : undefined,
-                enrich: enrich.length ? enrich : undefined,
-              });
-            } finally {
-              release();
+            staged +=
+              result.docs.reduce((n, d) => n + textBytes(d), 0) +
+              result.enrich.reduce((n, e) => n + textBytes(e), 0);
+            if (staged >= SUB_COMMIT_BYTES) {
+              // eslint-disable-next-line no-await-in-loop
+              await flush();
+            } else if (Date.now() - savedAt >= REDRIVE_SAVE_EVERY_MS) {
+              // eslint-disable-next-line no-await-in-loop
+              await save();
             }
           }
+          // eslint-disable-next-line no-await-in-loop
+          await flush();
           if (abort.signal.aborted) return undefined; // before the ledger write
-          // Like rerunDeferred: the ledger row is this repair's only driver, so
-          // it lands only after the page's output is committed.
-          if (ledger.length) await store.ledgerRecordMany(consumer, ledger);
+          // eslint-disable-next-line no-await-in-loop
+          await save();
         }
       } catch (err) {
         // Stopped mid-page: nothing of this page reached the ledger, so the

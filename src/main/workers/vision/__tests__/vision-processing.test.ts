@@ -438,6 +438,56 @@ it('holds the missed-vision repair until the ledger re-key repair is done', asyn
   }
 });
 
+it('saves a missed-vision repair as it goes, not only when the page is through', async () => {
+  const f = await visionFixture();
+  // Each recovery takes a minute by the clock.
+  let clock = 1_000_000;
+  const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    await f.store.commit({
+      account: f.account.id,
+      documents: [scan('first'), scan('second')],
+      cursor: 1,
+    });
+    await f.store.commit({
+      consumer: VISION_CONSUMER,
+      cursor: await f.store.headSeq(),
+    });
+    const [first] = (await f.db.all(
+      `SELECT id, seq FROM documents WHERE external_id = 'first'`,
+    )) as Array<{ id: string; seq: number }>;
+    const seen: { markdown?: string | null; missing?: number[] } = {};
+    const base = recoverWorker();
+    await f.engine.rerunMissingVision({
+      ...base,
+      work: async (change: Change, workerSession: WorkerSession) => {
+        if (
+          change.kind === 'document' &&
+          change.document.externalId === 'second'
+        ) {
+          // What a quit right now would leave behind.
+          seen.markdown = (await f.store.read.document(first.id))?.markdown;
+          seen.missing = await f.store.ledgerMissingVision(
+            VISION_CONSUMER,
+            0,
+            10,
+          );
+        }
+        clock += 60_000;
+        return base.work(change, workerSession);
+      },
+    });
+    expect(seen.markdown).toBe('Recovered text from scan');
+    expect(seen.missing).toHaveLength(1); // only 'second' still waits
+    expect(await f.store.ledgerMissingVision(VISION_CONSUMER, 0, 10)).toEqual(
+      [],
+    );
+  } finally {
+    now.mockRestore();
+    await f.cleanup();
+  }
+});
+
 it('never treats documents past the seed cursor as missed while a seed runs', async () => {
   const f = await visionFixture();
   try {
