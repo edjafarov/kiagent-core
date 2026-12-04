@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.140.1](https://github.com/edjafarov/kiagent-core/compare/v0.140.0...v0.140.1) (2026-12-04)
+
+### Bug Fixes
+
+* the waiting count includes pictures and pages still to be described ([a3c8d54](https://github.com/edjafarov/kiagent-core/commit/a3c8d54b7e15d4ec429d685794d5a368b1d5f607))
+
 ## [0.140.0](https://github.com/edjafarov/kiagent-core/compare/v0.139.2...v0.140.0) (2026-12-04)
 
 ## [0.139.2](https://github.com/edjafarov/kiagent-core/compare/v0.139.1...v0.139.2) (2026-11-30)
