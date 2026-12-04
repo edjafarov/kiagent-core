@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.140.4](https://github.com/edjafarov/kiagent-core/compare/v0.140.3...v0.140.4) (2026-12-04)
+
+### Bug Fixes
+
+* a factory reset also removes pre-join archives and the changes queued for the leader ([680996a](https://github.com/edjafarov/kiagent-core/commit/680996ab021d0bc22fab298d03dc8f326161e7ec))
+* a missing-picture repair saves its work every 30 seconds too ([7d0c6c0](https://github.com/edjafarov/kiagent-core/commit/7d0c6c0ac4c1288b2533ec6924abdbd2829b24fd))
+
 ## [0.140.3](https://github.com/edjafarov/kiagent-core/compare/v0.140.2...v0.140.3) (2026-12-04)
 
 ### Bug Fixes
