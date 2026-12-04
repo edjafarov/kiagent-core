@@ -1037,6 +1037,73 @@ describe('engine', () => {
     expect(after?.markdown).toBe('real rich markdown that is plenty long'); // not clobbered
   });
 
+  it('rerunDeferred: slow work is saved as it goes, not only when the page is through', async () => {
+    const engine = createEngine({
+      store,
+      sources: { get: () => undefined },
+      inference: {
+        complete: async () => 'c',
+        see: async () => 's',
+        read: async () => 'r',
+        hear: async () => 'h',
+      },
+      convert: async (d: DocumentInput) => d,
+      logs: noopLogs,
+    });
+    const account = await store.createAccount({
+      source: 'test',
+      identifier: 'x',
+    });
+    const consumer = 'worker:describe:v1';
+    await store.commit({
+      account: account.id,
+      documents: [doc('first', ''), doc('second', '')],
+      cursor: 1,
+    });
+    const first = await store.read.byExternalId(account.id, 'first', 'note');
+    const second = await store.read.byExternalId(account.id, 'second', 'note');
+    await store.ledgerRecordMany(consumer, [
+      { seq: first!.seq, attempts: 0, outcome: 'deferred' },
+      { seq: second!.seq, attempts: 0, outcome: 'deferred' },
+    ]);
+
+    // Each piece of work takes a minute by the clock.
+    let clock = 1_000_000;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    const seenAtSecond: { markdown?: string | null; deferred?: number[] } = {};
+    const worker: Worker = {
+      name: 'describe',
+      version: 1,
+      schedule: { every: '5m' },
+      matches: (c: Change) =>
+        c.kind === 'document' && (c.document.markdown ?? '') === '',
+      async work(c, session) {
+        if (c.kind !== 'document') return 'skip';
+        if (c.document.id === second!.id) {
+          // What a quit right now would leave behind.
+          seenAtSecond.markdown = (
+            await store.read.document(first!.id)
+          )?.markdown;
+          seenAtSecond.deferred = await store.ledgerDeferred(consumer, 0, 10);
+        }
+        clock += 60_000;
+        session.enrich({
+          documentId: c.document.id,
+          markdown: 'a picture of a receipt',
+        });
+        return 'done';
+      },
+    };
+    try {
+      await engine.rerunDeferred(worker);
+    } finally {
+      now.mockRestore();
+    }
+    expect(seenAtSecond.markdown).toBe('a picture of a receipt');
+    expect(seenAtSecond.deferred).toEqual([second!.seq]);
+    expect(await store.ledgerDeferred(consumer, 0, 10)).toEqual([]);
+  });
+
   it('rerunDeferred: pages the backlog — never materializes the whole deferred set at once', async () => {
     // REGRESSION (main-process OOM, 2026-08-24): rerunDeferred used to call
     // store.ledgerDeferred() unbounded and hand every seq to changesAt(),

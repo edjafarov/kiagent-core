@@ -235,6 +235,11 @@ export const SEED_PAGE = 500;
 /** #147 §4 bounded writer units: a sub-commit (or a consumer flush) closes
  *  once it holds this much markdown/text … */
 export const SUB_COMMIT_BYTES = 8 * 1024 * 1024;
+/** A re-drive saves what it has at least this often. Model work (a picture
+ *  description, a transcript) takes seconds per file and writes little text:
+ *  by bytes alone a page of 500 files was held in memory for over an hour,
+ *  nothing showed as done, and a quit lost all of it. */
+export const REDRIVE_SAVE_EVERY_MS = 30_000;
 /** … or this many documents — whichever comes first, and only ever at a
  *  source-item boundary. */
 export const SUB_COMMIT_DOCS = 50;
@@ -2740,6 +2745,15 @@ export function createEngine(deps: EngineDeps): Engine & {
             clear = [];
             staged = 0;
           };
+          let savedAt = Date.now();
+          /** Commit the output so far, THEN resolve its ledger entries — the
+           *  order the page end keeps (see there). */
+          const save = async (): Promise<void> => {
+            await flush();
+            savedAt = Date.now();
+            if (abort.signal.aborted || !ledger.length) return;
+            await store.ledgerRecordMany(consumer, ledger.splice(0));
+          };
           // Same per-batch coalescing as the live tail: changesAt materializes
           // the CURRENT doc for every seq, so a doc with several deferred rows
           // is worked once; its duplicates resolve like a skip.
@@ -2782,6 +2796,9 @@ export function createEngine(deps: EngineDeps): Engine & {
               r.enrich.reduce((n, e) => n + textBytes(e), 0);
             // eslint-disable-next-line no-await-in-loop
             if (staged >= SUB_COMMIT_BYTES) await flush();
+            else if (Date.now() - savedAt >= REDRIVE_SAVE_EVERY_MS)
+              // eslint-disable-next-line no-await-in-loop
+              await save();
           }
 
           // Commit per page rather than accumulating across the whole backlog:
