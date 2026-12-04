@@ -286,3 +286,98 @@ describe('convert worker wiring', () => {
     expect(reran).toEqual(['convert']);
   });
 });
+
+describe('worker wiring', () => {
+  function wired(see: { ready: boolean; coming?: boolean; routed?: boolean }) {
+    const jobs = new Map<string, () => Promise<void>>();
+    const reran: string[] = [];
+    const attached: Worker[] = [];
+    const lent: string[] = [];
+    const platform = {
+      prefs: {
+        get: () => ({ processing: { enabled: true, window: 'always' } }),
+      },
+      scheduler: {
+        env: { onBattery: false, userActive: false },
+        register: (name: string, _c: unknown, fn: () => Promise<void>) => {
+          jobs.set(name, fn);
+        },
+      },
+      store: { ledgerHasDeferred: async () => true },
+      engine: {
+        syncing: () => false,
+        attach: (w: Worker) => {
+          attached.push(w);
+          return { stop: () => {} };
+        },
+        rerunDeferred: async (w: Worker) => {
+          reran.push(w.name);
+        },
+        rerunMissingVision: async () => {},
+        lendsWork: () => false,
+      },
+      inference: {
+        providers: () => [],
+        lent: () => false,
+        fitness: () => [],
+        hasProvider: (kind: string) => kind !== 'see' || see.ready,
+        mayBecomeReady: () => see.coming === true,
+        routes: () =>
+          see.routed
+            ? [{ task: 'vision.describe', providerName: 'r', remote: true }]
+            : [],
+      },
+      lentWork: { register: (w: Worker) => lent.push(w.name) },
+      host: {
+        platform: 'darwin',
+        arch: 'arm64',
+        cores: 8,
+        totalMemBytes: 16 * 1024 ** 3,
+      },
+      llmAccel: () => null,
+    };
+    (platform as Record<string, unknown>).admission = createAdmission({
+      slots: 1,
+      userActive: () => false,
+      enrichment: enrichmentInputsFor(() => platform as never),
+    });
+    const localLlm = fakeProvider();
+    attachBundledWorkers(platform as never, {
+      visionHelper: null,
+      localLlm: localLlm as never,
+      localAsr: fakeProvider() as never,
+    });
+    return { jobs, reran, attached, lent, localLlm };
+  }
+
+  it('is attached, lendable work, with the model task; recognition carries none', () => {
+    const { attached, lent } = wired({ ready: true });
+    const byName = Object.fromEntries(attached.map((w) => [w.name, w]));
+    expect(byName.describe.tasks).toEqual(['vision.describe']);
+    expect(byName.vision.tasks).toBeUndefined();
+    expect(lent).toEqual(
+      expect.arrayContaining(['convert', 'vision', 'describe', 'audio']),
+    );
+  });
+  it('a backlog of recognition never asks for the model install; a backlog of descriptions does', async () => {
+    const { jobs, reran, localLlm } = wired({ ready: true });
+    await jobs.get('worker:vision')!();
+    expect(localLlm.ensureInstalled).not.toHaveBeenCalled();
+    await jobs.get('worker:describe')!();
+    expect(localLlm.ensureInstalled).toHaveBeenCalledTimes(1);
+    expect(reran).toEqual(['vision', 'describe']);
+  });
+  it('with no vision model ready or coming, parked descriptions are not loaded each tick', async () => {
+    const { jobs, reran } = wired({ ready: false });
+    await jobs.get('worker:describe')!();
+    expect(reran).toEqual([]);
+  });
+  it('a model that is downloading, or a route for the describe task, lets the re-drive run', async () => {
+    const coming = wired({ ready: false, coming: true });
+    await coming.jobs.get('worker:describe')!();
+    expect(coming.reran).toEqual(['describe']);
+    const routed = wired({ ready: false, routed: true });
+    await routed.jobs.get('worker:describe')!();
+    expect(routed.reran).toEqual(['describe']);
+  });
+});

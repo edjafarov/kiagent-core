@@ -13,6 +13,7 @@ import type {
 
 import { openDb } from '../../../db/app-db';
 import type { Rasterizer } from '../../../workers/vision/rasterize';
+import { createDescribeWorker } from '../../../workers/describe/describe-worker';
 import { createVisionWorker } from '../../../workers/vision/vision-worker';
 import { openStore } from '../../store/store';
 import type { CoreStore } from '../../store/store';
@@ -755,7 +756,7 @@ describe('engine', () => {
     expect(d.metadata).not.toHaveProperty('ocrProgress');
   }, 10000);
 
-  it('a dead VLM: 3 real see failures over re-drives complete the doc OCR-only, with exactly one feed change', async () => {
+  it('a dead VLM: recognition closes the doc at once; 3 real see failures over re-drives close its description, one feed change each', async () => {
     const rasterizer: Rasterizer = {
       pdfToPngs: async (_b, { pages }) => ({
         pageCount: 2,
@@ -790,7 +791,10 @@ describe('engine', () => {
       source: 'pdfsrc',
       identifier: 'vlm',
     });
-    const worker = createVisionWorker({ rasterizer, laneOpen: () => true });
+    const vision = engine.attach(
+      createVisionWorker({ rasterizer, laneOpen: () => true }),
+    );
+    const worker = createDescribeWorker({ rasterizer, laneOpen: () => true });
     const handle = engine.attach(worker);
     // Every feed change for the doc (the commit appends an 'account' change
     // too, so seq arithmetic would not count the doc's own changes).
@@ -827,11 +831,12 @@ describe('engine', () => {
       (await store.read.search({ account: account.id, limit: 10 })).find(
         (x) => x.externalId === 'thin.pdf',
       )!;
-    await waitFor(() => store.ledgerHasDeferred('worker:vision:v1'), 2000);
+    await waitFor(() => store.ledgerHasDeferred('worker:describe:v1'), 2000);
     await engine.rerunDeferred(worker);
     await engine.rerunDeferred(worker);
     await handle.stop();
-    await waitFor(async () => seen.length >= 2, 2000);
+    await vision.stop();
+    await waitFor(async () => seen.length >= 3, 2000);
     await new Promise((r) => setTimeout(r, 300)); // nothing else may follow
     await spy.stop();
     const d = await stored();
@@ -839,10 +844,16 @@ describe('engine', () => {
       engine: 'local-ocr',
       vlm: 'unavailable',
     });
+    expect(d.metadata).not.toHaveProperty('describe');
     expect(d.markdown).toContain('few words');
-    // Bumps and defers append no change: the commit, then the completion.
-    expect(seen).toHaveLength(2);
-    expect(seen[1]).toHaveProperty('extraction');
+    // Bumps and defers append no change: the commit, the recognised text
+    // (with the pages left for a description), then the close.
+    expect(seen).toHaveLength(3);
+    expect(seen[1]).toMatchObject({
+      extraction: { engine: 'local-ocr' },
+      describe: { pages: [1, 2] },
+    });
+    expect(seen[2]).toHaveProperty('extraction.vlm', 'unavailable');
   }, 10000);
 
   it('worker session: read/see route to the plane, enrich commits with the cursor', async () => {

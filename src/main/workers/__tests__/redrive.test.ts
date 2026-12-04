@@ -114,6 +114,26 @@ describe('registerRedrive', () => {
     expect(b.repairs).toEqual([]); // only vision has the missed-work repair
   });
 
+  it('a held re-drive still asks for the install, but loads no parked work', async () => {
+    const calls: string[] = [];
+    const llm = { ensureInstalled: () => calls.push('llm') };
+    const held = makePlatform(['worker:describe:v1']);
+    registerRedrive(held.platform, worker('describe', 1), [llm], {
+      skip: () => true,
+    });
+    await held.registered[0].cb();
+    expect(calls).toEqual(['llm']);
+    expect(held.reruns).toEqual([]);
+
+    const free = makePlatform(['worker:describe:v1']);
+    registerRedrive(free.platform, worker('describe', 1), [llm], {
+      skip: () => false,
+    });
+    await free.registered[0].cb();
+    expect(free.reruns).toEqual(['describe']);
+    expect(free.repairs).toEqual([]); // only vision has the missed-work repair
+  });
+
   it('does nothing when the ledger is empty', async () => {
     const calls: string[] = [];
     const { platform, registered, reruns } = makePlatform([]);

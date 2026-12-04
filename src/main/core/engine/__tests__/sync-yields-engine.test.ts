@@ -801,7 +801,7 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
             mime: 'application/pdf',
             filename: 'scan.pdf',
             sizeBytes: pdfBytes.length,
-            conversion: { status: 'needs-ocr', pages: [2], quality: 1 },
+            conversion: { status: 'needs-ocr', pages: [2], quality: 2 },
           },
           createdAt: null,
         },

@@ -21,7 +21,7 @@ export interface ProcessingStatusDeps {
     variants?: Array<{ status: ProviderStatus }>;
   }>;
   activeCalls: Pick<ActiveCalls, 'list' | 'onChange'>;
-  /** Wake the deferred-work re-drive (worker:vision, worker:audio). */
+  /** Wake the deferred-work re-drive (worker:vision, worker:describe, worker:audio). */
   wakeWorkers: () => Promise<void>;
   patch: (p: Partial<AppState['processing']>) => void;
   warn: (msg: string) => void;
@@ -35,6 +35,7 @@ export async function wakeDeferredWorkers(scheduler: {
 }): Promise<void> {
   await Promise.allSettled([
     scheduler.trigger('worker:vision'),
+    scheduler.trigger('worker:describe'),
     scheduler.trigger('worker:audio'),
   ]);
 }

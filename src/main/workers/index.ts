@@ -12,6 +12,8 @@ import type { LocalAsrProvider } from '../providers/local-asr';
 import type { LocalLlmProvider } from '../providers/local-llm/provider';
 import { createAudioWorker } from './audio/audio-worker';
 import { createConvertWorker } from './convert/convert-worker';
+import { createDescribeWorker } from './describe/describe-worker';
+import { sipsConverter } from './describe/sips';
 import type { ImageDownscaler } from './vision/downscale';
 import { VISION_WORKER } from './vision/identity';
 import { pickRasterizer } from './vision/rasterize';
@@ -26,8 +28,8 @@ export function attachBundledWorkers(
     visionHelper: VisionHelper | null;
     localLlm: LocalLlmProvider;
     localAsr: LocalAsrProvider;
-    /** Absent in tests / non-Electron hosts — the worker falls back to a
-     *  pass-through, i.e. today's behaviour. */
+    /** Clamps an image for the vision model. Absent in tests / non-Electron
+     *  hosts — the describe worker falls back to a pass-through. */
     downscale?: ImageDownscaler;
   },
 ): Handle {
@@ -44,33 +46,55 @@ export function attachBundledWorkers(
     now: [],
   }));
 
+  const rasterizer = pickRasterizer(
+    deps.visionHelper,
+    process.platform,
+    platform.converter,
+  );
+  /** What a device offers for one kind of model work, for lent jobs. */
+  const fitness = (kind: 'read' | 'see') => () => {
+    const f = platform.inference.fitness().find((x) => x.kind === kind);
+    const now = f?.local === 'ready' ? [kind] : [];
+    const can = f && f.local !== 'none' ? [kind] : [];
+    return { ready: now.length > 0, can, now };
+  };
+  // Text recognition. No model: its backlog never asks for a download.
   const worker = createVisionWorker({
-    rasterizer: pickRasterizer(
-      deps.visionHelper,
-      process.platform,
-      platform.converter,
-    ),
-    // A busy device still starts vision work a helper will answer.
-    laneOpen: () => backgroundAdmits(platform, VISION_KINDS),
+    rasterizer,
+    // A busy device still starts work a helper will answer.
+    laneOpen: () => backgroundAdmits(platform, READ_KINDS),
     parsePdfPages: (bytes, signal) =>
       platform.converter.parsePdfPages(bytes, signal),
     foregroundIdle: (signal) => platform.admission.foregroundIdle(signal),
   });
   const handle = platform.engine.attach(worker);
-  platform.lentWork.register(worker, () => {
-    const now: string[] = [];
-    const can: string[] = [];
-    for (const f of platform.inference.fitness()) {
-      if (f.kind !== 'read' && f.kind !== 'see') continue;
-      if (f.local === 'ready') now.push(f.kind);
-      if (f.local !== 'none') can.push(f.kind);
-    }
-    return { ready: now.length > 0, can, now };
+  platform.lentWork.register(worker, fitness('read'));
+  // NOT boot.attachWorker: the re-drive job additionally skips outside the
+  // processing window and repairs recognition work the feed missed.
+  registerRedrive(platform, worker, [], { kinds: READ_KINDS });
+
+  // Descriptions by the vision model, for what recognition left in
+  // `metadata.describe`.
+  const seeReady = () =>
+    platform.inference.hasProvider('see') ||
+    platform.inference.routes().some((r) => r.task === 'vision.describe');
+  const describeWorker = createDescribeWorker({
+    rasterizer,
+    laneOpen: () => backgroundAdmits(platform, SEE_KINDS),
+    foregroundIdle: (signal) => platform.admission.foregroundIdle(signal),
+    seeReady,
+    downscale: deps.downscale,
+    convertImage: sipsConverter(),
   });
-  // NOT boot.attachWorker: the re-drive job additionally (1) skips outside
-  // the processing window and (2) triggers the model auto-install when
-  // deferred vision work exists — the user-approved auto-download path.
-  registerRedrive(platform, worker, [deps.localLlm]);
+  platform.engine.attach(describeWorker);
+  platform.lentWork.register(describeWorker, fitness('see'));
+  // Deferred descriptions are what asks for the model: the user-approved
+  // auto-download path. With no model ready, coming or lent, every image
+  // stays parked, and loading them each tick would be for nothing.
+  registerRedrive(platform, describeWorker, [deps.localLlm], {
+    kinds: SEE_KINDS,
+    skip: () => !seeReady() && !platform.inference.mayBecomeReady('see'),
+  });
 
   // The audio transcription worker runs the SAME lifecycle over its own
   // consumer/cursor. Its handle is discarded like vision's — shutdown stops
@@ -116,29 +140,32 @@ export function attachBundledWorkers(
   return handle;
 }
 
+const READ_KINDS = ['read'] as const;
+const SEE_KINDS = ['see'] as const;
+
 /** The deferred-work re-drive job shared by the bundled workers: gated on the
  *  processing window, also repairs missed vision work after the feed cursor,
- *  and triggers ONLY the installers passed for this worker — deferred OCR
- *  work must never download whisper, and deferred audio work must not keep
- *  Gemma installs warm (demand-only downloading, spec §5). The consumer is
- *  DERIVED from the worker (worker:<name>:v<version>) so a version bump can
- *  never desynchronise the gate from the engine's ledger. Exported for tests. */
-const VISION_KINDS = ['see', 'read'] as const;
-
+ *  and triggers ONLY the installers passed for this worker — deferred
+ *  recognition must never download a model, and deferred audio work must not
+ *  keep Gemma installs warm (demand-only downloading, spec §5). The consumer
+ *  is DERIVED from the worker (worker:<name>:v<version>) so a version bump can
+ *  never desynchronise the gate from the engine's ledger. Exported for tests.
+ *  `kinds`: the model work a helper may answer while this device is busy
+ *  (absent = the worker runs its model here: the plain lane). `skip`: hold
+ *  the re-run of parked work (the installers are still asked). */
 export function registerRedrive(
   platform: CorePlatform,
   worker: Worker,
   installers: Array<{ ensureInstalled(): void }>,
+  opts: { kinds?: readonly ('see' | 'read')[]; skip?: () => boolean } = {},
 ): void {
   platform.scheduler.register(
     `worker:${worker.name}`,
     worker.schedule as { every: string },
     async () => {
-      // Audio runs its model here, never on a helper: the plain lane.
-      const admitted =
-        worker.name === 'vision'
-          ? backgroundAdmits(platform, VISION_KINDS)
-          : backgroundLaneOpen(platform);
+      const admitted = opts.kinds
+        ? backgroundAdmits(platform, opts.kinds)
+        : backgroundLaneOpen(platform);
       // Or a helper runs this worker's whole jobs while this device may not.
       if (!admitted && !platform.engine.lendsWork(worker)) return;
       const consumer = workerConsumerName(worker);
@@ -148,7 +175,7 @@ export function registerRedrive(
       const hasDeferred = await platform.store.ledgerHasDeferred(consumer);
       if (hasDeferred) {
         for (const i of installers) i.ensureInstalled(); // no-op if installed/downloading/opted-out
-        await platform.engine.rerunDeferred(worker);
+        if (!opts.skip?.()) await platform.engine.rerunDeferred(worker);
       }
       if (worker.name === 'vision')
         await platform.engine.rerunMissingVision(worker);

@@ -115,13 +115,14 @@ test('refreshWaiting recomputes now and pushes only a changed count', async () =
   ).toEqual([2]);
 });
 
-test('wakeDeferredWorkers triggers the vision and audio workers and survives a failure', async () => {
+test('wakeDeferredWorkers triggers the vision, describe and audio workers and survives a failure', async () => {
   const trigger = jest.fn(async (id: string) => {
     if (id === 'worker:vision') throw new Error('x');
   });
   await wakeDeferredWorkers({ trigger });
   expect(trigger.mock.calls.map(([id]) => id)).toEqual([
     'worker:vision',
+    'worker:describe',
     'worker:audio',
   ]);
 });
