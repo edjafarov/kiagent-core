@@ -202,12 +202,28 @@ export function createConvertWorker(
       // reads fine look damaged.
       const recheck = needsRecheck(doc, kind);
       if (recheck && (await session.bump('recheck')) === 1) return 'defer';
-      const stampOk = (): WorkOutcome =>
-        record('ok', { quality: QUALITY_VERSION });
+      const prior = meta.conversion as ConversionOutcome | undefined;
+      // The re-check could not look at the file: what was known about it
+      // stays (a file listed for recognition stays listed), marked checked.
+      const keep = (): WorkOutcome => {
+        session.enrich({
+          documentId: doc.id,
+          metadata: {
+            conversion: prior
+              ? { ...prior, quality: QUALITY_VERSION }
+              : {
+                  status: 'ok',
+                  at: now().toISOString(),
+                  quality: QUALITY_VERSION,
+                },
+          },
+        });
+        return 'done';
+      };
       const capBytes = convertCapFor(kind);
       const declared = num(meta.sizeBytes) ?? num(meta.size);
       if (declared !== undefined && declared > capBytes)
-        return recheck ? stampOk() : record('too-large');
+        return recheck ? keep() : record('too-large');
 
       // A fetch that fails right now (source still registering, offline,
       // re-auth needed) throws FetchDeferredError; the engine parks it for
@@ -216,11 +232,9 @@ export function createConvertWorker(
       // copies and parse together.
       const rssBefore = process.memoryUsage().rss;
       const bytes = await session.fetchBytes(doc);
-      if (!bytes) return recheck ? stampOk() : record('unavailable');
+      if (!bytes) return recheck ? keep() : record('unavailable');
       if (bytes.length > capBytes)
-        return recheck
-          ? stampOk()
-          : record('too-large', { bytes: bytes.length });
+        return recheck ? keep() : record('too-large', { bytes: bytes.length });
       const large =
         Math.max(declared ?? 0, bytes.length) > MAX_LOCAL_BINARY_BYTES;
       // No crash fence: the parse runs in the kia-converter child (#136), so
@@ -234,7 +248,7 @@ export function createConvertWorker(
         // Transient: the child could not start, or this run was cancelled.
         if (err instanceof ConverterUnavailableError || isAbortError(err))
           return 'defer';
-        if (recheck) return stampOk();
+        if (recheck) return keep();
         if (err instanceof ConverterCrashedError)
           return record('failed', { error: 'converter crashed' });
         if (err instanceof ConverterTimeoutError)
@@ -251,7 +265,8 @@ export function createConvertWorker(
       if (res.markdown === null || res.markdown.trim().length === 0) {
         // A re-checked file whose only text was the watermark loses it and
         // goes to recognition; any other empty re-parse changes nothing.
-        if (recheck && !res.watermark) return stampOk();
+        if (recheck && !res.watermark)
+          return record('ok', { quality: QUALITY_VERSION });
         return record('text-poor', recheck ? { markdown: '' } : {});
       }
       const capped = capMarkdown(res.markdown);
@@ -273,7 +288,10 @@ export function createConvertWorker(
       }
       return record('ok', {
         ...text,
-        ...(write && capped.truncated ? { truncated: true as const } : {}),
+        // Text left as it is keeps the note that it was cut.
+        ...((write ? capped.truncated : prior?.truncated)
+          ? { truncated: true as const }
+          : {}),
         // Assessed by the current text-quality rules.
         ...(kind === 'pdf' ? { quality: QUALITY_VERSION } : {}),
       });

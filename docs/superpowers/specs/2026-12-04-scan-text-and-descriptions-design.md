@@ -69,7 +69,7 @@ and runs in the converter child, as today.
 `parsePdfPages` already reads every text item with its transform. A text item
 is watermark when both hold:
 
-- it is drawn at an angle: both `transform[1]` and `transform[2]` are larger
+- it is drawn at an angle: both `transform[0]` and `transform[1]` are larger
   than 5% of the item's scale (not horizontal, not a 90-degree turn);
 - the same string appears on at least half of the document's pages, and on at
   least two.
@@ -114,8 +114,9 @@ A watermark-only scan is exactly that case now.
 
 `needsOcrMarker` and the `ok` stamp carry `quality: 2`
 (`QUALITY_VERSION = 2`). The marker also carries `readable: true` when every
-listed page is listed only for being a scan, that is, each has a good text
-layer. Such a file already has all its text; recognition can only add to it
+listed page is listed only for being a scan and has a good text layer of at
+least 200 non-space characters (a stamp or a page number over a scan is good
+text, but not the page's text). Such a file already has all its text; recognition can only add to it
 (used by the status, section 7).
 
 ### 4.4 PDFs already in the store
@@ -153,8 +154,10 @@ as it is, as today: it may have come from the file's connector and not from
 this parser.
 
 A re-check that cannot fetch or parse (no bytes, too large, a crash or a
-timeout) must not make a good file look damaged: it stamps
-`{status:'ok', quality:2}` and leaves the text alone.
+timeout) must not make a good file look damaged: it leaves the text alone
+and keeps the marker the file had, with `quality: 2` (a file with no marker
+gets `{status:'ok', quality:2}`). A file already listed for recognition under
+the old rules so stays listed.
 
 ## 5. Text recognition (the vision worker)
 
@@ -603,3 +606,7 @@ Round 5 (both satisfied), advisories taken:
 - Layer words are compared whole.
 - The settings line says when it waits for a model; the 24 hours ending
   before a description is accepted.
+
+After the first code review (tasks 1 and 2): the angle test names the right
+matrix entries (4.1); `readable` needs 200 characters of layer text per listed
+page (4.3); a re-check that cannot read the file keeps its marker (4.4).

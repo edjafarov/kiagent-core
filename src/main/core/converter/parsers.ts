@@ -146,7 +146,7 @@ async function parsePdfText(
   bytes: Uint8Array,
 ): Promise<{ pages: string[]; watermark: boolean }> {
   const pdfParse = (await import('pdf-parse')).default;
-  const items: PdfTextItem[][] = [];
+  const items: { str: string; y: number; angled: boolean }[][] = [];
   // A fresh copy: Buffer.from() places inputs under 4 KB in a slice of
   // Node's shared pool, and pdf-parse's pdf.js reads the whole underlying
   // ArrayBuffer — every small PDF failed "bad XRef entry".
@@ -159,7 +159,12 @@ async function parsePdfText(
         normalizeWhitespace: false,
         disableCombineTextItems: false,
       });
-      items[pageData.pageIndex] = tc.items;
+      // Only what the second pass needs: a long file has many items.
+      items[pageData.pageIndex] = tc.items.map((it) => ({
+        str: it.str,
+        y: it.transform[5],
+        angled: isAngled(it.transform),
+      }));
       return '';
     },
   });
@@ -169,7 +174,7 @@ async function parsePdfText(
   for (const page of items) {
     const seen = new Set<string>();
     for (const it of page ?? []) {
-      if (!it.str.trim() || !isAngled(it.transform)) continue;
+      if (!it.str.trim() || !it.angled) continue;
       seen.add(it.str);
     }
     for (const str of seen) angledOn.set(str, (angledOn.get(str) ?? 0) + 1);
@@ -183,13 +188,12 @@ async function parsePdfText(
     let lastY: number | undefined;
     let text = '';
     for (const it of items[i] ?? []) {
-      if (marks.has(it.str) && isAngled(it.transform)) {
+      if (it.angled && marks.has(it.str)) {
         watermark = true;
         continue;
       }
-      const y = it.transform[5];
-      text += lastY === y || lastY === undefined ? it.str : `\n${it.str}`;
-      lastY = y;
+      text += lastY === it.y || lastY === undefined ? it.str : `\n${it.str}`;
+      lastY = it.y;
     }
     return text;
   });
@@ -202,6 +206,9 @@ export async function parsePdfPages(bytes: Uint8Array): Promise<string[]> {
   return (await parsePdfText(bytes)).pages;
 }
 
+/** A scan page's text layer counts as the page's text from this many
+ *  non-space characters (the bar under which a recognised page is visual). */
+const READABLE_LAYER_CHARS = 200;
 /** A page is a scan page when pictures cover at least this share of it. */
 const SCAN_SHARE = 0.5;
 /** Pages looked at for pictures: the text-recognition cap. */
@@ -331,10 +338,20 @@ export async function parseDetailed(
   const ocrPages = pages
     .map((_, i) => i + 1)
     .filter((n) => bad.has(n) || scans.has(n));
+  // Listed only for being scans, each with a full page of good text: the
+  // file already has all its text. A stamp or a page number over a scan is
+  // good text too, but not the page's text.
+  const readable =
+    ocrPages.length > 0 &&
+    ocrPages.every(
+      (n) =>
+        !bad.has(n) &&
+        pages[n - 1].replace(/\s+/g, '').length >= READABLE_LAYER_CHARS,
+    );
   return {
     markdown: text,
     ...(ocrPages.length ? { ocrPages } : {}),
-    ...(ocrPages.length && bad.size === 0 ? { readable: true as const } : {}),
+    ...(readable ? { readable: true as const } : {}),
     ...mark,
   };
 }

@@ -98,7 +98,8 @@ it('the marker is deterministic: converting the same bytes twice gives identical
 // ── Scan pages and watermark text (scan-text spec §4) ──────────────────────
 const WATERMARK = 'Project Alpha reader@example.com 2026-01-02 10:00';
 const LONG_TEXT = Array.from({ length: 6 }, () => PROSE_LINES).flat();
-const pdf = (bytes: Uint8Array) => parseDetailed(bytes, 'application/pdf', 'x.pdf');
+const pdf = (bytes: Uint8Array) =>
+  parseDetailed(bytes, 'application/pdf', 'x.pdf');
 
 it('a scan whose only text is a repeated angled watermark has no text and no watermark', async () => {
   const r = await pdf(
@@ -169,4 +170,12 @@ it('the commit path writes the readable mark and quality 2', async () => {
     quality: 2,
     readable: true,
   });
+});
+
+it('a scan page whose layer is only a stamp is listed but the file is not called readable', async () => {
+  const r = await pdf(
+    multiPagePdf([{ picture: 1, text: PROSE_LINES }, { text: LONG_TEXT }]),
+  );
+  expect(r.ocrPages).toEqual([1]);
+  expect(r.readable).toBeUndefined();
 });

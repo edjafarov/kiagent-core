@@ -785,6 +785,34 @@ describe('re-checking old text PDFs once (scan pages, watermark)', () => {
       ]);
     },
   );
+  it('a file already listed for recognition stays listed when the re-check cannot read it', async () => {
+    const s = second(async () => null);
+    const listed = oldPdf(stored, {
+      status: 'needs-ocr',
+      pages: [2, 5],
+      quality: 1,
+    });
+    expect(await worker.work(change(listed), s)).toBe('done');
+    expect(s.enriched).toEqual([
+      {
+        documentId: 'd',
+        metadata: {
+          conversion: { status: 'needs-ocr', pages: [2, 5], quality: 2 },
+        },
+      },
+    ]);
+  });
+  it('a clean re-check keeps the note that the stored text was cut', async () => {
+    const s = second(async () => multiPagePdf([{ text: PROSE_LINES }]));
+    await worker.work(
+      change(oldPdf(stored, { status: 'ok', at: 'x', truncated: true })),
+      s,
+    );
+    expect(s.enriched[0].metadata.conversion).toEqual({
+      ...OK,
+      truncated: true,
+    });
+  });
   it('a file over the size cap is stamped ok without a fetch', async () => {
     const s = second(async () => {
       throw new Error('must not fetch');
