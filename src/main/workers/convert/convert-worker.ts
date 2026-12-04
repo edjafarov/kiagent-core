@@ -202,11 +202,8 @@ export function createConvertWorker(
       // reads fine look damaged.
       const recheck = needsRecheck(doc, kind);
       if (recheck && (await session.bump('recheck')) === 1) return 'defer';
-      const stampOk = (markdown?: string): WorkOutcome =>
-        record('ok', {
-          quality: QUALITY_VERSION,
-          ...(markdown !== undefined ? { markdown } : {}),
-        });
+      const stampOk = (): WorkOutcome =>
+        record('ok', { quality: QUALITY_VERSION });
       const capBytes = convertCapFor(kind);
       const declared = num(meta.sizeBytes) ?? num(meta.size);
       if (declared !== undefined && declared > capBytes)
@@ -251,45 +248,33 @@ export function createConvertWorker(
         release();
       }
       if (large) logPeak(session, name ?? doc.id, bytes.length, rssBefore); // the memory probe
-      const empty = res.markdown === null || res.markdown.trim().length === 0;
-      if (recheck) {
-        // The stored text may have come from the file's connector and not
-        // from this parser: it is replaced only when the parser took
-        // watermark text out of it.
-        if (empty)
-          return res.watermark
-            ? record('text-poor', { markdown: '' })
-            : stampOk();
-        const markdown = res.watermark
-          ? capMarkdown(res.markdown as string).markdown
-          : undefined;
-        if (!res.ocrPages) return stampOk(markdown);
-        session.enrich({
-          documentId: doc.id,
-          ...(markdown !== undefined ? { markdown } : {}),
-          metadata: {
-            conversion: needsOcrMarker(res.ocrPages, res.readable),
-          },
-        });
-        return 'done';
+      if (res.markdown === null || res.markdown.trim().length === 0) {
+        // A re-checked file whose only text was the watermark loses it and
+        // goes to recognition; any other empty re-parse changes nothing.
+        if (recheck && !res.watermark) return stampOk();
+        return record('text-poor', recheck ? { markdown: '' } : {});
       }
-      if (empty) return record('text-poor');
-      const capped = capMarkdown(res.markdown as string);
+      const capped = capMarkdown(res.markdown);
+      // A re-checked file's stored text may have come from its connector and
+      // not from this parser: it is replaced only when the parser took
+      // watermark text out of it.
+      const write = !recheck || res.watermark === true;
+      const text = write ? { markdown: capped.markdown } : {};
       if (res.ocrPages) {
         // Deterministic marker, no `at` (the commit path writes the same
-        // one; contentHash covers metadata). All text is kept: OCR replaces
-        // a listed page's text only when it reads something.
+        // one; contentHash covers metadata). All text is kept: recognition
+        // decides per listed page what to store (vision worker).
         session.enrich({
           documentId: doc.id,
-          markdown: capped.markdown,
+          ...text,
           metadata: { conversion: needsOcrMarker(res.ocrPages, res.readable) },
         });
         return 'done';
       }
       return record('ok', {
-        markdown: capped.markdown,
-        ...(capped.truncated ? { truncated: true as const } : {}),
-        // Assessed by the current text-quality rules (garbled-PDF §5).
+        ...text,
+        ...(write && capped.truncated ? { truncated: true as const } : {}),
+        // Assessed by the current text-quality rules.
         ...(kind === 'pdf' ? { quality: QUALITY_VERSION } : {}),
       });
     },
