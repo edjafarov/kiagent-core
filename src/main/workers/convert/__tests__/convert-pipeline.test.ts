@@ -658,14 +658,18 @@ describe('convert pipeline (real store + engine)', () => {
     });
   }, 15000);
 
-  it('a replay re-assesses an old garbled PDF row once and never fetches a clean one', async () => {
+  it('a replay re-checks each old text PDF row once, on the re-drive', async () => {
     const garbledText = shifted([...PROSE_LINES, ...PROSE_LINES]).join('\n');
     const fetched: string[] = [];
     const src: Source = {
       ...bytesOnlySource(multiPagePdf([{ text: shifted(PROSE_LINES) }])),
       fetchBytes: async (_s: unknown, d: Document) => {
         fetched.push(d.externalId);
-        return multiPagePdf([{ text: shifted(PROSE_LINES) }]);
+        return multiPagePdf([
+          {
+            text: d.externalId === 'clean' ? PROSE_LINES : shifted(PROSE_LINES),
+          },
+        ]);
       },
     } as Source;
     const engine = engineWith(new Map([[src.descriptor.id, src]]));
@@ -695,13 +699,20 @@ describe('convert pipeline (real store + engine)', () => {
       ],
       cursor: 1,
     });
-    const handle = engine.attach(createConvertWorker());
+    const worker = createConvertWorker();
+    const handle = engine.attach(worker);
     const conv = async (id: string) =>
       ((await read(account.id, id)).metadata as { conversion?: unknown })
         .conversion;
-    await waitFor(async () =>
-      JSON.stringify(await conv('garbled')).includes('needs-ocr'),
-    );
+    // The first sight of each row is deferred; the re-drive does the work.
+    await waitFor(async () => {
+      await engine.rerunDeferred(worker);
+      return (
+        JSON.stringify(await conv('garbled')).includes('needs-ocr') &&
+        JSON.stringify(await conv('clean')).includes('"quality":2')
+      );
+    });
+    await engine.rerunDeferred(worker);
     await handle.stop();
     expect(await conv('garbled')).toEqual({
       status: 'needs-ocr',
@@ -709,6 +720,10 @@ describe('convert pipeline (real store + engine)', () => {
       quality: 2,
     });
     expect((await read(account.id, 'garbled')).markdown).toBe(garbledText);
-    expect(fetched).toEqual(['garbled']);
+    expect(await conv('clean')).toMatchObject({ status: 'ok', quality: 2 });
+    expect((await read(account.id, 'clean')).markdown).toBe(
+      PROSE_LINES.join('\n'),
+    );
+    expect([...fetched].sort()).toEqual(['clean', 'garbled']);
   });
 });

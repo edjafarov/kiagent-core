@@ -38,7 +38,10 @@ export interface ConversionOutcome {
   /** needs-ocr: 1-based pages to OCR, ascending. */
   pages?: number[];
   /** PDFs: the text-quality rules version that assessed this outcome. */
-  quality?: 1;
+  quality?: number;
+  /** needs-ocr: every listed page is listed only for being a scan, each has
+   *  a good text layer: the file already has all its text. */
+  readable?: true;
   /** failed only: the converter child died on this document (#136). Written
    *  by the commit path, deterministically (no `at`). */
   reason?: 'crash';

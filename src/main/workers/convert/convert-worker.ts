@@ -20,7 +20,7 @@ import {
   type Converter,
   type ParseResult,
 } from '@main/core/converter/converter';
-import { assessPage } from '@main/core/engine/text-quality';
+import { QUALITY_VERSION } from '@main/core/engine/text-quality';
 import {
   capMarkdown,
   convertibleKind,
@@ -54,6 +54,7 @@ interface ConvertMeta {
   size?: unknown;
   conversion?: unknown;
   extraction?: unknown;
+  ocrProgress?: unknown;
 }
 
 const str = (v: unknown): string | undefined =>
@@ -93,31 +94,30 @@ export function isConvertCandidate(doc: Document): boolean {
       st === 'too-large' &&
       declared !== undefined &&
       Math.max(declared, num(fetched) ?? 0) <= convertCapFor(kind);
-    return (
-      reAdmitTooLarge ||
-      needsReassessment(
-        doc,
-        kind,
-        meta.conversion as { status?: unknown; quality?: unknown },
-      )
-    );
+    return reAdmitTooLarge || needsRecheck(doc, kind);
   }
   if ((doc.markdown ?? '').trim().length >= HAS_TEXT_CHARS)
-    return needsReassessment(doc, kind, undefined);
+    return needsRecheck(doc, kind);
   return true;
 }
 
-/** Garbled-spec §5: an old PDF with text not yet assessed by the current
- *  rules. `quality` marks "assessed" — never re-admitted. Deliberately O(1)
- *  in the markdown: matches() runs synchronously over every feed row, so the
- *  O(n) garble check runs once in work(), which persists its verdict. */
-function needsReassessment(
-  doc: Document,
-  kind: ConvertibleKind,
-  conv: { status?: unknown; quality?: unknown } | undefined,
-): boolean {
-  if (kind !== 'pdf' || conv?.quality != null) return false;
-  if (conv != null && conv.status !== 'ok') return false;
+/** A PDF with text that the current rules (QUALITY_VERSION) have not looked
+ *  at: no marker, or `ok` / `needs-ocr` stamped by older rules. Whether a
+ *  page is a scan cannot be told from the stored text, so work() fetches and
+ *  parses it once. A file recognition has started on keeps its page list.
+ *  O(1) in the markdown: matches() runs over every feed row. */
+function needsRecheck(doc: Document, kind: ConvertibleKind): boolean {
+  if (kind !== 'pdf') return false;
+  const meta = doc.metadata as ConvertMeta;
+  const conv = meta.conversion as
+    | { status?: unknown; quality?: unknown }
+    | undefined;
+  if (conv != null) {
+    if (conv.quality === QUALITY_VERSION) return false;
+    if (conv.status === 'needs-ocr') {
+      if (meta.ocrProgress != null) return false;
+    } else if (conv.status !== 'ok') return false;
+  }
   return (doc.markdown ?? '').trim().length >= HAS_TEXT_CHARS;
 }
 
@@ -157,8 +157,8 @@ export function createConvertWorker(
   return {
     name: 'convert',
     lendable: true,
-    // Replay archived-web and Numbers attachments already passed by v3.
-    version: 4,
+    // Every stored text PDF passes once more: scan pages and watermark text.
+    version: 5,
     schedule: { every: '5m' }, // re-drive for docs deferred while their source was registering
     matches: (change: Change) =>
       change.kind === 'document' && isConvertCandidate(change.document),
@@ -176,7 +176,7 @@ export function createConvertWorker(
           error?: string;
           truncated?: true;
           bytes?: number;
-          quality?: 1;
+          quality?: number;
         } = {},
       ): WorkOutcome => {
         const conversion: ConversionOutcome = {
@@ -197,27 +197,20 @@ export function createConvertWorker(
 
       const kind = convertibleKind(str(meta.mime), name);
       if (kind === null) return 'skip';
-      // An unassessed old PDF whose stored text reads clean: persist the
-      // verdict without fetching (matches() no longer reads the text).
-      const prior = meta.conversion as
-        | { status?: unknown; quality?: unknown }
-        | undefined;
-      if (
-        needsReassessment(doc, kind, prior) &&
-        assessPage(doc.markdown ?? '') !== 'garbled'
-      ) {
-        session.enrich({
-          documentId: doc.id,
-          metadata: {
-            conversion: { ...prior, status: 'ok', quality: 1 },
-          },
+      // An old text PDF being re-checked: it is not new work, so it waits
+      // for the re-drive, and nothing that goes wrong may make a file that
+      // reads fine look damaged.
+      const recheck = needsRecheck(doc, kind);
+      if (recheck && (await session.bump('recheck')) === 1) return 'defer';
+      const stampOk = (markdown?: string): WorkOutcome =>
+        record('ok', {
+          quality: QUALITY_VERSION,
+          ...(markdown !== undefined ? { markdown } : {}),
         });
-        return 'done';
-      }
       const capBytes = convertCapFor(kind);
       const declared = num(meta.sizeBytes) ?? num(meta.size);
       if (declared !== undefined && declared > capBytes)
-        return record('too-large');
+        return recheck ? stampOk() : record('too-large');
 
       // A fetch that fails right now (source still registering, offline,
       // re-auth needed) throws FetchDeferredError; the engine parks it for
@@ -226,9 +219,11 @@ export function createConvertWorker(
       // copies and parse together.
       const rssBefore = process.memoryUsage().rss;
       const bytes = await session.fetchBytes(doc);
-      if (!bytes) return record('unavailable');
+      if (!bytes) return recheck ? stampOk() : record('unavailable');
       if (bytes.length > capBytes)
-        return record('too-large', { bytes: bytes.length });
+        return recheck
+          ? stampOk()
+          : record('too-large', { bytes: bytes.length });
       const large =
         Math.max(declared ?? 0, bytes.length) > MAX_LOCAL_BINARY_BYTES;
       // No crash fence: the parse runs in the kia-converter child (#136), so
@@ -242,6 +237,7 @@ export function createConvertWorker(
         // Transient: the child could not start, or this run was cancelled.
         if (err instanceof ConverterUnavailableError || isAbortError(err))
           return 'defer';
+        if (recheck) return stampOk();
         if (err instanceof ConverterCrashedError)
           return record('failed', { error: 'converter crashed' });
         if (err instanceof ConverterTimeoutError)
@@ -255,22 +251,30 @@ export function createConvertWorker(
         release();
       }
       if (large) logPeak(session, name ?? doc.id, bytes.length, rssBefore); // the memory probe
-      // A doc that arrived WITH text is only re-assessed (§5): its markdown
-      // is never touched, only the outcome marker is written.
-      if ((doc.markdown ?? '').trim().length >= HAS_TEXT_CHARS) {
-        const conversion = res.ocrPages
-          ? needsOcrMarker(res.ocrPages)
-          : {
-              status: 'ok' as const,
-              at: now().toISOString(),
-              quality: 1 as const,
-            };
-        session.enrich({ documentId: doc.id, metadata: { conversion } });
+      const empty = res.markdown === null || res.markdown.trim().length === 0;
+      if (recheck) {
+        // The stored text may have come from the file's connector and not
+        // from this parser: it is replaced only when the parser took
+        // watermark text out of it.
+        if (empty)
+          return res.watermark
+            ? record('text-poor', { markdown: '' })
+            : stampOk();
+        const markdown = res.watermark
+          ? capMarkdown(res.markdown as string).markdown
+          : undefined;
+        if (!res.ocrPages) return stampOk(markdown);
+        session.enrich({
+          documentId: doc.id,
+          ...(markdown !== undefined ? { markdown } : {}),
+          metadata: {
+            conversion: needsOcrMarker(res.ocrPages, res.readable),
+          },
+        });
         return 'done';
       }
-      if (res.markdown === null || res.markdown.trim().length === 0)
-        return record('text-poor');
-      const capped = capMarkdown(res.markdown);
+      if (empty) return record('text-poor');
+      const capped = capMarkdown(res.markdown as string);
       if (res.ocrPages) {
         // Deterministic marker, no `at` (the commit path writes the same
         // one; contentHash covers metadata). All text is kept: OCR replaces
@@ -278,7 +282,7 @@ export function createConvertWorker(
         session.enrich({
           documentId: doc.id,
           markdown: capped.markdown,
-          metadata: { conversion: needsOcrMarker(res.ocrPages) },
+          metadata: { conversion: needsOcrMarker(res.ocrPages, res.readable) },
         });
         return 'done';
       }
@@ -286,7 +290,7 @@ export function createConvertWorker(
         markdown: capped.markdown,
         ...(capped.truncated ? { truncated: true as const } : {}),
         // Assessed by the current text-quality rules (garbled-PDF §5).
-        ...(kind === 'pdf' ? { quality: 1 as const } : {}),
+        ...(kind === 'pdf' ? { quality: QUALITY_VERSION } : {}),
       });
     },
   };

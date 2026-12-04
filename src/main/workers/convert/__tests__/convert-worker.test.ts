@@ -339,12 +339,12 @@ describe('large files (fetch cap, re-admission, crash fence, output cap)', () =>
     });
     expect(s.enriched[0].markdown).toContain('tenant shall pay');
   });
-  it('a clean PDF records ok with quality 1', async () => {
+  it('a clean PDF records ok with quality 2', async () => {
     const s = fakeSession(async () => multiPagePdf([{ text: PROSE_LINES }]));
     await createConvertWorker().work(change(pdfDoc(5000)), s);
     expect(s.enriched[0].metadata.conversion).toMatchObject({
       status: 'ok',
-      quality: 1,
+      quality: 2,
     });
   });
   it('a 40 MiB PDF is fetched and parsed (fetch cap, not eager cap)', async () => {
@@ -579,9 +579,16 @@ describe('large files (fetch cap, re-admission, crash fence, output cap)', () =>
   });
 });
 
-describe('re-assessing old garbled PDF rows (garbled-PDF §5)', () => {
+describe('re-checking old text PDFs once (scan pages, watermark)', () => {
   const garbledText = shifted([...PROSE_LINES, ...PROSE_LINES]).join('\n');
-  const oldPdf = (markdown: string, conversion?: object) =>
+  const LONG = [...PROSE_LINES, ...PROSE_LINES, ...PROSE_LINES];
+  const MARK = 'DATA ROOM COPY 0042';
+  const stored = 'text the connector stored for this file, kept as it is';
+  const oldPdf = (
+    markdown: string,
+    conversion?: object,
+    more: Record<string, unknown> = {},
+  ) =>
     doc({
       title: 'old.pdf',
       markdown,
@@ -590,69 +597,202 @@ describe('re-assessing old garbled PDF rows (garbled-PDF §5)', () => {
         filename: 'old.pdf',
         sizeBytes: 5000,
         ...(conversion ? { conversion } : {}),
+        ...more,
       },
     });
+  /** A session on its second sight of the document. */
+  const second = (fetchBytes: WorkerSession['fetchBytes']) =>
+    fakeSession(fetchBytes, { bump: async () => 2 });
+  const OK = { status: 'ok', at: '2026-09-28T12:00:00.000Z', quality: 2 };
 
-  it('admits an old garbled PDF row (no marker, or ok without quality)', () => {
-    expect(isConvertCandidate(oldPdf(garbledText))).toBe(true);
+  it('takes a text PDF with no marker, or ok / needs-ocr from the old rules', () => {
+    expect(isConvertCandidate(oldPdf(stored))).toBe(true);
+    expect(isConvertCandidate(oldPdf(stored, { status: 'ok', at: 'x' }))).toBe(
+      true,
+    );
     expect(
-      isConvertCandidate(oldPdf(garbledText, { status: 'ok', at: 'x' })),
+      isConvertCandidate(oldPdf(stored, { status: 'ok', at: 'x', quality: 1 })),
+    ).toBe(true);
+    expect(
+      isConvertCandidate(
+        oldPdf(stored, { status: 'needs-ocr', pages: [1], quality: 1 }),
+      ),
     ).toBe(true);
   });
-  it('admits any unassessed old PDF row without reading its text (matches stays O(1) in the markdown)', () => {
-    // The garble check is O(n) in the markdown; run in matches() it blocked
-    // the main loop for every clean row on every replay (review: 500 clean
-    // 100 KB rows → 1.8 s). work() assesses once and persists the verdict.
-    expect(isConvertCandidate(oldPdf(PROSE_LINES.join('\n')))).toBe(true);
+  it('leaves alone a file recognition has started on, one already described, and one checked by these rules', () => {
+    expect(
+      isConvertCandidate(
+        oldPdf(
+          stored,
+          { status: 'needs-ocr', pages: [1], quality: 1 },
+          { ocrProgress: { done: 1 } },
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isConvertCandidate(
+        oldPdf(stored, undefined, { extraction: { engine: 'local-ocr' } }),
+      ),
+    ).toBe(false);
+    expect(
+      isConvertCandidate(oldPdf(stored, { status: 'ok', at: 'x', quality: 2 })),
+    ).toBe(false);
+    expect(
+      isConvertCandidate(
+        oldPdf(stored, { status: 'needs-ocr', pages: [1], quality: 2 }),
+      ),
+    ).toBe(false);
   });
-  it('work() marks a clean old row ok + quality WITHOUT fetching; it then no longer matches', async () => {
-    const s = fakeSession(async () => {
-      throw new Error('must not fetch a clean row');
-    });
-    const old = oldPdf(PROSE_LINES.join('\n'));
-    expect(await createConvertWorker().work(change(old), s)).toBe('done');
-    expect(s.enriched).toHaveLength(1);
-    expect(s.enriched[0].markdown).toBeUndefined();
-    const { conversion } = s.enriched[0].metadata;
-    expect(conversion).toMatchObject({ status: 'ok', quality: 1 });
+  it('the first sight is deferred without a fetch', async () => {
+    const bump = jest.fn(async () => 1);
+    const s = fakeSession(
+      async () => {
+        throw new Error('must not fetch on the first sight');
+      },
+      { bump },
+    );
+    expect(await worker.work(change(oldPdf(stored)), s)).toBe('defer');
+    expect(bump).toHaveBeenCalledWith('recheck');
+    expect(s.enriched).toEqual([]);
+  });
+  it('a file whose only text was the watermark loses it and goes to recognition', async () => {
+    const s = second(async () =>
+      multiPagePdf([
+        { picture: 1, angled: [MARK] },
+        { picture: 1, angled: [MARK] },
+        { picture: 1, angled: [MARK] },
+      ]),
+    );
+    const old = oldPdf(`${MARK}\n${MARK}\n${MARK}`);
+    expect(await worker.work(change(old), s)).toBe('done');
+    expect(s.enriched).toEqual([
+      {
+        documentId: 'd',
+        markdown: '',
+        metadata: {
+          conversion: { status: 'text-poor', at: '2026-09-28T12:00:00.000Z' },
+        },
+      },
+    ]);
+    expect(pdfReadyForOcr(s.enriched[0].metadata.conversion)).toBe(true);
     expect(
       isConvertCandidate({
         ...old,
-        metadata: { ...old.metadata, conversion },
+        markdown: '',
+        metadata: { ...old.metadata, ...s.enriched[0].metadata },
       }),
     ).toBe(false);
   });
-  it('does not admit anything carrying quality', () => {
-    expect(
-      isConvertCandidate(
-        oldPdf(garbledText, { status: 'ok', at: 'x', quality: 1 }),
-      ),
-    ).toBe(false);
-    expect(
-      isConvertCandidate(
-        oldPdf(garbledText, { status: 'needs-ocr', pages: [1], quality: 1 }),
-      ),
-    ).toBe(false);
+  it('an empty parse with no watermark leaves the stored text and stamps ok', async () => {
+    const s = second(async () => multiPagePdf([{ blank: true }]));
+    expect(await worker.work(change(oldPdf(stored)), s)).toBe('done');
+    expect(s.enriched).toEqual([
+      { documentId: 'd', metadata: { conversion: OK } },
+    ]);
   });
-  it('re-assessment records needs-ocr with quality and leaves the markdown as is', async () => {
-    const s = fakeSession(async () =>
+  it('a digital report with a scanned annex is listed, its text untouched', async () => {
+    const s = second(async () =>
+      multiPagePdf([{ text: LONG }, { picture: 1, text: LONG }]),
+    );
+    await worker.work(change(oldPdf(stored)), s);
+    expect(s.enriched).toEqual([
+      {
+        documentId: 'd',
+        metadata: {
+          conversion: {
+            status: 'needs-ocr',
+            pages: [2],
+            quality: 2,
+            readable: true,
+          },
+        },
+      },
+    ]);
+  });
+  it('a garbled page is listed without the readable flag', async () => {
+    const s = second(async () =>
       multiPagePdf([{ text: shifted(PROSE_LINES) }, { text: PROSE_LINES }]),
     );
-    await createConvertWorker().work(change(oldPdf(garbledText)), s);
-    expect(s.enriched[0]).toEqual({
-      documentId: 'd',
-      metadata: {
-        conversion: { status: 'needs-ocr', pages: [1], quality: 2 },
+    await worker.work(change(oldPdf(garbledText)), s);
+    expect(s.enriched).toEqual([
+      {
+        documentId: 'd',
+        metadata: {
+          conversion: { status: 'needs-ocr', pages: [1], quality: 2 },
+        },
       },
-    });
+    ]);
   });
-  it('re-assessment of a clean re-parse records ok + quality, markdown untouched', async () => {
-    const s = fakeSession(async () => multiPagePdf([{ text: PROSE_LINES }]));
-    await createConvertWorker().work(change(oldPdf(garbledText)), s);
-    expect(s.enriched[0].markdown).toBeUndefined();
-    expect(s.enriched[0].metadata.conversion).toMatchObject({
-      status: 'ok',
+  it('a watermark over real text is taken out of the stored text', async () => {
+    const s = second(async () =>
+      multiPagePdf([
+        { angled: [MARK], picture: 0, text: LONG },
+        { angled: [MARK], picture: 0, text: LONG },
+      ]),
+    );
+    await worker.work(change(oldPdf(`${MARK}\n${LONG.join('\n')}`)), s);
+    expect(s.enriched).toHaveLength(1);
+    expect(s.enriched[0].metadata.conversion).toEqual(OK);
+    expect(s.enriched[0].markdown).toContain('tenant shall pay');
+    expect(s.enriched[0].markdown).not.toContain(MARK);
+  });
+  it('a clean file is stamped ok and its text is not written', async () => {
+    const s = second(async () => multiPagePdf([{ text: PROSE_LINES }]));
+    const old = oldPdf(garbledText, {
+      status: 'needs-ocr',
+      pages: [1],
       quality: 1,
     });
+    await worker.work(change(old), s);
+    expect(s.enriched).toEqual([
+      { documentId: 'd', metadata: { conversion: OK } },
+    ]);
+    expect(
+      isConvertCandidate({
+        ...old,
+        metadata: { ...old.metadata, conversion: OK },
+      }),
+    ).toBe(false);
+  });
+  const failures: [
+    string,
+    () => Promise<Uint8Array | null>,
+    (() => Promise<never>) | undefined,
+  ][] = [
+    ['the source has no bytes', () => Promise.resolve(null), undefined],
+    [
+      'the parse times out',
+      () => Promise.resolve(tinyPdf('x')),
+      () => Promise.reject(new ConverterTimeoutError('timed out')),
+    ],
+    [
+      'the converter crashes',
+      () => Promise.resolve(tinyPdf('x')),
+      () => Promise.reject(new ConverterCrashedError('crashed')),
+    ],
+  ];
+  it.each(failures)(
+    'when %s the file is stamped ok and keeps its text',
+    async (_name, fetchBytes, parse) => {
+      const s = second(fetchBytes);
+      const w = createConvertWorker({
+        now: () => new Date('2026-09-28T12:00:00Z'),
+        ...(parse ? { parse } : {}),
+      });
+      expect(await w.work(change(oldPdf(stored)), s)).toBe('done');
+      expect(s.enriched).toEqual([
+        { documentId: 'd', metadata: { conversion: OK } },
+      ]);
+    },
+  );
+  it('a file over the size cap is stamped ok without a fetch', async () => {
+    const s = second(async () => {
+      throw new Error('must not fetch');
+    });
+    const big = oldPdf(stored, undefined, { sizeBytes: MAX_FETCH_BYTES + 1 });
+    expect(await worker.work(change(big), s)).toBe('done');
+    expect(s.enriched).toEqual([
+      { documentId: 'd', metadata: { conversion: OK } },
+    ]);
   });
 });
