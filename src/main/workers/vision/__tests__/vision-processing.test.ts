@@ -72,7 +72,7 @@ const scan = (externalId: string) => ({
 
 const recoverWorker = (worked: string[] = []) => ({
   name: 'vision',
-  version: 1,
+  version: 2,
   matches: (change: Change) =>
     change.kind === 'document' && !change.document.metadata.extraction,
   work: async (change: Change, workerSession: WorkerSession) => {
@@ -218,7 +218,7 @@ it('eventually removes a document from retryable work and can repair missed work
       limit: 10,
       types: ['attachment'],
     });
-    const consumer = 'worker:vision:v1';
+    const consumer = 'worker:vision:v2';
     await store.commit({ consumer, cursor: doc.seq });
     expect(await queue.ledgerMissingVision(consumer, 0, 10)).toEqual([doc.seq]);
     expect(await store.visualWaitingCount(VISION_CONSUMER)).toBe(1);
@@ -287,7 +287,7 @@ it('repairs a visual document missed by the feed without reprocessing it later',
       limit: 10,
       types: ['attachment'],
     });
-    await store.commit({ consumer: 'worker:vision:v1', cursor: doc.seq });
+    await store.commit({ consumer: 'worker:vision:v2', cursor: doc.seq });
     const engine = createEngine({
       store,
       sources: { get: () => undefined },
@@ -302,7 +302,7 @@ it('repairs a visual document missed by the feed without reprocessing it later',
     });
     const worker = {
       name: 'vision',
-      version: 1,
+      version: 2,
       matches: (change: Change) =>
         change.kind === 'document' && !change.document.metadata.extraction,
       work: async (change: Change, workerSession: WorkerSession) => {
@@ -321,14 +321,14 @@ it('repairs a visual document missed by the feed without reprocessing it later',
     expect((await store.read.document(doc.id))?.markdown).toBe(
       'Recovered text from scan',
     );
-    expect(await store.ledgerMissingVision('worker:vision:v1', 0, 10)).toEqual(
+    expect(await store.ledgerMissingVision('worker:vision:v2', 0, 10)).toEqual(
       [],
     );
     // The repair writes its own ledger row (core's workOne no longer does).
     expect(
       await db.all(
         'SELECT attempts, outcome FROM work_ledger WHERE consumer=? AND seq=?',
-        ['worker:vision:v1', doc.seq],
+        ['worker:vision:v2', doc.seq],
       ),
     ).toEqual([{ attempts: 1, outcome: 'done' }]);
     expect(await store.visualWaitingCount(VISION_CONSUMER)).toBe(0);
@@ -388,16 +388,16 @@ it('keeps the queue count truthful if its optional visual index is unavailable',
     });
     const failed = docs.find((doc) => doc.externalId === 'failed')!;
     const missed = docs.find((doc) => doc.externalId === 'missed')!;
-    await store.commit({ consumer: 'worker:vision:v1', cursor: missed.seq });
-    await store.ledgerRecord('worker:vision:v1', failed.seq, 4, 'failed');
+    await store.commit({ consumer: 'worker:vision:v2', cursor: missed.seq });
+    await store.ledgerRecord('worker:vision:v2', failed.seq, 4, 'failed');
     expect(await store.visualWaitingCount(VISION_CONSUMER)).toBe(1);
     expect(
       await db.all(
         'SELECT outcome FROM work_ledger WHERE consumer=? AND seq=?',
-        ['worker:vision:v1', failed.seq],
+        ['worker:vision:v2', failed.seq],
       ),
     ).toEqual([{ outcome: 'failed' }]);
-    expect(await store.ledgerMissingVision('worker:vision:v1', 0, 10)).toEqual([
+    expect(await store.ledgerMissingVision('worker:vision:v2', 0, 10)).toEqual([
       missed.seq,
     ]);
   } finally {

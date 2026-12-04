@@ -17,7 +17,7 @@ import { VISION_WORKER } from './vision/identity';
 import { pickRasterizer } from './vision/rasterize';
 import { createVisionWorker } from './vision/vision-worker';
 
-/** The vision worker's ledger consumer ("worker:vision:v1"). */
+/** The vision worker's ledger consumer ("worker:vision:v2"). */
 export const VISION_CONSUMER = workerConsumerName(VISION_WORKER);
 
 export function attachBundledWorkers(
@@ -52,7 +52,6 @@ export function attachBundledWorkers(
     ),
     // A busy device still starts vision work a helper will answer.
     laneOpen: () => backgroundAdmits(platform, VISION_KINDS),
-    downscale: deps.downscale,
     parsePdfPages: (bytes, signal) =>
       platform.converter.parsePdfPages(bytes, signal),
     foregroundIdle: (signal) => platform.admission.foregroundIdle(signal),

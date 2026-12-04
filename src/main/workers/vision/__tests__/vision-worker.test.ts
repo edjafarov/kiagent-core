@@ -12,7 +12,6 @@ import {
   ConverterTimeoutError,
   ConverterUnavailableError,
 } from '@main/core/converter/converter';
-import { VLM_MAX_EDGE } from '../downscale';
 import { HelperTimeoutError } from '../rasterize';
 import type { Rasterizer } from '../rasterize';
 
@@ -57,13 +56,13 @@ function fakeSession(
     enriched,
     signal: new AbortController().signal,
     inference: async () => 'x',
-    see: async () => 'a description of the page',
-    // Delegates to `see` at call time, so a test's `see` override or spy
-    // is what pass 2 sees; `seeMeta` names who answered.
-    seeWithMeta: async (image, prompt, opts) => ({
-      text: await s.see(image, prompt, opts),
-      ...seeMeta,
-    }),
+    // Recognition only: this worker never calls the vision model.
+    see: async () => {
+      throw new Error('the vision worker must not call the model');
+    },
+    seeWithMeta: async () => {
+      throw new Error('the vision worker must not call the model');
+    },
     read: async () => 'plenty of ocr text '.repeat(20), // > 200 chars
     hear: async () => 'a transcript',
     fetchBytes: async () => new Uint8Array(100_000),
@@ -76,10 +75,22 @@ function fakeSession(
   };
   return s;
 }
-let seeMeta = { providerId: 'local', modelId: 'vlm' };
-beforeEach(() => {
-  seeMeta = { providerId: 'local', modelId: 'vlm' };
-});
+const ANY = expect.any(String);
+const PROSE_PAGE = Array.from({ length: 10 }, () => 'a'.repeat(80)).join('\n');
+const noRead = async (): Promise<string> => {
+  throw new NoProviderError('read');
+};
+const pngDoc = (over: Record<string, unknown> = {}) =>
+  change({
+    title: 'photo.png',
+    type: 'file',
+    metadata: {
+      mime: 'image/png',
+      filename: 'photo.png',
+      sizeBytes: 50_000,
+      ...over,
+    },
+  });
 
 const change = (doc: Partial<Document>) =>
   ({ seq: 1, kind: 'document', document: { ...baseDoc, ...doc } }) as Change;
@@ -108,70 +119,25 @@ it('OCR-sufficient PDF → done, enrich with per-page OCR, no `see` call', async
   expect(see).not.toHaveBeenCalled();
 });
 
-it('Thin OCR + see available → done with descriptions', async () => {
+it('a PDF with little recognised text completes after recognition and leaves its page for a description', async () => {
   const session = fakeSession({ read: async () => 'thin' });
-  const rasterizer: Rasterizer = {
-    pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))),
-  };
-
   const worker = createVisionWorker({
-    rasterizer,
+    rasterizer: { pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))) },
     laneOpen: () => true,
   });
 
-  const result = await worker.work(change({}), session);
-
-  expect(result).toBe('done');
-  expect(session.enriched).toHaveLength(1);
-  expect(session.enriched[0].markdown).toContain('**Description:**');
-  expect(session.enriched[0].metadata?.extraction?.engine).toBe(
-    'local-ocr+vlm',
-  );
-});
-
-it('Thin OCR + see throws (no provider) → defer', async () => {
-  const session = fakeSession({
-    read: async () => 'thin',
-    see: async () => {
-      throw new Error('no inference provider');
+  expect(await worker.work(change({}), session)).toBe('done');
+  expect(session.enriched).toEqual([
+    {
+      documentId: 'd',
+      markdown: '**Text content (OCR):**\n\nthin',
+      metadata: {
+        ocrProgress: undefined,
+        extraction: { engine: 'local-ocr', at: ANY, v: 2, chars: 4 },
+        describe: { pages: [1], at: ANY },
+      },
     },
-  });
-  const rasterizer: Rasterizer = {
-    pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))),
-  };
-
-  const worker = createVisionWorker({
-    rasterizer,
-    laneOpen: () => true,
-  });
-
-  const result = await worker.work(change({}), session);
-
-  expect(result).toBe('defer');
-  expect(session.enriched).toHaveLength(0);
-});
-
-it('read throws NoProviderError (no OCR provider, e.g. non-mac) → straight to see', async () => {
-  const session = fakeSession({
-    read: async () => {
-      throw new NoProviderError('read');
-    },
-  });
-  const rasterizer: Rasterizer = {
-    pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))),
-  };
-
-  const worker = createVisionWorker({
-    rasterizer,
-    laneOpen: () => true,
-  });
-
-  const result = await worker.work(change({}), session);
-
-  expect(result).toBe('done');
-  expect(session.enriched).toHaveLength(1);
-  expect(session.enriched[0].markdown).toContain('**Description:**');
-  expect(session.enriched[0].markdown).not.toContain('**Text content (OCR):**');
+  ]);
 });
 
 // Finding 3: a crashed OCR helper is transient, not "no provider". It must
@@ -201,10 +167,9 @@ it('read throws a generic error (helper crash) → retry, no enrich', async () =
   expect(see).not.toHaveBeenCalled(); // did NOT fall through to pass 2
 });
 
-// Finding 5b: a text-poor image in a format the VLM can't decode
-// (HEIC/WebP/TIFF) must NOT defer to pass 2 forever — it completes with the
-// OCR-only result instead. apple-vision OCR still ran in pass 1.
-it('text-poor HEIC → done with OCR-only enrich, never calls see', async () => {
+// A format the vision model cannot open is the describe worker's business:
+// recognition stores what it read and leaves the page for a description.
+it('HEIC: the recognised text is stored and the page is left for a description', async () => {
   const see = jest.fn(async () => 'should not run');
   const session = fakeSession({ read: async () => 'thin', see });
   const rasterizer: Rasterizer = { pdfToPngs: jest.fn() };
@@ -227,7 +192,22 @@ it('text-poor HEIC → done with OCR-only enrich, never calls see', async () => 
   expect(see).not.toHaveBeenCalled();
   expect(session.enriched).toHaveLength(1);
   expect(session.enriched[0].metadata?.extraction?.engine).toBe('local-ocr');
+  expect(session.enriched[0].metadata?.describe?.pages).toEqual([1]);
   expect(session.enriched[0].markdown).toContain('thin');
+});
+
+it('the lane closing during recognition defers, with no retry spent', async () => {
+  const session = fakeSession({
+    read: async () => {
+      throw new LaneClosedError();
+    },
+  });
+  const worker = createVisionWorker({
+    rasterizer: { pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))) },
+    laneOpen: () => true,
+  });
+  expect(await worker.work(change({}), session)).toBe('defer');
+  expect(session.enriched).toEqual([]);
 });
 
 it('Lane closed → defer immediately', async () => {
@@ -282,29 +262,122 @@ it('oversized PDF → skip', async () => {
   expect(result).toBe('skip');
 });
 
-it('Image doc: rasterizer NOT called, single page', async () => {
-  const session = fakeSession();
-  const rasterizer: Rasterizer = {
-    pdfToPngs: jest.fn(),
-  };
+it('an image: recognised text is saved at once and the image is left for a description', async () => {
+  const session = fakeSession({ read: async () => 'word '.repeat(250) });
+  const rasterizer: Rasterizer = { pdfToPngs: jest.fn() };
+  const worker = createVisionWorker({ rasterizer, laneOpen: () => true });
 
-  const worker = createVisionWorker({
-    rasterizer,
-    laneOpen: () => true,
-  });
-
-  const result = await worker.work(
-    change({
-      title: 'photo.png',
-      metadata: { mime: 'image/png', sizeBytes: 50_000 },
-      type: 'file',
-    }),
-    session,
-  );
-
-  expect(result).toBe('done');
+  expect(await worker.work(pngDoc(), session)).toBe('done');
   expect(rasterizer.pdfToPngs).not.toHaveBeenCalled();
   expect(session.enriched).toHaveLength(1);
+  expect(session.enriched[0].markdown).toContain('word word');
+  expect(session.enriched[0].metadata).toEqual({
+    ocrProgress: undefined,
+    extraction: { engine: 'local-ocr', at: ANY, v: 2, chars: 1000 },
+    describe: { pages: [1], at: ANY },
+  });
+});
+
+it('an image with nothing to read is still closed and left for a description', async () => {
+  const session = fakeSession({ read: async () => '' });
+  const worker = createVisionWorker({
+    rasterizer: { pdfToPngs: jest.fn() },
+    laneOpen: () => true,
+  });
+  expect(await worker.work(pngDoc(), session)).toBe('done');
+  expect(session.enriched[0].markdown).toBe('');
+  expect(session.enriched[0].metadata.extraction).toEqual({
+    engine: 'local-ocr',
+    at: ANY,
+    v: 2,
+    chars: 0,
+  });
+  expect(session.enriched[0].metadata.describe).toEqual({
+    pages: [1],
+    at: ANY,
+  });
+});
+
+describe('a device with no text recognition', () => {
+  it('an image is left for the model alone and nothing is closed', async () => {
+    const session = fakeSession({ read: noRead });
+    const worker = createVisionWorker({
+      rasterizer: { pdfToPngs: jest.fn() },
+      laneOpen: () => true,
+    });
+    expect(await worker.work(pngDoc(), session)).toBe('done');
+    expect(session.enriched).toEqual([
+      {
+        documentId: 'd',
+        metadata: { describe: { pages: [1], at: ANY, ungrounded: true } },
+      },
+    ]);
+  });
+  it('later visits defer without fetching while there is still no recognition', async () => {
+    const fetchBytes = jest.fn(async () => new Uint8Array(100));
+    const session = fakeSession({
+      read: noRead,
+      fetchBytes,
+      hasProvider: (kind) => kind !== 'read',
+    });
+    const worker = createVisionWorker({
+      rasterizer: { pdfToPngs: jest.fn() },
+      laneOpen: () => true,
+    });
+    const parked = pngDoc({
+      describe: { pages: [1], at: 'x', ungrounded: true },
+    });
+    expect(await worker.work(parked, session)).toBe('defer');
+    expect(fetchBytes).not.toHaveBeenCalled();
+    expect(session.enriched).toEqual([]);
+  });
+  it('recognition that appears later reads the parked image normally', async () => {
+    const session = fakeSession({ read: async () => 'now readable' });
+    const worker = createVisionWorker({
+      rasterizer: { pdfToPngs: jest.fn() },
+      laneOpen: () => true,
+    });
+    const parked = pngDoc({
+      describe: { pages: [1], at: 'x', ungrounded: true },
+    });
+    expect(await worker.work(parked, session)).toBe('done');
+    expect(session.enriched[0].metadata.extraction.engine).toBe('local-ocr');
+    expect(session.enriched[0].metadata.describe).toEqual({
+      pages: [1],
+      at: ANY,
+    });
+  });
+  it('a PDF with no text: one page is rendered to count them, the first 20 are left for the model', async () => {
+    const calls: number[][] = [];
+    const rasterizer: Rasterizer = {
+      pdfToPngs: jest.fn(async (_b, { pages }) => {
+        calls.push(pages);
+        return {
+          pageCount: 25,
+          pages: pages.map((n) => ({ page: n, png: new Uint8Array([n]) })),
+        };
+      }),
+    };
+    const session = fakeSession({
+      read: noRead,
+      hasProvider: (kind) => kind !== 'read',
+    });
+    const worker = createVisionWorker({ rasterizer, laneOpen: () => true });
+    expect(await worker.work(change({}), session)).toBe('done');
+    expect(calls).toEqual([[1]]);
+    expect(session.enriched).toEqual([
+      {
+        documentId: 'd',
+        metadata: {
+          describe: {
+            pages: Array.from({ length: 20 }, (_, i) => i + 1),
+            at: ANY,
+            ungrounded: true,
+          },
+        },
+      },
+    ]);
+  });
 });
 
 it('matches(): candidate document change → true', () => {
@@ -334,110 +407,9 @@ it('worker has correct metadata', () => {
   });
 
   expect(worker.name).toBe('vision');
-  expect(worker.version).toBe(1);
+  expect(worker.version).toBe(2);
+  expect(worker.tasks).toBeUndefined();
   expect(worker.schedule).toEqual({ every: '5m' });
-});
-
-it('downscales for `see` but hands `read` the FULL-SIZE page', async () => {
-  // OCR accuracy scales with resolution and the helper takes a temp-file
-  // path (no JS heap cost); the VLM is the one that base64-encodes the bytes
-  // into three full-size heap strings AND discards the extra pixels. So the
-  // clamp must land on pass 2 only.
-  const full = new Uint8Array(9_000_000);
-  const shrunk = new Uint8Array(190_000);
-  const session = fakeSession({
-    fetchBytes: async () => full,
-    read: async () => 'too short', // < OCR_SUFFICIENT_CHARS → falls to pass 2
-  });
-  const see = jest.spyOn(session, 'see');
-  const read = jest.spyOn(session, 'read');
-
-  const worker = createVisionWorker({
-    rasterizer: { pdfToPngs: jest.fn() },
-    laneOpen: () => true,
-    downscale: async () => ({ bytes: shrunk, mime: 'image/jpeg' }),
-  });
-
-  const result = await worker.work(
-    change({ metadata: { mime: 'image/jpeg', filename: 'photo.jpg' } }),
-    session,
-  );
-
-  expect(result).toBe('done');
-  expect(read).toHaveBeenCalledWith(full, { mime: 'image/jpeg' });
-  expect(see).toHaveBeenCalledWith(shrunk, expect.any(String), {
-    mime: 'image/jpeg',
-    task: 'vision.describe',
-  });
-});
-
-it('with no downscaler wired, `see` gets the original bytes (identity fallback)', async () => {
-  const full = new Uint8Array(9_000_000);
-  const session = fakeSession({
-    fetchBytes: async () => full,
-    read: async () => 'too short',
-  });
-  const see = jest.spyOn(session, 'see');
-
-  const worker = createVisionWorker({
-    rasterizer: { pdfToPngs: jest.fn() },
-    laneOpen: () => true,
-  });
-
-  await worker.work(
-    change({ metadata: { mime: 'image/jpeg', filename: 'photo.jpg' } }),
-    session,
-  );
-
-  expect(see).toHaveBeenCalledWith(full, expect.any(String), {
-    mime: 'image/jpeg',
-    task: 'vision.describe',
-  });
-});
-
-it("pass 2 passes the task 'vision.describe'", async () => {
-  const opts: unknown[] = [];
-  const session = fakeSession({
-    read: async () => 'thin',
-    seeWithMeta: async (_b, _p, o) => {
-      opts.push(o);
-      return { text: 'd', providerId: 'local', modelId: 'vlm' };
-    },
-  });
-  const worker = createVisionWorker({
-    rasterizer: { pdfToPngs: jest.fn(async () => raster(new Uint8Array([1]))) },
-    laneOpen: () => true,
-  });
-  await expect(worker.work(change({}), session)).resolves.toBe('done');
-  expect(opts[0]).toMatchObject({ task: 'vision.describe' });
-});
-
-it('mixed providers across pages aggregate into extraction.providers', async () => {
-  let n = 0;
-  const session = fakeSession({
-    read: async () => 'thin',
-    seeWithMeta: async () => {
-      n += 1;
-      return n <= 3
-        ? { text: `r${n}`, providerId: 'r', modelId: 'm1' }
-        : { text: `l${n}`, providerId: 'local', modelId: 'm2' };
-    },
-  });
-  const worker = createVisionWorker({
-    rasterizer: {
-      pdfToPngs: jest.fn(async () =>
-        raster(...Array.from({ length: 5 }, (_, i) => new Uint8Array([i]))),
-      ),
-    },
-    laneOpen: () => true,
-  });
-  await expect(worker.work(change({}), session)).resolves.toBe('done');
-  const { extraction } = session.enriched[0].metadata;
-  expect(extraction.engine).toBe('local-ocr+vlm');
-  expect(extraction.providers).toEqual([
-    { providerId: 'r', modelId: 'm1', pages: 3 },
-    { providerId: 'local', modelId: 'm2', pages: 2 },
-  ]);
 });
 
 describe('windowed OCR', () => {
@@ -495,7 +467,7 @@ describe('windowed OCR', () => {
     expect(out).toBe('done');
     expect(calls[0]).toEqual([11, 12]);
     const e = s.enriched[0];
-    expect(e.metadata.extraction.engine).toBe('local-ocr');
+    expect(e.metadata.extraction).toMatchObject({ engine: 'local-ocr', v: 2 });
     expect(e.metadata).toHaveProperty('ocrProgress', undefined);
     expect(e.markdown.indexOf('page text 1 ')).toBeLessThan(
       e.markdown.indexOf('page text 12 '),
@@ -543,14 +515,18 @@ describe('windowed OCR', () => {
           .map((n) => ({ page: n, png: new Uint8Array([n]) })),
       })),
     };
-    const s = fakeSession({ read: ocrByPage, see: async () => 'desc' });
+    const s = fakeSession({ read: ocrByPage });
     const out = await createVisionWorker({
       rasterizer,
       laneOpen: () => true,
     }).work(change({}), s);
     expect(out).toBe('done');
     expect(s.enriched).toHaveLength(1);
-    expect(s.enriched[0].metadata.extraction).toBeDefined();
+    expect(s.enriched[0].metadata.extraction).toMatchObject({
+      v: 2,
+      pagesFailed: 1,
+    });
+    expect(s.enriched[0].metadata.describe.pages).toEqual([1, 3]);
     expect(s.enriched[0].metadata).toHaveProperty('ocrProgress', undefined);
   });
 
@@ -580,56 +556,89 @@ describe('windowed OCR', () => {
     expect(fetchBytes).toHaveBeenCalledTimes(1);
   });
 
-  it('a thin whole-doc OCR still runs VLM pass 2 on the first ≤20 pages', async () => {
-    const { r, calls } = pagedRasterizer(3);
-    const see = jest.fn(async () => 'desc');
-    const s = fakeSession({ read: async () => '', see });
+  it('visual pages are left for a description: the first 20, the rest counted', async () => {
+    // 25 pages: 1-22 hold a few words (drawings), 23-25 are running text.
+    const { r } = pagedRasterizer(25);
+    const worker = createVisionWorker({ rasterizer: r, laneOpen: () => true });
+    const read = async (img: Uint8Array) =>
+      img[0] <= 22 ? `drawing ${img[0]}` : PROSE_PAGE;
+    let doc = change({});
+    let last: any;
+    for (let i = 0; i < 3; i += 1) {
+      const s = fakeSession({ read });
+      // eslint-disable-next-line no-await-in-loop
+      expect(await worker.work(doc, s)).toBe('done');
+      [last] = s.enriched;
+      doc = withProgress(last.metadata.ocrProgress);
+    }
+    expect(last.metadata.describe).toEqual({
+      pages: Array.from({ length: 20 }, (_, i) => i + 1),
+      at: ANY,
+    });
+    expect(last.metadata.extraction).toMatchObject({
+      engine: 'local-ocr',
+      v: 2,
+      describeSkipped: 2,
+    });
+    expect(last.markdown).toContain('--- page 25 ---');
+  });
+
+  it('a file of running text leaves nothing to describe', async () => {
+    const { r } = pagedRasterizer(2);
+    const s = fakeSession({ read: async () => PROSE_PAGE });
     await createVisionWorker({ rasterizer: r, laneOpen: () => true }).work(
       change({}),
       s,
     );
-    expect(see).toHaveBeenCalledTimes(3);
-    expect(calls[calls.length - 1]).toEqual([1, 2, 3]);
+    expect(s.enriched[0].metadata.extraction).toEqual({
+      engine: 'local-ocr',
+      at: ANY,
+      v: 2,
+      chars: 1600,
+    });
+    expect('describe' in s.enriched[0].metadata).toBe(false);
   });
 
-  it('the VLM completion keeps OCR text of pages beyond the first 20, and pagesSkipped', async () => {
+  it('completion keeps the text of every page read, and pagesSkipped', async () => {
     const { r } = pagedRasterizer(230);
-    // 199 pages already done with a whisper of text; total stays under the sufficiency bar
     const done = Object.fromEntries(
       Array.from({ length: 199 }, (_, i) => [
         String(i + 1),
         i === 149 ? 'p150' : '',
       ]),
     );
-    const s = fakeSession({ read: async () => '', see: async () => 'desc' });
+    const s = fakeSession({ read: async () => '' });
     await createVisionWorker({ rasterizer: r, laneOpen: () => true }).work(
       withProgress({ pageCount: 230, pages: done }),
       s,
     );
     const e = s.enriched[0];
-    expect(e.metadata.extraction.engine).toBe('local-ocr+vlm');
-    expect(e.metadata.extraction.pagesSkipped).toBe(30);
+    expect(e.metadata.extraction).toMatchObject({
+      engine: 'local-ocr',
+      pagesSkipped: 30,
+      chars: 4,
+      describeSkipped: 180,
+    });
     expect(e.markdown).toContain('p150');
     expect(e.metadata).toHaveProperty('ocrProgress', undefined);
   });
 
-  it('no read provider: first window marks pages empty and goes straight to the VLM', async () => {
-    const { r } = pagedRasterizer(5);
-    const see = jest.fn(async () => 'desc');
-    const s = fakeSession({
-      read: async () => {
-        throw new NoProviderError('read');
-      },
-      see,
-    });
+  it('recognition lost between windows: a resumed file defers instead of closing with unread pages', async () => {
+    const { r } = pagedRasterizer(25);
+    const prior = {
+      pageCount: 25,
+      pages: Object.fromEntries(
+        Array.from({ length: 10 }, (_, i) => [String(i + 1), PROSE_PAGE]),
+      ),
+    };
+    const s = fakeSession({ read: noRead });
     expect(
       await createVisionWorker({ rasterizer: r, laneOpen: () => true }).work(
-        change({}),
+        withProgress(prior),
         s,
       ),
-    ).toBe('done');
-    expect(see).toHaveBeenCalledTimes(5);
-    expect(s.enriched[0].metadata.extraction.engine).toBe('local-ocr+vlm');
+    ).toBe('defer');
+    expect(s.enriched).toEqual([]);
   });
 });
 
@@ -662,7 +671,6 @@ describe('needs-ocr: only the listed pages', () => {
 
   it('OCRs only the listed pages and merges them with the text layer in page order, no VLM', async () => {
     const { r, calls } = pagedRasterizer(4);
-    const see = jest.fn();
     const fetchBytes = async () =>
       multiPagePdf([
         { text: ['one one one one one one'] },
@@ -672,7 +680,6 @@ describe('needs-ocr: only the listed pages', () => {
       ]);
     const s = fakeSession({
       read: async (png: Uint8Array) => `ocr page ${png[0]} text`,
-      see,
       fetchBytes,
     });
     expect(
@@ -682,11 +689,45 @@ describe('needs-ocr: only the listed pages', () => {
       ),
     ).toBe('done');
     expect(calls).toEqual([[2, 3]]);
-    expect(see).not.toHaveBeenCalled();
     const md = s.enriched[0].markdown as string;
     expect(md.indexOf('one one')).toBeLessThan(md.indexOf('ocr page 2'));
     expect(md.indexOf('ocr page 3')).toBeLessThan(md.indexOf('four four'));
-    expect(s.enriched[0].metadata.extraction.engine).toBe('local-ocr');
+    expect(s.enriched[0].metadata.extraction).toMatchObject({
+      engine: 'local-ocr',
+      v: 2,
+    });
+    // Both recognised pages hold a few words: they are left for a description.
+    expect(s.enriched[0].metadata.describe).toEqual({ pages: [2, 3], at: ANY });
+  });
+  it('a good text layer stays and gains the recognised words it lacks', async () => {
+    const { r } = pagedRasterizer(1);
+    const layer = [...PROSE_LINES, ...PROSE_LINES, ...PROSE_LINES];
+    const s = fakeSession({
+      read: async () => `${PROSE_LINES.join(' ')} Grundwasser`,
+      fetchBytes: async () => multiPagePdf([{ picture: 1, text: layer }]),
+    });
+    await createVisionWorker({ rasterizer: r, laneOpen: () => true }).work(
+      needsOcr([1]),
+      s,
+    );
+    const md = s.enriched[0].markdown as string;
+    expect(md.match(/tenant shall pay/g)).toHaveLength(3);
+    expect(md.endsWith('\n\nAlso recognised on the page: Grundwasser')).toBe(
+      true,
+    );
+  });
+  it('a stamp over a scanned page is replaced by the recognised text', async () => {
+    const { r } = pagedRasterizer(1);
+    const s = fakeSession({
+      read: async () => PROSE_PAGE,
+      fetchBytes: async () => multiPagePdf([{ picture: 1, text: PROSE_LINES }]),
+    });
+    await createVisionWorker({ rasterizer: r, laneOpen: () => true }).work(
+      needsOcr([1]),
+      s,
+    );
+    expect(s.enriched[0].markdown).toBe(PROSE_PAGE);
+    expect('describe' in s.enriched[0].metadata).toBe(false);
   });
   it("empty OCR for a page keeps that page's text-layer text", async () => {
     const { r } = pagedRasterizer(2);
@@ -804,7 +845,12 @@ describe('needs-ocr: only the listed pages', () => {
         laneOpen: () => true,
       }).work(needsOcr([2, 3]), s),
     ).toBe('done');
-    expect(s.enriched[0].metadata.extraction.engine).toBe('local-ocr');
+    expect(s.enriched[0].metadata.extraction).toMatchObject({
+      engine: 'local-ocr',
+      pagesFailed: 1,
+    });
+    // The page that could not be rendered is not asked of the model either.
+    expect(s.enriched[0].metadata.describe.pages).toEqual([3]);
     expect(s.enriched[0].markdown).toContain(
       shifted(PROSE_LINES)[0].slice(0, 20),
     );
@@ -831,195 +877,6 @@ describe('needs-ocr: only the listed pages', () => {
     expect(md.length).toBeGreaterThan(1_000_000);
     expect(md).toContain('ENDE11');
     expect(md).toContain('ocr12');
-  });
-});
-
-describe('a dead VLM never strands a doc whose OCR ran (windows-ocr §3)', () => {
-  const thinPdf = (pageCount = 2): Rasterizer => ({
-    pdfToPngs: jest.fn(async (_b, { pages }) => ({
-      pageCount,
-      pages: pages
-        .filter((n) => n <= pageCount)
-        .map((n) => ({ page: n, png: new Uint8Array([n]) })),
-    })),
-  });
-  const spawnErr = async (): Promise<string> => {
-    throw Object.assign(new Error('spawn llama-server ENOENT'), {
-      code: 'ENOENT',
-    });
-  };
-  const worker = (r: Rasterizer = thinPdf()) =>
-    createVisionWorker({ rasterizer: r, laneOpen: () => true });
-
-  it('a real VLM failure counts; the 3rd completes OCR-only with vlm: unavailable', async () => {
-    const bump = jest
-      .fn()
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(3);
-    const w = worker();
-    const mk = () =>
-      fakeSession({ read: async () => 'few', see: spawnErr, bump });
-    expect(await w.work(change({}), mk())).toBe('defer');
-    expect(await w.work(change({}), mk())).toBe('defer');
-    const s3 = mk();
-    expect(await w.work(change({}), s3)).toBe('done');
-    expect(bump).toHaveBeenCalledWith('vlm');
-    expect(s3.enriched[0].metadata.extraction).toMatchObject({
-      engine: 'local-ocr',
-      vlm: 'unavailable',
-    });
-    expect(s3.enriched[0].markdown).toContain('few');
-  });
-  it('LaneClosedError never counts', async () => {
-    const bump = jest.fn();
-    const s = fakeSession({
-      read: async () => 'few',
-      see: async () => {
-        throw new LaneClosedError();
-      },
-      bump,
-    });
-    expect(await worker().work(change({}), s)).toBe('defer');
-    expect(bump).not.toHaveBeenCalled();
-  });
-  it('a model change under the call never counts: another device took over or left', async () => {
-    const bump = jest.fn();
-    const s = fakeSession({
-      read: async () => 'few',
-      see: async () => {
-        throw Object.assign(new Error('model changed'), {
-          name: 'ModelChangedError',
-        });
-      },
-      bump,
-    });
-    expect(await worker().work(change({}), s)).toBe('defer');
-    expect(bump).not.toHaveBeenCalled();
-  });
-  it('NoProviderError(see) while a see provider may become ready never counts', async () => {
-    const bump = jest.fn();
-    const s = fakeSession({
-      read: async () => 'few',
-      see: async () => {
-        throw new NoProviderError('see');
-      },
-      bump,
-      mayBecomeReady: () => true,
-    });
-    expect(await worker().work(change({}), s)).toBe('defer');
-    expect(bump).not.toHaveBeenCalled();
-  });
-  it('NoProviderError(see) with nothing that can become ready DOES count', async () => {
-    const bump = jest.fn(async () => 3);
-    const s = fakeSession({
-      read: async () => 'few',
-      see: async () => {
-        throw new NoProviderError('see');
-      },
-      bump,
-      mayBecomeReady: () => false,
-    });
-    expect(await worker().work(change({}), s)).toBe('done');
-    expect(s.enriched[0].metadata.extraction.vlm).toBe('unavailable');
-  });
-  it('no read provider (pass 1 never ran): keeps deferring even after 3 VLM failures', async () => {
-    const s = fakeSession({
-      read: async () => {
-        throw new NoProviderError('read');
-      },
-      see: spawnErr,
-      bump: async () => 9,
-    });
-    expect(await worker().work(change({}), s)).toBe('defer');
-    expect(s.enriched).toEqual([]);
-  });
-  it('a rasterizer error before the VLM is not a VLM failure', async () => {
-    let call = 0;
-    const r: Rasterizer = {
-      pdfToPngs: jest.fn(async (_b, { pages }) => {
-        call += 1;
-        if (call > 1) throw new Error('pdfium broke');
-        return {
-          pageCount: 2,
-          pages: pages.map((n) => ({ page: n, png: new Uint8Array([n]) })),
-        };
-      }),
-    };
-    const bump = jest.fn(async () => 3);
-    const s = fakeSession({ read: async () => 'few', see: spawnErr, bump });
-    expect(await worker(r).work(change({}), s)).toBe('defer');
-    expect(bump).not.toHaveBeenCalled();
-  });
-  it('non-VLM-decodable TIFF: defers when OCR did not run, completes when it did', async () => {
-    const tiff = change({
-      title: 'scan.tif',
-      type: 'file',
-      metadata: { mime: 'image/tiff', filename: 'scan.tif', sizeBytes: 50_000 },
-    });
-    const w = worker();
-    expect(
-      await w.work(
-        tiff,
-        fakeSession({
-          read: async () => {
-            throw new NoProviderError('read');
-          },
-        }),
-      ),
-    ).toBe('defer');
-    const s = fakeSession({ read: async () => 'tiff text' });
-    expect(await w.work(tiff, s)).toBe('done');
-    expect(s.enriched[0].markdown).toContain('tiff text');
-  });
-  it('OCR lost between windows: a resumed doc defers instead of completing with unread pages', async () => {
-    const prior = {
-      pageCount: 25,
-      pages: Object.fromEntries(
-        Array.from({ length: 10 }, (_, i) => [
-          String(i + 1),
-          'plenty of text '.repeat(20),
-        ]),
-      ),
-    };
-    const see = jest.fn();
-    const s = fakeSession({
-      read: async () => {
-        throw new NoProviderError('read');
-      },
-      see,
-    });
-    expect(
-      await worker(thinPdf(25)).work(
-        change({
-          metadata: { ...baseDoc.metadata, ocrProgress: prior },
-        }),
-        s,
-      ),
-    ).toBe('defer');
-    expect(s.enriched).toEqual([]);
-    expect(see).not.toHaveBeenCalled();
-  });
-  it('a text-poor PNG goes to the VLM as a PNG, never through the PDF rasterizer', async () => {
-    const pdfToPngs = jest.fn();
-    const see = jest.fn(async () => 'a chart of sales');
-    const png = change({
-      title: 'chart.png',
-      type: 'file',
-      metadata: { mime: 'image/png', filename: 'chart.png', sizeBytes: 50_000 },
-    });
-    const s = fakeSession({ read: async () => 'few', see });
-    expect(
-      await createVisionWorker({
-        rasterizer: { pdfToPngs } as never,
-        laneOpen: () => true,
-      }).work(png, s),
-    ).toBe('done');
-    expect(pdfToPngs).not.toHaveBeenCalled();
-    expect((see.mock.calls[0] as unknown[])[2]).toMatchObject({
-      mime: 'image/png',
-    });
-    expect(s.enriched[0].metadata.extraction.engine).toBe('local-ocr+vlm');
   });
 });
 
@@ -1168,7 +1025,12 @@ describe('converter failures (#136 §1)', () => {
       expect(s2.enriched).toHaveLength(1);
       const e = s2.enriched[0];
       expect('markdown' in e).toBe(false);
-      expect(e.metadata.extraction.raster).toBe('failed');
+      expect(e.metadata.extraction).toEqual({
+        raster: 'failed',
+        at: ANY,
+        v: 2,
+        chars: 24,
+      });
       expect(
         'ocrProgress' in e.metadata && e.metadata.ocrProgress === undefined,
       ).toBe(true);
@@ -1203,30 +1065,6 @@ describe('converter failures (#136 §1)', () => {
     expect(await worker.work(needsOcrDoc(), s)).toBe('defer');
     expect(bump).not.toHaveBeenCalled();
     expect(s.enriched).toHaveLength(0);
-  });
-  it('no read provider: rasters render at the VLM edge (window and VLM images)', async () => {
-    const calls: Array<{ pages: number[]; maxEdge?: number }> = [];
-    const rasterizer: Rasterizer = {
-      pdfToPngs: async (_b, { pages, maxEdge }) => {
-        calls.push({ pages, maxEdge });
-        return {
-          pageCount: 2,
-          pages: pages.map((p) => ({ page: p, png: new Uint8Array([p]) })),
-        };
-      },
-    };
-    const s = fakeSession({
-      hasProvider: (kind) => kind !== 'read',
-      read: async () => {
-        throw new NoProviderError('read');
-      },
-    });
-    await createVisionWorker({ rasterizer, laneOpen: () => true }).work(
-      change({}),
-      s,
-    );
-    expect(calls.length).toBeGreaterThanOrEqual(2);
-    for (const c of calls) expect(c.maxEdge).toBe(VLM_MAX_EDGE);
   });
   it('with a read provider the OCR window renders full size (no maxEdge)', async () => {
     const calls: Array<number | undefined> = [];

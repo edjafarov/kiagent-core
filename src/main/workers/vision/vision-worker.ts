@@ -10,6 +10,7 @@ import {
   capMarkdown,
   parsePdfPages as inlinePdfPages,
 } from '@main/core/engine/convert';
+import { assessPage } from '@main/core/engine/text-quality';
 import { LaneClosedError, NoProviderError } from '@main/core/inference';
 import { MAX_LOCAL_BINARY_BYTES } from '@shared/file-indexability';
 
@@ -19,42 +20,40 @@ import {
   ConverterTimeoutError,
   ConverterUnavailableError,
 } from '@main/core/converter/converter';
-import { inferencePause } from '@shared/inference-pause';
-import {
-  passthroughDownscaler,
-  VLM_MAX_EDGE,
-  type ImageDownscaler,
-} from './downscale';
 import { logPeak } from '../mem-probe';
 
 import {
   classifyDocument,
   isPdfDoc,
-  isVlmDecodable,
   MAX_IMAGE_BYTES,
   MAX_OCR_PAGES,
   MAX_PAGES,
   MAX_PDF_BYTES,
-  OCR_SUFFICIENT_CHARS,
   OCR_WINDOW,
 } from './classify';
 import { VISION_WORKER } from './identity';
-import { INDEXING_PROMPT, mergeExtraction } from './merge';
+import {
+  contentChars,
+  isVisualPage,
+  MAX_MERGED_CHARS,
+  mergeExtraction,
+  mergeLayer,
+} from './merge';
 import type { PageResult } from './merge';
 import { HelperTimeoutError } from './rasterize';
 import type { RasterResult, Rasterizer } from './rasterize';
 
 const READ_RETRY_MS = 25 * 60_000;
 
-/** needs-ocr rendering: every page in order, text-layer or OCR. Not
- *  mergeExtraction: its 1M-char cap and "Text content (OCR)" labels are for
- *  VLM output; a long text-layer PDF keeps up to MAX_MARKDOWN_CHARS. */
-function renderListedPages(texts: string[]): string {
+/** needs-ocr rendering: every page in order, text layer or recognised text.
+ *  Not mergeExtraction: a long text-layer PDF keeps up to
+ *  MAX_MARKDOWN_CHARS, and layer text carries no label. */
+function renderListedPages(texts: string[]) {
   const body =
     texts.length > 1
       ? texts.map((t, i) => `--- page ${i + 1} ---\n\n${t.trim()}`).join('\n\n')
       : (texts[0] ?? '').trim();
-  return capMarkdown(body).markdown;
+  return capMarkdown(body);
 }
 
 /** Windowed OCR state on a PDF in flight: OCR text per page read so far
@@ -62,31 +61,45 @@ function renderListedPages(texts: string[]): string {
 interface OcrProgress {
   pageCount: number;
   pages: Record<string, string>;
+  /** Pages the renderer did not return: stored empty, counted at the end. */
+  failed?: number[];
+}
+
+/** What is left for the describe worker (spec §6): the pages a vision model
+ *  should describe. `ungrounded`: nothing on this device can recognise text,
+ *  so the model is the only reader. */
+interface DescribeMarker {
+  pages: number[];
+  at: string;
+  ungrounded?: true;
+}
+
+/** The first MAX_PAGES visual pages among `pages` (recognised text by page),
+ *  and how many more were left out. */
+function visualPages(pages: [number, string][]) {
+  const visual = pages.filter(([, text]) => isVisualPage(text)).map(([n]) => n);
+  return {
+    pages: visual.slice(0, MAX_PAGES),
+    skipped: Math.max(0, visual.length - MAX_PAGES),
+  };
 }
 
 /**
- * The two-pass vision worker. Pass 1 = OCR via `read` (free/native where
- * available); a text-rich result enriches immediately. Text-poor documents
- * fall through to pass 2 = VLM `see`; when no see-provider is ready the
- * change DEFERS and the scheduled re-drive retries it — at-least-once, so
- * a re-driven change simply re-runs both passes.
+ * Text recognition (`read`) for images and for the PDF pages the parser
+ * could not take text from. Its job ends when the recognised text is saved:
+ * `extraction` closes the file here, and `describe` lists the pages a vision
+ * model should describe, which is the describe worker's work (spec §5, §6).
  *
- * PDFs OCR in windows of OCR_WINDOW pages (up to MAX_OCR_PAGES): each run
+ * PDFs are read in windows of OCR_WINDOW pages (up to MAX_OCR_PAGES): each run
  * reads the next window, writes `ocrProgress` + the markdown so far, and
  * returns done; that enrich re-feeds the doc, which classifies as a
  * candidate while `ocrProgress` is set, so the next window follows.
  */
-/** One image handed to the VLM pass. */
-type VlmImage = { page: number; bytes: Uint8Array; mime: string };
-
 export function createVisionWorker(deps: {
   rasterizer: Rasterizer;
   laneOpen(): boolean;
   /** #147: wait (bounded) while the user's foreground calls are in flight. */
   foregroundIdle?(signal: AbortSignal): Promise<void>;
-  /** Clamps a page to the VLM's usable resolution before pass 2 encodes it.
-   *  Optional so non-Electron hosts and tests get the identity function. */
-  downscale?: ImageDownscaler;
   /** The text-layer parse of a needs-ocr PDF. Production passes the
    *  converter child's; default = in-process (tests). */
   parsePdfPages?: (
@@ -94,7 +107,6 @@ export function createVisionWorker(deps: {
     signal?: AbortSignal,
   ) => Promise<string[]>;
 }): Worker {
-  const downscale = deps.downscale ?? passthroughDownscaler;
   // One doc's bytes, kept across its consecutive windows (the enrich of window
   // N re-feeds the doc immediately). Dropped on completion or a different doc.
   // rssBefore: the memory probe's baseline, taken before the doc's first
@@ -124,7 +136,7 @@ export function createVisionWorker(deps: {
    *  `null` = not a converter failure; the caller keeps its own handling. */
   async function rasterFailure(
     session: WorkerSession,
-    documentId: string,
+    doc: Document,
     err: unknown,
   ): Promise<WorkOutcome | null> {
     if (err instanceof ConverterUnavailableError || isAbortError(err))
@@ -137,98 +149,24 @@ export function createVisionWorker(deps: {
     if ((await session.bump('raster')) <= 1) return 'defer';
     cache = null;
     session.enrich({
-      documentId,
+      documentId: doc.id,
       metadata: {
         ocrProgress: undefined,
-        extraction: { raster: 'failed', at: new Date().toISOString() },
+        extraction: {
+          raster: 'failed',
+          at: new Date().toISOString(),
+          v: 2,
+          chars: contentChars(doc.markdown ?? ''),
+        },
       },
     });
     return 'done';
-  }
-
-  /** Pass 2 — VLM describe over prepared images (PNG pages of a PDF, or the
-   *  image itself). Descriptions land on the matching `pages` entries, so
-   *  pages without an image keep their OCR text. A real VLM failure counts
-   *  (durable, change-free `bump('vlm')`); after 3, a doc whose OCR ran
-   *  completes OCR-only instead of re-driving forever. */
-  async function vlmPass(
-    session: WorkerSession,
-    documentId: string,
-    pages: PageResult[],
-    images: () => Promise<VlmImage[]>,
-    complete: (
-      engine: string,
-      pages: PageResult[],
-      extra?: Record<string, unknown>,
-    ) => WorkOutcome,
-    ocrRan: boolean,
-  ): Promise<WorkOutcome> {
-    // Loading the images is not a VLM call: a rasterizer error never counts.
-    let pageImages: VlmImage[];
-    try {
-      pageImages = await images();
-    } catch (err) {
-      return (await rasterFailure(session, documentId, err)) ?? 'defer';
-    }
-    try {
-      // Who described each page: a routed task may be answered remotely
-      // for some pages and locally for others (fallback mid-document).
-      const byModel = new Map<
-        string,
-        { providerId: string; modelId: string; pages: number }
-      >();
-      for (const { page: n, bytes: img, mime: imgMime } of pageImages) {
-        // Pass 2 ONLY. Pass 1 (OCR) deliberately reads the full-size
-        // page: transcription accuracy scales with resolution, and the OCR
-        // helper takes a temp-file PATH rather than a base64 payload, so it
-        // costs no JS heap. The VLM is the one that pays three full-size
-        // heap strings per call — and the one that discards the extra
-        // pixels anyway.
-        // eslint-disable-next-line no-await-in-loop
-        const page = await downscale(img, imgMime);
-        // eslint-disable-next-line no-await-in-loop
-        const seen = await session.seeWithMeta(page.bytes, INDEXING_PROMPT, {
-          mime: page.mime,
-          task: 'vision.describe',
-        });
-        const entry = pages.find((p) => p.page === n);
-        if (entry) entry.description = seen.text;
-        else pages.push({ page: n, description: seen.text });
-        const key = `${seen.providerId}\u0000${seen.modelId}`;
-        const row = byModel.get(key) ?? {
-          providerId: seen.providerId,
-          modelId: seen.modelId,
-          pages: 0,
-        };
-        row.pages += 1;
-        byModel.set(key, row);
-      }
-      pages.sort((a, b) => (a.page ?? 0) - (b.page ?? 0));
-      return complete('local-ocr+vlm', pages, {
-        providers: [...byModel.values()],
-      });
-    } catch (err) {
-      // Ordinary scheduling: the window closed mid-run. Never a failure.
-      if (err instanceof LaneClosedError) return 'defer';
-      // The model answering changed under the call (another device took over
-      // the work, or stopped): scheduling too, never a VLM failure.
-      if (inferencePause(err) === 'model-changed') return 'defer';
-      // A see provider is downloading / will auto-install: wait for it.
-      if (err instanceof NoProviderError && session.mayBecomeReady('see'))
-        return 'defer';
-      // A real VLM failure (incl. a NoProviderError nothing can ever fix).
-      const n = await session.bump('vlm');
-      if (n >= 3 && ocrRan)
-        return complete('local-ocr', pages, { vlm: 'unavailable' });
-      return 'defer'; // pass 1 never ran → stay recoverable for when OCR appears
-    }
   }
 
   return {
     name: VISION_WORKER.name,
     version: VISION_WORKER.version,
     lendable: true,
-    tasks: ['vision.describe'],
     schedule: { every: '5m' }, // durable retry and repair cadence; the live tail always runs
     matches: (change: Change) =>
       change.kind === 'document' &&
@@ -260,9 +198,15 @@ export function createVisionWorker(deps: {
     if (!deps.laneOpen()) return 'defer';
 
     const pdf = isPdfDoc(doc);
-    // needs-ocr: the parser kept the text layer and listed the pages whose
-    // layer is missing or garbled; only those are OCR'd, never the VLM.
-    const conv = (doc.metadata as { conversion?: unknown }).conversion as
+    const meta = doc.metadata as {
+      mime?: string;
+      conversion?: unknown;
+      ocrProgress?: OcrProgress;
+      describe?: DescribeMarker;
+    };
+    // needs-ocr: the parser kept the text layer and listed the pages that
+    // are scans or whose layer is missing or garbled; only those are read.
+    const conv = meta.conversion as
       | { status?: unknown; pages?: unknown }
       | undefined;
     const listedAll =
@@ -276,11 +220,12 @@ export function createVisionWorker(deps: {
           ].sort((a, b) => a - b)
         : null;
     const listed = listedAll?.slice(0, MAX_OCR_PAGES) ?? null;
-    // #136-C: when no OCR provider exists the rasters feed the VLM alone, so
-    // pdfium renders straight at the VLM's edge (no 2× render + downscale).
-    // OCR keeps full-size pages. Absent probe = assume OCR exists.
-    const vlmOnly = !listed && session.hasProvider?.('read') === false;
-    const maxEdge = vlmOnly ? VLM_MAX_EDGE : undefined;
+    // Nothing on this device recognises text (absent probe = assume it does).
+    const noRead = session.hasProvider?.('read') === false;
+    // Already left for the model alone (spec §5.5): nothing to do here, and
+    // nothing to fetch, until recognition appears.
+    const parked = meta.describe?.ungrounded === true;
+    if (parked && noRead) return 'defer';
     if (listed && Date.now() < readUnavailableUntil) return 'defer';
     const key = keyOf(doc);
     let bytes = cache?.key === key ? cache.bytes : null;
@@ -294,84 +239,83 @@ export function createVisionWorker(deps: {
       cache = pdf ? { key, bytes, rssBefore } : null;
     }
 
-    const { mime } = doc.metadata as { mime?: string };
-    const complete = (
-      engine: string,
-      pages: PageResult[],
-      extra: Record<string, unknown> = {},
-      pageCount = 1,
-    ): WorkOutcome => {
+    const now = () => new Date().toISOString();
+    /** No recognition here and none coming: the vision model is the only
+     *  reader. Nothing is closed, so recognition that appears later (a
+     *  helper device, a later build) still reads the file. */
+    const leaveToModel = (pages: number[]): WorkOutcome => {
+      if (parked) return 'defer';
+      cache = null;
       session.enrich({
         documentId: doc.id,
-        markdown: mergeExtraction(pages),
+        metadata: { describe: { pages, at: now(), ungrounded: true } },
+      });
+      return 'done';
+    };
+    /** The ONE completion writer: the text is saved and the file is closed
+     *  for this worker; `describe` hands its visual pages to the model. */
+    const complete = (
+      markdown: string,
+      visual: { pages: number[]; skipped: number },
+      counts: { truncated?: boolean; skipped?: number; failed?: number } = {},
+    ): WorkOutcome => {
+      cache = null;
+      session.enrich({
+        documentId: doc.id,
+        markdown,
         metadata: {
           ocrProgress: undefined,
           extraction: {
-            engine,
-            at: new Date().toISOString(),
-            ...extra,
-            ...(pageCount > MAX_OCR_PAGES
-              ? { pagesSkipped: pageCount - MAX_OCR_PAGES }
-              : {}),
+            engine: 'local-ocr',
+            at: now(),
+            v: 2,
+            chars: contentChars(markdown),
+            ...(counts.truncated ? { truncated: true } : {}),
+            ...(counts.skipped ? { pagesSkipped: counts.skipped } : {}),
+            ...(counts.failed ? { pagesFailed: counts.failed } : {}),
+            ...(visual.skipped ? { describeSkipped: visual.skipped } : {}),
           },
+          ...(visual.pages.length
+            ? { describe: { pages: visual.pages, at: now() } }
+            : parked
+              ? { describe: undefined }
+              : {}),
         },
       });
       return 'done';
     };
+    /** `read` threw. A crashed helper is transient: retry with the engine's
+     *  durable limit. `null` = no recognition on this device at all. */
+    const readFailure = (err: unknown, what: string): WorkOutcome | null => {
+      if (!(err instanceof NoProviderError)) {
+        if (err instanceof LaneClosedError) return 'defer';
+        session.log(
+          'info',
+          `vision: text recognition failed on ${what}, will retry: ${String(err)}`,
+        );
+        return 'retry';
+      }
+      // A provider still starting is not "no recognition": wait for it.
+      return session.mayBecomeReady('read') ? 'defer' : null;
+    };
 
     if (!pdf) {
-      // Single image: one OCR read, then the same sufficiency/VLM ladder.
-      let ocrText: string | undefined;
-      let ocrFailed = false;
+      let text: string;
       try {
-        ocrText = await session.read(bytes, { mime });
+        text = (await session.read(bytes, { mime: meta.mime })) ?? '';
       } catch (err) {
-        // A crashed OCR helper is transient — RETRY with a durable limit so the re-drive can
-        // recover the doc, rather than silently degrading to pass 2 (or,
-        // worse, an OCR-less permanent record). LaneClosedError (window
-        // closed mid-run) defers the same way. Only a genuine "no read
-        // provider" (e.g. non-mac host) falls through to pass 2.
-        if (!(err instanceof NoProviderError)) {
-          if (err instanceof LaneClosedError) return 'defer';
-          session.log(
-            'info',
-            `vision: text recognition failed on ${doc.id}, will retry: ${String(err)}`,
-          );
-          return 'retry';
-        }
-        // An OCR provider still starting is not "no OCR": wait for it.
-        if (session.mayBecomeReady('read')) return 'defer';
-        ocrFailed = true;
+        return readFailure(err, doc.id) ?? leaveToModel([1]);
       }
-      const pages: PageResult[] = [{ page: 1, ocrText }];
-      if ((ocrText ?? '').replace(/\s+/g, '').length >= OCR_SUFFICIENT_CHARS)
-        return complete('local-ocr', pages);
-      // VLM-decodable guard: a text-poor image whose format llama.cpp's
-      // stb_image cannot decode (HEIC/WebP/TIFF…) would re-drive pass 2
-      // forever — fetch+OCR+VLM every cadence, uncapped, since the `see`
-      // call fails on every attempt. Complete with the OCR-only result
-      // (whatever pass 1 produced) instead of deferring. PDFs rasterize to
-      // PNG, so they're exempt. Only when pass 1 actually ran: with no OCR
-      // provider, completing would bury the image with no text — defer
-      // until one appears.
-      if (!isVlmDecodable(doc)) {
-        if (ocrFailed) return 'defer';
-        return complete('local-ocr', pages);
-      }
-      const image = bytes;
-      return vlmPass(
-        session,
-        doc.id,
-        pages,
-        async () => [{ page: 1, bytes: image, mime: mime ?? 'image/png' }],
-        complete,
-        !ocrFailed,
-      );
+      // An image always gets a description, whatever was read on it.
+      return complete(mergeExtraction([{ page: 1, ocrText: text }]), {
+        pages: [1],
+        skipped: 0,
+      });
     }
 
-    const prog =
-      (doc.metadata as { ocrProgress?: OcrProgress }).ocrProgress ?? null;
+    const prog = meta.ocrProgress ?? null;
     const done: Record<string, string> = { ...(prog?.pages ?? {}) };
+    const failed = new Set(prog?.failed ?? []);
     // First window: pageCount is unknown until the rasterizer reports it.
     const limit = Math.min(
       prog?.pageCount ?? Number.MAX_SAFE_INTEGER,
@@ -379,9 +323,11 @@ export function createVisionWorker(deps: {
     );
     // One windowed loop, two candidate lists: the listed pages, or 1..limit.
     const candidates = listed ?? Array.from({ length: limit }, (_, i) => i + 1);
-    const next = candidates
+    const window = candidates
       .filter((n) => !(String(n) in done))
       .slice(0, OCR_WINDOW);
+    // With no recognition one page is rendered, only to count the pages.
+    const next = noRead && !listed ? window.slice(0, 1) : window;
 
     // Only the listed path can reach an empty window (all listed pages done).
     let raster: RasterResult | null = null;
@@ -389,57 +335,54 @@ export function createVisionWorker(deps: {
       try {
         raster = await deps.rasterizer.pdfToPngs(bytes, {
           pages: next,
-          maxEdge,
           signal: session.signal,
         });
       } catch (err) {
-        const failed = await rasterFailure(session, doc.id, err);
-        if (failed) return failed;
+        const failure = await rasterFailure(session, doc, err);
+        if (failure) return failure;
         // A demoted raster helper past its deadline is load, not a bad PDF:
         // defer (re-driven when idle) instead of exhausting engine retries.
         if (err instanceof HelperTimeoutError) return 'defer';
-        return 'skip'; // unreadable/corrupt PDF cannot be helped by another model call
+        return 'skip'; // unreadable/corrupt PDF cannot be helped by another call
       }
     }
     const pageCount = raster?.pageCount ?? prog?.pageCount ?? 0;
     const cap = Math.min(pageCount, MAX_OCR_PAGES);
-    // Pass 1 — OCR, one window. ocrRan: false once OCR turned out absent.
-    let ocrRan = true;
     for (const { page, png } of raster?.pages ?? []) {
       try {
         // eslint-disable-next-line no-await-in-loop
         done[String(page)] =
           (await session.read(png, { mime: 'image/png' })) ?? '';
       } catch (err) {
-        // Same transient-vs-absent split as the image path above.
-        if (!(err instanceof NoProviderError)) {
-          if (err instanceof LaneClosedError) return 'defer';
-          session.log(
-            'info',
-            `vision: text recognition failed on ${doc.id} page ${page}, will retry: ${String(err)}`,
-          );
-          return 'retry';
-        }
-        if (session.mayBecomeReady('read')) return 'defer';
+        const outcome = readFailure(err, `${doc.id} page ${page}`);
+        if (outcome) return outcome;
         if (listed) {
-          // No VLM for needs-ocr, and its text is already indexed: park
-          // every needs-ocr doc for a while instead of re-fetching each.
+          // Its text layer is already indexed: park every needs-ocr doc for
+          // a while instead of re-fetching each.
           readUnavailableUntil = Date.now() + READ_RETRY_MS;
           return 'defer';
         }
-        // No OCR provider at all: mark every page empty (no rendering) and
-        // fall through. chars = 0 < OCR_SUFFICIENT_CHARS → the VLM pass.
-        ocrRan = false;
-        for (let n = 1; n <= cap; n += 1) done[String(n)] ??= '';
-        break;
+        // Recognition vanished between windows: closing now would leave the
+        // unread pages unsearchable for good.
+        if (prog) return 'defer';
+        return leaveToModel(
+          Array.from(
+            { length: Math.min(pageCount, MAX_PAGES) },
+            (_, i) => i + 1,
+          ),
+        );
       }
     }
     // A requested page the rasterizer did not return (kia-vision skips a
-    // page it cannot load) is recorded empty — else every window would
-    // re-request it and the doc would re-feed forever.
-    // Listed pages come from pdf.js, page renders from pdfium: a listed page
-    // pdfium cannot render is recorded empty too (it keeps its layer text).
-    for (const n of next) if (listed || n <= cap) done[String(n)] ??= '';
+    // page it cannot load) is recorded empty and counted — else every window
+    // would re-request it and the doc would re-feed forever. Listed pages
+    // come from pdf.js, renders from pdfium: a listed page pdfium cannot
+    // render keeps its layer text.
+    for (const n of next)
+      if ((listed || n <= cap) && !(String(n) in done)) {
+        done[String(n)] = '';
+        failed.add(n);
+      }
     if (cache && next.length && bytes.length > MAX_LOCAL_BINARY_BYTES)
       logPeak(
         session,
@@ -447,86 +390,68 @@ export function createVisionWorker(deps: {
         bytes.length,
         cache.rssBefore,
       );
+    const progress: OcrProgress = {
+      pageCount,
+      pages: done,
+      ...(failed.size ? { failed: [...failed] } : {}),
+    };
+    /** Recognised text of the pages that were rendered, in page order. */
+    const recognised = (pages: number[]): [number, string][] =>
+      pages
+        .filter((n) => !failed.has(n))
+        .map((n) => [n, done[String(n)] ?? '']);
+
     if (listed) {
       // The text layer, parsed lazily (only when rendering, so a deferred doc
-      // never pays for it); OCR replaces a page's layer text only when it
-      // read something.
+      // never pays for it).
       let layer: string[];
       try {
         layer = cache?.layer ?? (await parsePdfPages(bytes, session.signal));
       } catch (err) {
-        return (await rasterFailure(session, doc.id, err)) ?? 'defer';
+        return (await rasterFailure(session, doc, err)) ?? 'defer';
       }
       if (layer.length === 0) return 'defer'; // never render from nothing
       if (cache) cache.layer = layer;
-      const texts = layer.map((t, i) => {
-        const o = done[String(i + 1)];
-        return o && o.trim() ? o : t;
-      });
+      const out = renderListedPages(
+        layer.map((t, i) => {
+          const o = done[String(i + 1)];
+          return o && o.trim() ? mergeLayer(t, assessPage(t), o) : t;
+        }),
+      );
       if (listed.some((n) => !(String(n) in done))) {
         session.enrich({
           documentId: doc.id,
-          markdown: renderListedPages(texts),
-          metadata: { ocrProgress: { pageCount, pages: done } },
+          markdown: out.markdown,
+          metadata: { ocrProgress: progress },
         });
         return 'done';
       }
-      cache = null;
-      const skipped = Math.max(0, (listedAll?.length ?? 0) - MAX_OCR_PAGES);
-      session.enrich({
-        documentId: doc.id,
-        markdown: renderListedPages(texts),
-        metadata: {
-          ocrProgress: undefined,
-          extraction: {
-            engine: 'local-ocr',
-            at: new Date().toISOString(),
-            ...(skipped ? { pagesSkipped: skipped } : {}),
-          },
-        },
+      return complete(out.markdown, visualPages(recognised(listed)), {
+        truncated: out.truncated,
+        skipped: Math.max(0, (listedAll?.length ?? 0) - MAX_OCR_PAGES),
+        failed: failed.size,
       });
-      return 'done';
     }
-    const pagesOut = (): PageResult[] =>
+
+    const all = Array.from({ length: cap }, (_, i) => i + 1);
+    const markdown = mergeExtraction(
       Object.keys(done)
         .map(Number)
         .sort((a, b) => a - b)
-        .map((n) => ({ page: n, ocrText: done[String(n)] }));
-    const remaining = Array.from({ length: cap }, (_, i) => i + 1).some(
-      (n) => !(String(n) in done),
+        .map((n): PageResult => ({ page: n, ocrText: done[String(n)] })),
     );
-    if (remaining) {
+    if (all.some((n) => !(String(n) in done))) {
       session.enrich({
         documentId: doc.id,
-        markdown: mergeExtraction(pagesOut()),
-        metadata: { ocrProgress: { pageCount, pages: done } },
+        markdown,
+        metadata: { ocrProgress: progress },
       });
       return 'done';
     }
-    cache = null;
-    // The ONE completion writer: every OCR'd page, page-ordered, with VLM
-    // descriptions merged in where pass 2 ran.
-    const finish: typeof complete = (engine, pages, extra) =>
-      complete(engine, pages, extra, pageCount);
-    const chars = Object.values(done).join('').replace(/\s+/g, '').length;
-    if (ocrRan && chars >= OCR_SUFFICIENT_CHARS)
-      return finish('local-ocr', pagesOut());
-    // Resumed doc, and OCR vanished between windows: the '' fills are pages
-    // never read. Completing now would make them unsearchable for good.
-    if (!ocrRan && prog) return 'defer';
-    const first = Array.from(
-      { length: Math.min(pageCount, MAX_PAGES) },
-      (_, i) => i + 1,
-    );
-    const pdfBytes = bytes;
-    const images = async (): Promise<VlmImage[]> =>
-      (
-        await deps.rasterizer.pdfToPngs(pdfBytes, {
-          pages: first,
-          maxEdge,
-          signal: session.signal,
-        })
-      ).pages.map((p) => ({ page: p.page, bytes: p.png, mime: 'image/png' }));
-    return vlmPass(session, doc.id, pagesOut(), images, finish, ocrRan);
+    return complete(markdown, visualPages(recognised(all)), {
+      truncated: markdown.length >= MAX_MERGED_CHARS,
+      skipped: Math.max(0, pageCount - MAX_OCR_PAGES),
+      failed: failed.size,
+    });
   }
 }

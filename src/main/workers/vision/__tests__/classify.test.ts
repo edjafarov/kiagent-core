@@ -235,3 +235,24 @@ it('an image format nothing here can open is not visual work', () => {
     } as Document),
   ).toBe('candidate');
 });
+
+it('an image left for the model alone stays recognition work until it has text', () => {
+  const parked = {
+    ...base,
+    type: 'file' as const,
+    title: 'photo.png',
+    metadata: {
+      mime: 'image/png',
+      sizeBytes: 50_000,
+      describe: { pages: [1], at: 'x', ungrounded: true },
+    },
+  };
+  expect(classifyDocument({ ...parked, markdown: null })).toBe('candidate');
+  expect(
+    classifyDocument({
+      ...parked,
+      markdown:
+        '**Description (by a vision model, figures may be wrong):** A dog',
+    }),
+  ).toBe('skip');
+});

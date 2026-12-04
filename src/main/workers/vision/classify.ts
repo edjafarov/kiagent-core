@@ -17,12 +17,11 @@ import { HAS_TEXT_CHARS, pdfReadyForOcr } from '../convert/outcome';
 export const VISUAL_EXTS: readonly string[] = [...VISUAL_EXTENSIONS];
 const VISUAL_EXT_RE = new RegExp(`\\.(${VISUAL_EXTS.join('|')})$`, 'i');
 const TINY_IMAGE_BYTES = 8 * 1024;
-export const OCR_SUFFICIENT_CHARS = 200;
 export const MAX_IMAGE_BYTES = MAX_LOCAL_IMAGE_BYTES;
 export const MAX_PDF_BYTES = MAX_FETCH_BYTES;
-/** Pages the VLM (pass 2) describes. */
+/** Pages of one document left for a description (the describe worker). */
 export const MAX_PAGES = 20;
-/** Pages OCR (pass 1) reads, OCR_WINDOW per work() run. */
+/** Pages recognition reads, OCR_WINDOW per work() run. */
 export const MAX_OCR_PAGES = 200;
 export const OCR_WINDOW = 10;
 

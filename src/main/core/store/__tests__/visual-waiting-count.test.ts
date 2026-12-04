@@ -15,7 +15,7 @@ import {
 import type { CoreStore } from '../store';
 
 // Test-only literal: the production code derives it (VISION_CONSUMER).
-const C = 'worker:vision:v1';
+const C = 'worker:vision:v2';
 
 const deps = {
   encrypt: (s: string) => Buffer.from(s, 'utf8'),
