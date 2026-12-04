@@ -108,6 +108,18 @@ function statusLine(
   };
 }
 
+/** Pictures and scanned pages still to be described; null when none. With
+ *  no vision model on or coming, they wait for one. */
+function describeLine(describe: ExtractionStatsRes['describe']): string | null {
+  if (!describe || describe.waiting <= 0) return null;
+  const n = describe.waiting.toLocaleString();
+  const what =
+    describe.waiting === 1 ? 'picture or page' : 'pictures and pages';
+  if (!describe.modelOn)
+    return `${n} ${what} will be described when a vision model is on`;
+  return `${n} ${what} ${describe.waiting === 1 ? 'is' : 'are'} waiting for a description`;
+}
+
 /** People's names for the providers; unknown ids show as they are. */
 const PROVIDER_NAMES: Record<string, string> = {
   'local-llm': 'Language model',
@@ -210,6 +222,8 @@ export function LocalProcessing(): React.ReactElement {
     (p) => !p.notInstalled && needsAttention(p, models),
   );
   const last = stats?.recent[0];
+  const describing = describeLine(stats?.describe);
+  const noText = stats?.noTextPdfs;
 
   return (
     <>
@@ -220,7 +234,27 @@ export function LocalProcessing(): React.ReactElement {
           <Status tone={statusLine(stats, live.waiting, live.lane).tone}>
             {statusLine(stats, live.waiting, live.lane).text}
           </Status>
+          {describing && <Note>{describing}</Note>}
         </div>
+      )}
+      {noText != null && noText.count > 0 && (
+        <Disclosure
+          label={`${noText.count.toLocaleString()} ${
+            noText.count === 1 ? 'PDF has' : 'PDFs have'
+          } no readable text`}
+        >
+          <Rows aria-label="PDFs with no readable text">
+            {noText.recent.map((r) => (
+              <Row key={r.id} title={r.title ?? 'Untitled PDF'} />
+            ))}
+          </Rows>
+          {noText.recent.length < noText.count && (
+            <Note>
+              The {noText.recent.length.toLocaleString()} most recent of{' '}
+              {noText.count.toLocaleString()}.
+            </Note>
+          )}
+        </Disclosure>
       )}
 
       {(attention.length > 0 || notInstalled.length > 0 || providersError) && (

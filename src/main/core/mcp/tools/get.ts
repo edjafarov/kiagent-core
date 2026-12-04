@@ -4,7 +4,15 @@
  * batch semantics: an array in, an order-preserving array out with `null`
  * per miss.
  */
-import type { Document, DocumentId, Query } from '@shared/contracts';
+import type {
+  Document,
+  DocumentId,
+  Query,
+  TextStatus,
+  TextStatusInfo,
+} from '@shared/contracts';
+
+import { textNote } from '../../text-status';
 import { sourceUrlOf, type LocalPathOf } from './local-path';
 import {
   ensureJsonResultFits,
@@ -26,7 +34,8 @@ export const getDescription = `Fetch a document by id; returns the markdown body
 \`source_url\` is a deep link back to the original (a \`file://\` absolute path for local files, the app's web link for cloud sources; null when the source has none). Every document has a url — when presenting documents to the user, link each one, not just the first; if url is empty or non-http, cite by title and date.
 \`children\` lists the document's child records (an email thread's messages, attachments, a chat's voice-note transcripts and photos) — id, type, title, created_at and a short text snippet, at most ${GET_CHILDREN_LIMIT}; \`children_total\` is the full count. A snippet is only the start of the text: \`get\` the child id for its markdown body, and \`get_related(children)\` pages past the first ${GET_CHILDREN_LIMIT}.
 Batch mode: pass up to ${MAX_BATCH_IDS} document ids in \`ids\`. Returns an array in the same order, with \`null\` for ids that don't exist.
-\`max_chars\` limits the markdown body per document in Unicode code points (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}). A shortened body includes \`truncated: true\`. The serialized result has a 1 MiB limit.`;
+\`max_chars\` limits the markdown body per document in Unicode code points (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}). A shortened body includes \`truncated: true\`.
+A file or attachment carries \`text_status\`: \`ready\` (its text is all here), \`partial\` (only part of it could be read), \`waiting\` (Kia has not read it yet — try again later) or \`none\` (Kia found no readable text in it, so an empty body does not mean an empty file). \`text_note\` is a sentence to pass on to the user; \`descriptions: "pending"\` means its pictures or scanned pages have still to be described. The serialized result has a 1 MiB limit.`;
 
 export const getInputSchema = {
   type: 'object',
@@ -70,6 +79,12 @@ export interface McpDocument {
   title: string | null;
   markdown: string | null;
   truncated?: true;
+  /** Files and attachments only: what state the text is in. */
+  text_status?: TextStatus;
+  /** A sentence to repeat to the user; absent when the text is ready. */
+  text_note?: string;
+  /** Pictures or scanned pages have still to be described. */
+  descriptions?: 'pending';
   metadata: unknown;
   source_url: string | null;
   content_hash: string | null;
@@ -96,7 +111,9 @@ async function toMcpDoc(
   query: Query,
   maxChars: number,
   localPathOf?: LocalPathOf,
+  text?: TextStatusInfo,
 ): Promise<McpDocument> {
+  const note = text && textNote(text.status);
   const children = await query.children(d.id);
   const markdown =
     d.markdown === null ? null : truncateText(d.markdown, maxChars);
@@ -107,6 +124,9 @@ async function toMcpDoc(
     title: d.title,
     markdown,
     ...(markdown !== d.markdown ? { truncated: true } : {}),
+    ...(text ? { text_status: text.status } : {}),
+    ...(note ? { text_note: note } : {}),
+    ...(text?.descriptions ? { descriptions: text.descriptions } : {}),
     metadata: d.metadata,
     source_url: await sourceUrlOf(d, sourceOf.get(d.accountId), localPathOf),
     content_hash: d.contentHash,
@@ -115,6 +135,26 @@ async function toMcpDoc(
     children: children.slice(0, GET_CHILDREN_LIMIT).map(toChildSummary),
     children_total: children.length,
   };
+}
+
+/** The text status of the files among `docs`; nothing from a reader that
+ *  cannot tell, and never a reason for the tool to fail. */
+export async function textStatusOf(
+  query: Query,
+  docs: Array<Document | null>,
+): Promise<Record<string, TextStatusInfo>> {
+  const ids = docs
+    .filter(
+      (d): d is Document =>
+        d !== null && (d.type === 'file' || d.type === 'attachment'),
+    )
+    .map((d) => d.id as string);
+  if (ids.length === 0 || !query.textStatus) return {};
+  try {
+    return await query.textStatus(ids);
+  } catch {
+    return {};
+  }
 }
 
 export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
@@ -146,9 +186,12 @@ export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
       const docs = await Promise.all(
         a.ids.map((id) => query.document(id as DocumentId)),
       );
+      const text = await textStatusOf(query, docs);
       const result = await Promise.all(
         docs.map((d) =>
-          d ? toMcpDoc(d, sourceOf, query, maxChars, localPathOf) : null,
+          d
+            ? toMcpDoc(d, sourceOf, query, maxChars, localPathOf, text[d.id])
+            : null,
         ),
       );
       return ensureJsonResultFits(result, GET_RESULT_ADVICE);
@@ -162,7 +205,14 @@ export function makeGetTool(query: Query, localPathOf?: LocalPathOf) {
       accounts.map((acc) => [acc.id as string, acc.source]),
     );
     return ensureJsonResultFits(
-      await toMcpDoc(doc, sourceOf, query, maxChars, localPathOf),
+      await toMcpDoc(
+        doc,
+        sourceOf,
+        query,
+        maxChars,
+        localPathOf,
+        (await textStatusOf(query, [doc]))[doc.id],
+      ),
       GET_RESULT_ADVICE,
     );
   };

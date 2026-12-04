@@ -22,6 +22,17 @@ import { createVisionWorker } from './vision/vision-worker';
 /** The vision worker's ledger consumer ("worker:vision:v2"). */
 export const VISION_CONSUMER = workerConsumerName(VISION_WORKER);
 
+/** A vision model can describe a picture now: one ready here, lent by a
+ *  helper, or the describe task routed to a provider. */
+const seeModelReady = (platform: CorePlatform): boolean =>
+  platform.inference.hasProvider('see') ||
+  platform.inference.routes().some((r) => r.task === 'vision.describe');
+
+/** A vision model is on, or can come on without the user (a download). While
+ *  this is false pending descriptions wait for the user to turn one on. */
+export const seeModelOn = (platform: CorePlatform): boolean =>
+  seeModelReady(platform) || platform.inference.mayBecomeReady('see');
+
 export function attachBundledWorkers(
   platform: CorePlatform,
   deps: {
@@ -75,9 +86,7 @@ export function attachBundledWorkers(
 
   // Descriptions by the vision model, for what recognition left in
   // `metadata.describe`.
-  const seeReady = () =>
-    platform.inference.hasProvider('see') ||
-    platform.inference.routes().some((r) => r.task === 'vision.describe');
+  const seeReady = () => seeModelReady(platform);
   const describeWorker = createDescribeWorker({
     rasterizer,
     laneOpen: () => backgroundAdmits(platform, SEE_KINDS),
@@ -93,7 +102,7 @@ export function attachBundledWorkers(
   // stays parked, and loading them each tick would be for nothing.
   registerRedrive(platform, describeWorker, [deps.localLlm], {
     kinds: SEE_KINDS,
-    skip: () => !seeReady() && !platform.inference.mayBecomeReady('see'),
+    skip: () => !seeModelOn(platform),
   });
 
   // The audio transcription worker runs the SAME lifecycle over its own

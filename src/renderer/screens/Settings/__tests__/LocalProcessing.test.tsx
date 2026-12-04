@@ -545,3 +545,68 @@ it('explains the until-synced pause', () => {
     'Paused — waits until your accounts finish syncing.',
   );
 });
+
+describe('LocalProcessing: descriptions and files without text', () => {
+  test('says how many pictures and pages wait for a description', async () => {
+    mockInvoke({
+      stats: statsRes({ describe: { waiting: 12, modelOn: true } }),
+    });
+    render(<LocalProcessing />);
+    expect(
+      await screen.findByText(
+        '12 pictures and pages are waiting for a description',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test('with no vision model on, says they wait for one', async () => {
+    mockInvoke({
+      stats: statsRes({ describe: { waiting: 1, modelOn: false } }),
+    });
+    render(<LocalProcessing />);
+    expect(
+      await screen.findByText(
+        '1 picture or page will be described when a vision model is on',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/waiting for a description/)).toBeNull();
+  });
+
+  test('lists the PDFs with no readable text when the line is opened', async () => {
+    mockInvoke({
+      stats: statsRes({
+        noTextPdfs: {
+          count: 64,
+          recent: [
+            { id: 'a' as never, title: 'lease-scan.pdf' },
+            { id: 'b' as never, title: null },
+          ],
+        },
+      }),
+    });
+    render(<LocalProcessing />);
+    const line = await screen.findByRole('button', {
+      name: '64 PDFs have no readable text',
+    });
+    fireEvent.click(line);
+    const list = screen.getByRole('list', {
+      name: 'PDFs with no readable text',
+    });
+    expect(list).toHaveTextContent('lease-scan.pdf');
+    expect(list).toHaveTextContent('Untitled PDF');
+    expect(screen.getByText('The 2 most recent of 64.')).toBeInTheDocument();
+  });
+
+  test('says nothing when nothing waits and every PDF has text', async () => {
+    mockInvoke({
+      stats: statsRes({
+        describe: { waiting: 0, modelOn: false },
+        noTextPdfs: { count: 0, recent: [] },
+      }),
+    });
+    render(<LocalProcessing />);
+    await screen.findByText(READY_LINE);
+    expect(screen.queryByText(/description|described/)).toBeNull();
+    expect(screen.queryByText(/no readable text/)).toBeNull();
+  });
+});

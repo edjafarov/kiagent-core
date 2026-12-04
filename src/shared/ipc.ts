@@ -765,6 +765,15 @@ export interface Invokes extends ProductInvokes {
     res: {
       processed: number;
       recent: RecentExtraction[];
+      /** Pictures and scanned pages still to be described, and whether a
+       *  vision model is on or can come on to describe them. */
+      describe?: { waiting: number; modelOn: boolean };
+      /** PDFs in which no readable text was found: how many, and the most
+       *  recently changed (at most 50). */
+      noTextPdfs?: {
+        count: number;
+        recent: Array<{ id: DocumentId; title: string | null }>;
+      };
     };
   };
   /** The local-llm model catalog + the resolved selection, for the Settings

@@ -22,7 +22,12 @@ import type { SyncCursor } from '../sync/delta';
 
 import type { AppDb, AppDbParam } from '../../db/app-db';
 import { resetCoreStoreTables } from '../../db/repositories/core-maintenance';
-import { accountsFrom, createCorpusQuery } from './corpus-query';
+import {
+  accountsFrom,
+  createCorpusQuery,
+  STATUS_COLUMNS,
+  textStatusOfRows,
+} from './corpus-query';
 import {
   META_CHANGES_FLOOR,
   META_LEDGER_REKEYED,
@@ -37,6 +42,8 @@ import { STAMP_EPOCH, STAMP_N, TRACKING } from '../sync/vault-stamp';
 import {
   ACTIONABLE_VISUAL_SIZE_WHERE,
   EXTRACTED_DOCS_WHERE,
+  PDF_NO_TEXT_WHERE,
+  PENDING_DESCRIBE_WHERE,
   PENDING_VISUAL_WHERE,
   repairSearchIndex,
   repopulateSearchIndex,
@@ -87,6 +94,15 @@ export const VISUAL_WAITING_DEFERRED_SQL = `SELECT documents.id FROM work_ledger
   JOIN documents ON documents.id = c.ref_id
   WHERE l.consumer = ? AND l.outcome = 'deferred' AND l.outcome IS NOT 'skip'
     AND ${PENDING_VISUAL_WHERE} AND ${ACTIONABLE_VISUAL_SIZE_WHERE}`;
+/** Pictures and pages waiting for a description: a listed page each, one for
+ *  an image finished before every image got one. */
+export const PENDING_DESCRIBE_COUNT_SQL = `SELECT COALESCE(SUM(COALESCE(json_array_length(metadata,'$.describe.pages'), 1)), 0) AS c
+  FROM documents INDEXED BY docs_pending_describe WHERE ${PENDING_DESCRIBE_WHERE}`;
+/** PDFs with no text, newest first; the status function picks those with
+ *  nothing more coming. */
+export const PDF_NO_TEXT_SQL = `SELECT ${STATUS_COLUMNS}
+  FROM documents d INDEXED BY docs_pdf_no_text WHERE ${PDF_NO_TEXT_WHERE}
+  ORDER BY d.updated_at DESC, d.seq DESC`;
 /** Non-skip ledger outcomes, counted through the partial work_ledger_active
  *  index (schema.ts); its WHERE must stay textually identical to the index's. */
 export const LEDGER_ACTIVE_COUNT_SQL = `SELECT outcome, COUNT(*) AS c FROM work_ledger WHERE outcome IS NOT 'skip' GROUP BY outcome`;
@@ -765,6 +781,45 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
       } catch {
         return ((await db.all(sql(false), params))[0] as { c: number }).c;
       }
+    },
+
+    async describeWaitingCount() {
+      const count = async (sql: string) =>
+        ((await db.all(sql))[0] as { c: number }).c;
+      try {
+        return await count(PENDING_DESCRIBE_COUNT_SQL);
+      } catch {
+        // The index is missing (ensureQueryIndexes degrades, never fails).
+        return count(
+          PENDING_DESCRIBE_COUNT_SQL.replace(
+            ' INDEXED BY docs_pending_describe',
+            '',
+          ),
+        );
+      }
+    },
+
+    async pdfsWithoutText(limit = 50, at = new Date()) {
+      let rows: DocRow[];
+      try {
+        rows = (await db.all(PDF_NO_TEXT_SQL)) as unknown as DocRow[];
+      } catch {
+        rows = (await db.all(
+          PDF_NO_TEXT_SQL.replace(' INDEXED BY docs_pdf_no_text', ''),
+        )) as unknown as DocRow[];
+      }
+      const status = await textStatusOfRows(db, rows, at);
+      const none = rows.filter((r) => status.get(r.id)?.status === 'none');
+      return {
+        count: none.length,
+        recent: none.slice(0, Math.max(0, limit)).map((r) => ({
+          id: r.id as DocumentId,
+          title:
+            r.title ??
+            (JSON.parse(r.metadata) as { filename?: string }).filename ??
+            null,
+        })),
+      };
     },
 
     async extractionStats() {

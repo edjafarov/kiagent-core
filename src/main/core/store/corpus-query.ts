@@ -1,7 +1,13 @@
-import type { Account, Document, Query } from '@shared/contracts';
+import type {
+  Account,
+  Document,
+  Query,
+  TextStatusInfo,
+} from '@shared/contracts';
 
 import type { AppDb, AppDbParam } from '../../db/app-db';
 import { stemVariants } from '../stemming';
+import { STATUS_HEAD_CHARS, TEXT_CONSUMERS, textStatus } from '../text-status';
 import { ftsQuery } from './fts-query';
 import {
   buildSnippet,
@@ -34,6 +40,7 @@ const PARTICIPANT_METADATA_PATHS = [
  *  the fallback wrapper all derive from this list. */
 export const QUERY_METHODS = [
   'document',
+  'textStatus',
   'documentPage',
   'seedPage',
   'children',
@@ -46,6 +53,8 @@ export const QUERY_METHODS = [
 export type QueryMethod = (typeof QUERY_METHODS)[number];
 
 const RECENCY_HEAD_CHARS = 65536;
+/** Ids one textStatus() call answers (a page of search hits is far less). */
+const TEXT_STATUS_MAX_IDS = 200;
 /** #59 §3a: largest seed page the reader serves in one call. */
 const SEED_PAGE_MAX = 500;
 /** Every documents column except the body — what 'snippet'/'metadata' select. */
@@ -54,6 +63,47 @@ const RANK_BATCH = 500;
 
 const DOC_COLUMNS_NO_BODY =
   'd.id, d.account_id, d.external_id, d.type, d.title, d.url, d.metadata, d.created_at, d.parent_id, d.content_hash, d.seq, d.ingest_seq, d.archived_at, d.languages, d.ingested_at, d.updated_at, d.scope_root_id';
+
+/** The text status of document rows (core/text-status.ts) with the ledger
+ *  outcomes of their current change. `markdown` on a row may be only its
+ *  head (STATUS_HEAD_CHARS). */
+export async function textStatusOfRows(
+  db: AppDb,
+  rows: DocRow[],
+  now: Date,
+): Promise<Map<string, TextStatusInfo>> {
+  const outcomes = new Map<string, string | null>();
+  for (let i = 0; i < rows.length; i += 400) {
+    const seqs = rows.slice(i, i + 400).map((r) => r.seq);
+    // eslint-disable-next-line no-await-in-loop
+    const ledger = (await db.all(
+      `SELECT consumer, seq, outcome FROM work_ledger
+        WHERE consumer IN (?, ?) AND seq IN (${seqs.map(() => '?').join(',')})`,
+      [TEXT_CONSUMERS.convert, TEXT_CONSUMERS.vision, ...seqs],
+    )) as unknown as Array<{
+      consumer: string;
+      seq: number;
+      outcome: string | null;
+    }>;
+    for (const l of ledger) outcomes.set(`${l.consumer}:${l.seq}`, l.outcome);
+  }
+  const out = new Map<string, TextStatusInfo>();
+  for (const r of rows) {
+    const status = textStatus(
+      toDocument(r),
+      {
+        convert: outcomes.get(`${TEXT_CONSUMERS.convert}:${r.seq}`),
+        vision: outcomes.get(`${TEXT_CONSUMERS.vision}:${r.seq}`),
+      },
+      now,
+    );
+    if (status) out.set(r.id, status);
+  }
+  return out;
+}
+
+/** The columns the status needs: everything but the body, and its head. */
+export const STATUS_COLUMNS = `${'d.id, d.account_id, d.external_id, d.type, d.title, d.url, d.metadata, d.created_at, d.parent_id, d.content_hash, d.seq, d.ingest_seq, d.archived_at, d.languages, d.ingested_at, d.updated_at, d.scope_root_id'}, substr(d.markdown, 1, ${STATUS_HEAD_CHARS}) AS markdown`;
 
 export interface CorpusQueryOptions {
   /** `'explicit'` (default, the writer): the distinct-languages cache is
@@ -172,6 +222,17 @@ export function createCorpusQuery(
         await db.all(`SELECT * FROM documents WHERE id = ?`, [id])
       )[0] as unknown as DocRow | undefined;
       return r ? toDocument(r) : null;
+    },
+    async textStatus(ids) {
+      const list = [...new Set(ids)].slice(0, TEXT_STATUS_MAX_IDS);
+      if (list.length === 0) return {};
+      const rows = (await db.all(
+        `SELECT ${STATUS_COLUMNS} FROM documents d
+          WHERE d.id IN (${list.map(() => '?').join(',')})
+            AND d.type IN ('attachment','file') AND d.archived_at IS NULL`,
+        list,
+      )) as unknown as DocRow[];
+      return Object.fromEntries(await textStatusOfRows(db, rows, new Date()));
     },
     async documentPage(input) {
       const limit = Math.max(0, Math.min(100, Math.floor(input.limit)));

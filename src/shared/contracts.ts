@@ -316,8 +316,20 @@ export type QueryAccount = Account & { documentTypes?: string[] };
 
 /** Read-only query surface — shared verbatim by the renderer, MCP, and the
  *  `query` capability. */
+/** What is known about a file's text (PDFs, images, other files the
+ *  converter reads): not read yet, nothing readable, only part, or all. */
+export type TextStatus = 'waiting' | 'none' | 'partial' | 'ready';
+export interface TextStatusInfo {
+  status: TextStatus;
+  /** A vision model's description is still to come. */
+  descriptions?: 'pending';
+}
+
 export interface Query {
   document(id: DocumentId): Promise<Document | null>;
+  /** The text status of the given documents, by id. Documents of a kind
+   *  with no status (and unknown ids) are left out. */
+  textStatus?(ids: DocumentId[]): Promise<Record<string, TextStatusInfo>>;
   documentPage?(input: {
     afterId?: DocumentId;
     /** Change cursor: rows whose seq is greater, oldest change first.
@@ -447,6 +459,17 @@ export interface Store {
    *  their current change has no terminal outcome or any of their changes is
    *  still deferred for `consumer` (the vision worker's ledger consumer). */
   visualWaitingCount(consumer: string): Promise<number>;
+  /** Pictures and scanned pages a vision model has still to describe. */
+  describeWaitingCount(): Promise<number>;
+  /** PDFs in which no readable text was found and nothing more is coming:
+   *  how many, and the most recently changed `limit` (default 50). */
+  pdfsWithoutText(
+    limit?: number,
+    now?: Date,
+  ): Promise<{
+    count: number;
+    recent: Array<{ id: DocumentId; title: string | null }>;
+  }>;
   /** Tail the change log from a position. Live: keeps yielding. */
   feed(
     after: Seq,

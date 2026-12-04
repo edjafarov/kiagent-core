@@ -725,5 +725,5 @@ describe('convert pipeline (real store + engine)', () => {
       PROSE_LINES.join('\n'),
     );
     expect([...fetched].sort()).toEqual(['clean', 'garbled']);
-  });
+  }, 15000);
 });

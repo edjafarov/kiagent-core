@@ -93,6 +93,28 @@ const UNREADABLE_IMAGE_MIMES = new Set([
   'image/wmf',
 ]);
 
+/** An image text recognition can open (by mime, else by extension). */
+export function isImageDoc(doc: Document): boolean {
+  const meta = doc.metadata as VisualMeta;
+  const name = meta.filename ?? doc.title ?? '';
+  // typeof guard: metadata is connector-supplied JSON and a throw out of
+  // `matches()` stops the worker's feed loop permanently — a non-string
+  // mime must classify as absent, not crash.
+  return (
+    (typeof meta.mime === 'string' &&
+      meta.mime.startsWith('image/') &&
+      !UNREADABLE_IMAGE_MIMES.has(meta.mime.toLowerCase())) ||
+    (!isPdfDoc(doc) && VISUAL_EXT_RE.test(name) && !/\.pdf$/i.test(name))
+  );
+}
+/** Under 8 KiB by its declared size: an icon or a tracking pixel. */
+export function isTinyImage(doc: Document): boolean {
+  const meta = doc.metadata as VisualMeta;
+  return (
+    (meta.sizeBytes ?? meta.size ?? Number.MAX_SAFE_INTEGER) < TINY_IMAGE_BYTES
+  );
+}
+
 export function classifyDocument(doc: Document): 'candidate' | 'skip' {
   if (doc.archivedAt) return 'skip';
   if (doc.type !== 'attachment' && doc.type !== 'file') return 'skip';
@@ -109,25 +131,13 @@ export function classifyDocument(doc: Document): 'candidate' | 'skip' {
     | undefined;
   if (conv?.status === 'needs-ocr')
     return conv.quality === QUALITY_VERSION ? 'candidate' : 'skip';
-  const name = meta.filename ?? doc.title ?? '';
   const pdf = isPdfDoc(doc);
-  // typeof guard: metadata is connector-supplied JSON and a throw out of
-  // `matches()` stops the worker's feed loop permanently — a non-string
-  // mime must classify as absent, not crash.
-  const image =
-    (typeof meta.mime === 'string' &&
-      meta.mime.startsWith('image/') &&
-      !UNREADABLE_IMAGE_MIMES.has(meta.mime.toLowerCase())) ||
-    (!pdf && VISUAL_EXT_RE.test(name) && !/\.pdf$/i.test(name));
+  const image = isImageDoc(doc);
   if (!pdf && !image) return 'skip';
   // PDFs go to the parser first (workers/convert); only one it found
   // text-poor, could not parse, or would not fetch reaches OCR.
   if (pdf && !pdfReadyForOcr(meta.conversion)) return 'skip';
-  if (
-    image &&
-    (meta.sizeBytes ?? meta.size ?? Number.MAX_SAFE_INTEGER) < TINY_IMAGE_BYTES
-  )
-    return 'skip';
+  if (image && isTinyImage(doc)) return 'skip';
   // Over the cap by DECLARED size: skip before any fetch. Fetching first
   // only to discard would, for a cloud source whose transport refuses
   // bodies that large, throw → defer → re-drive the same doc forever.

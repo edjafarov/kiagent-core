@@ -43,6 +43,34 @@ export const PENDING_VISUAL_WHERE = `json_extract(metadata,'$.extraction') IS NU
              OR lower(json_extract(metadata,'$.ext')) = 'pdf')
             AND json_extract(metadata,'$.conversion.status') IN (${PDF_OCR_AFTER_STATUSES.map((s) => `'${s}'`).join(',')})))))`;
 
+/** A PDF by mime or name, as the workers' `isPdfDoc` tells it. */
+const PDF_KIND_SQL = `(COALESCE(json_extract(metadata,'$.maildir'), 0) != 1
+   AND (COALESCE(json_extract(metadata,'$.mime'),'') = 'application/pdf'
+        OR lower(COALESCE(json_extract(metadata,'$.filename'), title, '')) LIKE '%.pdf'))`;
+
+/** What the describe worker takes (workers/describe/classify.ts): pages left
+ *  for a description, or an image finished before every image got one. */
+export const PENDING_DESCRIBE_WHERE = `archived_at IS NULL
+   AND type IN ('attachment','file')
+   AND json_extract(metadata,'$.ocrProgress') IS NULL
+   AND (json_array_length(metadata,'$.describe.pages') > 0
+        OR (json_extract(metadata,'$.describe') IS NULL
+            AND json_extract(metadata,'$.extraction.engine') = 'local-ocr'
+            AND json_extract(metadata,'$.extraction.v') IS NULL
+            AND json_extract(metadata,'$.extraction.vlm') IS NULL
+            AND NOT ${PDF_KIND_SQL}))`;
+
+/** PDFs with no text: `extraction.chars` under 16, or without it a stored
+ *  text under 16 characters. Which of them have nothing more coming is the
+ *  status function's call (store.pdfsWithoutText); this only narrows the
+ *  rows it looks at. */
+export const PDF_NO_TEXT_WHERE = `archived_at IS NULL
+   AND type IN ('attachment','file')
+   AND ${PDF_KIND_SQL}
+   AND (CASE WHEN json_type(metadata,'$.extraction.chars') IN ('integer','real')
+             THEN json_extract(metadata,'$.extraction.chars') < 16
+             ELSE (markdown IS NULL OR length(trim(markdown)) < 16) END)`;
+
 /** The vision classifier skips images under 8 KiB (TINY_IMAGE_BYTES) without
  *  writing a marker; counting them would keep "waiting" above 0 forever.
  *  PDFs are exempt (their size says nothing about page images). */
@@ -62,6 +90,16 @@ const QUERY_INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   {
     name: 'docs_pending_visual',
     sql: `CREATE INDEX docs_pending_visual ON documents(id) WHERE ${PENDING_VISUAL_WHERE}`,
+  },
+  // Back the two lines of Settings → Local processing (store.ts
+  // describeWaitingCount / pdfsWithoutText).
+  {
+    name: 'docs_pending_describe',
+    sql: `CREATE INDEX docs_pending_describe ON documents(id) WHERE ${PENDING_DESCRIBE_WHERE}`,
+  },
+  {
+    name: 'docs_pdf_no_text',
+    sql: `CREATE INDEX docs_pdf_no_text ON documents(id) WHERE ${PDF_NO_TEXT_WHERE}`,
   },
   // Backs the per-account startup projection (app-projection.ts's init()):
   // read.count({account}) becomes an index range scan, and read.search({

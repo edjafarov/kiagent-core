@@ -13,6 +13,11 @@
  *                 layer; all text is kept and vision OCRs only those pages.
  *                 Deterministic: no `at` (contentHash covers metadata).
  */
+/** The convert worker's identity, here so readers of its ledger can derive
+ *  its consumer without importing the worker. 5: every stored text PDF passes
+ *  once more, for scan pages and watermark text. */
+export const CONVERT_WORKER = { name: 'convert', version: 5 } as const;
+
 /** A doc with at least this much markdown already has real text: neither
  *  the convert worker nor OCR touches it. */
 export const HAS_TEXT_CHARS = 16;

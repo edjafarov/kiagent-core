@@ -9,7 +9,14 @@
  * back into the legacy `SearchHit` wire shape so existing client configs /
  * prompts keep working.
  */
-import type { Account, AccountId, Document, Query } from '@shared/contracts';
+import type {
+  Account,
+  AccountId,
+  Document,
+  Query,
+  TextStatus,
+} from '@shared/contracts';
+import { textStatusOf } from './get';
 import { sourceUrlOf, type LocalPathOf } from './local-path';
 import { DEFAULT_CONTEXT_LINES } from '../../store/line-window';
 import { parseOperators } from './search-operators';
@@ -38,6 +45,9 @@ export interface SearchHit {
   type: string;
   snippet: string;
   truncated?: true;
+  /** A file whose text is not all there: `waiting` (not read yet), `none`
+   *  (no readable text found) or `partial`. Absent when ready. */
+  text_status?: Exclude<TextStatus, 'ready'>;
   source_url: string;
   created_at: string;
   score: number;
@@ -61,6 +71,7 @@ Filters: \`source\` (account's source id, e.g. "gmail"), \`type\`, \`from_date\`
 
 Batch mode: pass up to ${MAX_BATCH_QUERIES} independent search arg objects in \`queries\`. Cannot be combined with top-level filters.
 \`max_chars\` limits each snippet in Unicode code points (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}). A query in a batch can override the top-level value. A shortened snippet includes \`truncated: true\`. The serialized result has a 1 MiB limit.
+A file hit whose text is not all there carries \`text_status\`: \`waiting\` (Kia has not read it yet), \`none\` (no readable text was found in it — it matched by name only) or \`partial\` (only part of it could be read). Say so instead of treating the file as empty.
 
 Every hit carries \`source_url\` — a deep link back to the original (a \`file://\` absolute path for local files, the app's web link for cloud sources; empty when the source has none). Every document has a url — when presenting documents to the user, link each one, not just the first; if url is empty or non-http, cite by title and date.
 
@@ -214,8 +225,10 @@ export function makeSearchTool(query: Query, localPathOf?: LocalPathOf) {
       docs = docs.slice(0, limit);
     }
 
+    const text = await textStatusOf(query, docs);
     return Promise.all(
       docs.map(async (d, i) => {
+        const status = text[d.id]?.status;
         // 'snippet' projection: the store always sets it.
         const fullSnippet = d.snippet ?? '';
         const snippet = truncateText(fullSnippet, maxChars);
@@ -226,6 +239,7 @@ export function makeSearchTool(query: Query, localPathOf?: LocalPathOf) {
           type: d.type,
           snippet,
           ...(snippet !== fullSnippet ? { truncated: true as const } : {}),
+          ...(status && status !== 'ready' ? { text_status: status } : {}),
           source_url:
             (await sourceUrlOf(d, sourceOf.get(d.accountId), localPathOf)) ??
             '',
