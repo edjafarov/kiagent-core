@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.140.2](https://github.com/edjafarov/kiagent-core/compare/v0.140.1...v0.140.2) (2026-12-04)
+
+### Bug Fixes
+
+* the waiting count covers everything queued for local reading ([223d28b](https://github.com/edjafarov/kiagent-core/commit/223d28baa89cf82af5217357752aa47dcb0421a0))
+
 ## [0.140.1](https://github.com/edjafarov/kiagent-core/compare/v0.140.0...v0.140.1) (2026-12-04)
 
 ### Bug Fixes
