@@ -22,3 +22,19 @@ export async function localProcessingStats(
     ...(noTextPdfs ? { noTextPdfs } : {}),
   };
 }
+
+/** The one "waiting" number of the sidebar row and the Local AI sheet:
+ *  scans and images recognition has still to read, plus the pictures and
+ *  pages a vision model has still to describe. Descriptions count only while
+ *  a model is on or coming; with none they wait for the user, not in a queue. */
+export async function localWaitingCount(
+  store: Pick<Store, 'visualWaitingCount' | 'describeWaitingCount'>,
+  visionConsumer: string,
+  modelOn: boolean,
+): Promise<number> {
+  const [scans, descriptions] = await Promise.all([
+    store.visualWaitingCount(visionConsumer),
+    modelOn ? store.describeWaitingCount() : 0,
+  ]);
+  return scans + descriptions;
+}

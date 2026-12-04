@@ -2618,7 +2618,8 @@ export interface AppState {
     failed: number;
     /** Why background local work is (not) running right now. */
     lane: LaneState;
-    /** Scans/images not yet read (`CoreStore.visualWaitingCount`); null
+    /** Scans/images not yet read plus pictures and pages not yet described
+     *  (core/local-processing-stats.ts `localWaitingCount`); null
      *  until the first count lands — never read it as 0. */
     waiting: number | null;
     /** Local model calls executing now, in start order. */
