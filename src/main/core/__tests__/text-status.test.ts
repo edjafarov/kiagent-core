@@ -49,6 +49,13 @@ const of = (
 ) => textStatus(d, ledger, NOW);
 
 describe('which files have a status', () => {
+  it('a mail message kept as a file in a mail folder, as the converter reads it', () => {
+    const message = doc({ maildir: true, sizeBytes: 4_000 }, null, {
+      title: '1733300000.M1P2.host:2,S',
+    });
+    expect(of(message)).toEqual({ status: 'waiting' });
+    expect(of(message, { convert: 'failed' })).toEqual({ status: 'none' });
+  });
   it('PDFs, images of 8 KB or more, and other kinds the converter reads', () => {
     expect(of(pdf({}))).not.toBeNull();
     expect(of(image({}))).not.toBeNull();

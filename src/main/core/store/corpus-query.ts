@@ -103,7 +103,7 @@ export async function textStatusOfRows(
 }
 
 /** The columns the status needs: everything but the body, and its head. */
-export const STATUS_COLUMNS = `${'d.id, d.account_id, d.external_id, d.type, d.title, d.url, d.metadata, d.created_at, d.parent_id, d.content_hash, d.seq, d.ingest_seq, d.archived_at, d.languages, d.ingested_at, d.updated_at, d.scope_root_id'}, substr(d.markdown, 1, ${STATUS_HEAD_CHARS}) AS markdown`;
+export const STATUS_COLUMNS = `${DOC_COLUMNS_NO_BODY}, substr(d.markdown, 1, ${STATUS_HEAD_CHARS}) AS markdown`;
 
 export interface CorpusQueryOptions {
   /** `'explicit'` (default, the writer): the distinct-languages cache is

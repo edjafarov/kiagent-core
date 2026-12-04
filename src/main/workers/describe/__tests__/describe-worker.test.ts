@@ -439,6 +439,19 @@ describe('an image finished before descriptions were always made', () => {
       ),
     ).toBe(false);
   });
+  it('whose description does not fit beside its text is closed, and is no longer taken', async () => {
+    const full = `**Text content (OCR):**\n\n${'a'.repeat(2 * 1024 * 1024 - 30)}`;
+    const big = doc({ markdown: full }, old().metadata);
+    const s = fakeSession();
+    expect(await worker().work(change(big), s)).toBe('done');
+    expect(s.enriched[0].markdown).toBeUndefined();
+    expect(s.enriched[0].metadata.extraction.vlm).toBe('unavailable');
+    expect(
+      isDescribeCandidate(
+        doc({ markdown: full }, { ...big.metadata, ...s.enriched[0].metadata }),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe('a scanned PDF', () => {

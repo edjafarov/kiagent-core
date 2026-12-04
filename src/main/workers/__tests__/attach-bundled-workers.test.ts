@@ -288,7 +288,13 @@ describe('convert worker wiring', () => {
 });
 
 describe('worker wiring', () => {
-  function wired(see: { ready: boolean; coming?: boolean; routed?: boolean }) {
+  function wired(see: {
+    ready: boolean;
+    coming?: boolean;
+    routed?: boolean;
+    /** Workers whose whole jobs a helper runs. */
+    helperRuns?: string[];
+  }) {
     const jobs = new Map<string, () => Promise<void>>();
     const reran: string[] = [];
     const attached: Worker[] = [];
@@ -314,7 +320,7 @@ describe('worker wiring', () => {
           reran.push(w.name);
         },
         rerunMissingVision: async () => {},
-        lendsWork: () => false,
+        lendsWork: (w: Worker) => see.helperRuns?.includes(w.name) === true,
       },
       inference: {
         providers: () => [],
@@ -379,5 +385,10 @@ describe('worker wiring', () => {
     const routed = wired({ ready: false, routed: true });
     await routed.jobs.get('worker:describe')!();
     expect(routed.reran).toEqual(['describe']);
+  });
+  it('a helper that runs description jobs lets the re-drive run with no model here', async () => {
+    const { jobs, reran } = wired({ ready: false, helperRuns: ['describe'] });
+    await jobs.get('worker:describe')!();
+    expect(reran).toEqual(['describe']);
   });
 });

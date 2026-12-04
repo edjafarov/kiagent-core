@@ -102,7 +102,8 @@ export function attachBundledWorkers(
   // stays parked, and loading them each tick would be for nothing.
   registerRedrive(platform, describeWorker, [deps.localLlm], {
     kinds: SEE_KINDS,
-    skip: () => !seeModelOn(platform),
+    skip: () =>
+      !seeModelOn(platform) && !platform.engine.lendsWork(describeWorker),
   });
 
   // The audio transcription worker runs the SAME lifecycle over its own

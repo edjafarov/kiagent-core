@@ -85,6 +85,7 @@ import { createTray } from './tray';
 import type { TrayMenuController } from './tray-menu';
 import { installCloseToTray } from './close-to-tray';
 import { resolveHtmlPath } from './util';
+import { localProcessingStats } from './core/local-processing-stats';
 import { seeModelOn } from './workers';
 import { makeNativeImageDownscaler } from './workers/vision/downscale';
 
@@ -739,16 +740,7 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
       // One waiting computation for both surfaces: recompute and push, so
       // opening Settings also refreshes the sidebar row.
       void refreshWaiting();
-      const [stats, waiting, noTextPdfs] = await Promise.all([
-        p.store.extractionStats(),
-        p.store.describeWaitingCount(),
-        p.store.pdfsWithoutText(),
-      ]);
-      return {
-        ...stats,
-        describe: { waiting, modelOn: seeModelOn(p) },
-        noTextPdfs,
-      };
+      return localProcessingStats(p.store, seeModelOn(p));
     },
     'inference:models': async () => {
       const installed = bundled.localLlm.installedModelIds();

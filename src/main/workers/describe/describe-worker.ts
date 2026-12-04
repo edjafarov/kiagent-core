@@ -176,6 +176,11 @@ export function createDescribeWorker(deps: {
         return 'done';
       }
       cache = null;
+      // An old image has no list to empty: with nothing described (its
+      // description did not fit) the reason is what takes it out.
+      const closed =
+        close ??
+        (!marker && providers.length === 0 ? 'unavailable' : undefined);
       if (!extraction && providers.length === 0) {
         // No recognition on this device and no description: nothing is
         // closed. The empty list takes the file out of this worker; the
@@ -200,7 +205,7 @@ export function createDescribeWorker(deps: {
               ? { engine: extraction ? 'local-ocr+vlm' : 'vlm', providers }
               : {}),
             ...counted,
-            ...(close ? { vlm: close } : {}),
+            ...(closed ? { vlm: closed } : {}),
           },
         },
       });

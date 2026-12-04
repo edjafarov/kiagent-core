@@ -35,7 +35,7 @@ export const getDescription = `Fetch a document by id; returns the markdown body
 \`children\` lists the document's child records (an email thread's messages, attachments, a chat's voice-note transcripts and photos) — id, type, title, created_at and a short text snippet, at most ${GET_CHILDREN_LIMIT}; \`children_total\` is the full count. A snippet is only the start of the text: \`get\` the child id for its markdown body, and \`get_related(children)\` pages past the first ${GET_CHILDREN_LIMIT}.
 Batch mode: pass up to ${MAX_BATCH_IDS} document ids in \`ids\`. Returns an array in the same order, with \`null\` for ids that don't exist.
 \`max_chars\` limits the markdown body per document in Unicode code points (default ${DEFAULT_MAX_CHARS}, max ${MAX_MAX_CHARS}). A shortened body includes \`truncated: true\`.
-A file or attachment carries \`text_status\`: \`ready\` (its text is all here), \`partial\` (only part of it could be read), \`waiting\` (Kia has not read it yet — try again later) or \`none\` (Kia found no readable text in it, so an empty body does not mean an empty file). \`text_note\` is a sentence to pass on to the user; \`descriptions: "pending"\` means its pictures or scanned pages have still to be described. The serialized result has a 1 MiB limit.`;
+A file or attachment carries \`text_status\`: \`ready\` (its text is all here), \`partial\` (only part of it could be read), \`waiting\` (Kia has not read it yet) or \`none\` (Kia found no readable text in it, so an empty body does not mean an empty file). \`text_note\` is a sentence to pass on to the user; \`descriptions: "pending"\` means its pictures or scanned pages have still to be described. The serialized result has a 1 MiB limit.`;
 
 export const getInputSchema = {
   type: 'object',

@@ -1,6 +1,6 @@
 import type { Document, TextStatus, TextStatusInfo } from '@shared/contracts';
 
-import { isConvertCandidate } from '../workers/convert/classify';
+import { fileName, isConvertCandidate, str } from '../workers/convert/classify';
 import { CONVERT_WORKER, HAS_TEXT_CHARS } from '../workers/convert/outcome';
 import { describeMarker, isLegacyImage } from '../workers/describe/classify';
 import {
@@ -51,7 +51,6 @@ export function textStatus(
   if (doc.type !== 'attachment' && doc.type !== 'file') return null;
   const meta = doc.metadata as {
     mime?: unknown;
-    filename?: unknown;
     extraction?: unknown;
     conversion?: unknown;
     ocrProgress?: unknown;
@@ -59,12 +58,7 @@ export function textStatus(
   const kind =
     isPdfDoc(doc) ||
     (isImageDoc(doc) && !isTinyImage(doc)) ||
-    convertibleKind(
-      typeof meta.mime === 'string' ? meta.mime : undefined,
-      typeof meta.filename === 'string'
-        ? meta.filename
-        : (doc.title ?? undefined),
-    ) !== null;
+    convertibleKind(str(meta.mime), fileName(doc)) !== null;
   if (!kind) return null;
 
   const extraction =

@@ -20,6 +20,7 @@ import {
   ConverterTimeoutError,
   ConverterUnavailableError,
 } from '@main/core/converter/converter';
+import { describeMarker } from '../describe/classify';
 import { logPeak } from '../mem-probe';
 
 import {
@@ -61,15 +62,6 @@ interface OcrProgress {
   pages: Record<string, string>;
   /** Pages the renderer did not return: stored empty, counted at the end. */
   failed?: number[];
-}
-
-/** What is left for the describe worker (spec §6): the pages a vision model
- *  should describe. `ungrounded`: nothing on this device can recognise text,
- *  so the model is the only reader. */
-interface DescribeMarker {
-  pages: number[];
-  at: string;
-  ungrounded?: true;
 }
 
 /** The first MAX_PAGES visual pages among `pages` (recognised text by page),
@@ -196,7 +188,6 @@ export function createVisionWorker(deps: {
       mime?: string;
       conversion?: unknown;
       ocrProgress?: OcrProgress;
-      describe?: DescribeMarker;
     };
     // needs-ocr: the parser kept the text layer and listed the pages that
     // are scans or whose layer is missing or garbled; only those are read.
@@ -219,7 +210,7 @@ export function createVisionWorker(deps: {
     // Already left for the model alone (spec §5.5), or a listed PDF, whose
     // text layer is indexed: nothing to do, and nothing to fetch, until
     // recognition appears.
-    const parked = meta.describe?.ungrounded === true;
+    const parked = describeMarker(doc)?.ungrounded === true;
     if (noRead && (parked || listed)) return 'defer';
     const now = () => new Date().toISOString();
     /** No recognition here and none coming: the vision model is the only
