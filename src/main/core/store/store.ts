@@ -404,6 +404,8 @@ export interface CoreStore extends Store {
     limit: number,
   ): Promise<Seq[]>;
   ledgerCounts(consumer: string): Promise<LedgerCounts>;
+  /** Changes `consumer` has parked for a later pass. */
+  ledgerDeferredCount(consumer: string): Promise<number>;
   /** Durable, change-free attempt counter (see work_attempts in schema.ts).
    *  Returns the count INCLUDING this attempt. */
   bumpAttempt(consumer: string, docId: string, key: string): Promise<number>;
@@ -1580,6 +1582,18 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
         )) as Array<{ seq: number }>;
       }
       return rows.map((row) => row.seq);
+    },
+
+    async ledgerDeferredCount(consumer) {
+      // The redundant IS NOT 'skip' lets the planner use the partial index.
+      const row = (
+        await db.all(
+          `SELECT COUNT(*) AS c FROM work_ledger
+            WHERE consumer = ? AND outcome = 'deferred' AND outcome IS NOT 'skip'`,
+          [consumer],
+        )
+      )[0] as { c: number };
+      return row.c;
     },
 
     async ledgerCounts(consumer) {

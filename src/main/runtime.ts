@@ -134,8 +134,9 @@ import {
 } from './sources/shared-folder';
 import { descriptor as sharedFolderDescriptor } from './sources/shared-folder/shared-folder-source';
 import type { TrayMenuController } from './tray-menu';
-import { attachBundledWorkers, seeModelOn, VISION_CONSUMER } from './workers';
+import { attachBundledWorkers, seeModelOn } from './workers';
 import { localWaitingCount } from './core/local-processing-stats';
+import { TEXT_CONSUMERS } from './core/text-status';
 
 /** `ready` and `start` reject with this when `stop()` was called first. */
 export class RuntimeStopped extends Error {
@@ -970,7 +971,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
     });
     const processingStatus = createProcessingStatus({
       countWaiting: () =>
-        localWaitingCount(p.store, VISION_CONSUMER, seeModelOn(p)),
+        localWaitingCount(p.store, TEXT_CONSUMERS, seeModelOn(p)),
       gen: () => p.store.ledgerGen(),
       providers: () =>
         p.inference.providers().map((prov) => ({

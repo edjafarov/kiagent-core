@@ -103,6 +103,17 @@ describe('text status in the store', () => {
     expect(await store.read.textStatus!([])).toEqual({});
   });
 
+  it('counts the changes a worker has parked for later', async () => {
+    await put(file('a', PDF), file('b', PDF), file('c', PDF));
+    const [a, b, c] = await Promise.all(['a', 'b', 'c'].map(row));
+    await store.ledgerRecord(TEXT_CONSUMERS.convert, a.seq, 4, 'deferred');
+    await store.ledgerRecord(TEXT_CONSUMERS.convert, b.seq, 4, 'deferred');
+    await store.ledgerRecord(TEXT_CONSUMERS.convert, c.seq, 4, 'done');
+    await store.ledgerRecord(TEXT_CONSUMERS.vision, c.seq, 4, 'deferred');
+    expect(await store.ledgerDeferredCount(TEXT_CONSUMERS.convert)).toBe(2);
+    expect(await store.ledgerDeferredCount('worker:nobody:v1')).toBe(0);
+  });
+
   it('counts the pictures and pages waiting for a description', async () => {
     const closed = { engine: 'local-ocr', at: 'x', v: 2, chars: 100 };
     await put(
