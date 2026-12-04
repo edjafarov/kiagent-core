@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.140.3](https://github.com/edjafarov/kiagent-core/compare/v0.140.2...v0.140.3) (2026-12-04)
+
+### Bug Fixes
+
+* a re-drive saves its work every 30 seconds, not once per 500 files ([96b02fd](https://github.com/edjafarov/kiagent-core/commit/96b02fd773d51daceed3d44d95457d3b74af2b53))
+
 ## [0.140.2](https://github.com/edjafarov/kiagent-core/compare/v0.140.1...v0.140.2) (2026-12-04)
 
 ### Bug Fixes
