@@ -121,6 +121,67 @@ describe('runFactoryReset', () => {
     ]);
   });
 
+  it("a former group member's archived database is removed once the core wipe committed", async () => {
+    const { store, wipe } = fakeStore();
+    const { d, calls } = deps({
+      store,
+      removeArchives: async () => {
+        calls.push('removeArchives');
+      },
+      platform: {
+        resetAll: async () => {
+          await wipe();
+          return { ok: true, failed: [] };
+        },
+      },
+    });
+    await expect(runFactoryReset(d)).resolves.toMatchObject({ ok: true });
+    expect(calls).toEqual([
+      'journal.begin',
+      'pause',
+      'removeArchives',
+      'afterCoreWipe',
+      'journal.end',
+    ]);
+  });
+
+  it('an archive that cannot be removed makes the reset report the incomplete wipe and keeps the journal', async () => {
+    const { store, wipe } = fakeStore();
+    const { d, calls } = deps({
+      store,
+      removeArchives: async () => {
+        throw new Error('EPERM: archive is locked');
+      },
+      platform: {
+        resetAll: async () => {
+          await wipe();
+          return { ok: true, failed: [] };
+        },
+      },
+    });
+    await expect(runFactoryReset(d)).resolves.toEqual({
+      ok: false,
+      coreWiped: true,
+      failed: [],
+      error: 'EPERM: archive is locked',
+    });
+    expect(calls).not.toContain('journal.end');
+  });
+
+  it('no archive is removed when the core wipe did not commit', async () => {
+    const { store } = fakeStore();
+    const removeArchives = jest.fn(async () => undefined);
+    const { d } = deps({
+      store,
+      removeArchives,
+      platform: {
+        resetAll: async () => ({ ok: false, failed: [failure('ext.a')] }),
+      },
+    });
+    await runFactoryReset(d);
+    expect(removeArchives).not.toHaveBeenCalled();
+  });
+
   it('sync_state is reset through the platform hook, right before the core wipe', async () => {
     const { store, wipe } = fakeStore();
     const { d, calls } = deps({

@@ -51,6 +51,10 @@ export interface FactoryResetDeps {
    *  tracked and the device is not left half-gated. Not called when an
    *  extension reset fails (no wipe happens then). */
   resetSync?: () => Promise<void>;
+  /** Deletes the old databases a device group join set aside
+   *  (`SyncService.deleteArchive`). Runs after the core wipe committed; a
+   *  failure is reported as an incomplete wipe and the journal stays. */
+  removeArchives?: () => Promise<void>;
   /** Stops every sync loop so none commits against a deleted account. */
   pauseSources(): Promise<void>;
   /** Clears the app state that describes the wiped data. */
@@ -111,11 +115,17 @@ export async function runFactoryReset(
   }
   if (coreWiped === true) {
     try {
+      await deps.removeArchives?.();
+    } catch (err) {
+      error ??= message(err);
+    }
+    try {
       await deps.afterCoreWipe();
-      // Finished: every extension namespace was reset (the core wipe runs
-      // only after all of them) and nothing describes the old data. An
-      // extension that did not start again has its own recovery marker.
-      deps.journal.end();
+      // Finished unless an archive stayed: every extension namespace was
+      // reset (the core wipe runs only after all of them) and nothing
+      // describes the old data. An extension that did not start again has
+      // its own recovery marker.
+      if (error === null) deps.journal.end();
     } catch (err) {
       error ??= message(err);
     }

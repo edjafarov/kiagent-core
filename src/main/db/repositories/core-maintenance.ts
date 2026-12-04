@@ -24,6 +24,7 @@ export async function resetCoreStoreTables(
       'attention_items',
       'attention_revisions',
       'sync_rows',
+      'sync_outbound',
       'shared_files',
       'shared_capture_files',
       'shared_mirror',

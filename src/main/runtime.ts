@@ -1085,6 +1085,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
         store: p.store,
         platform: extensionsPlatform,
         resetSync: () => p.sync.resetState(),
+        removeArchives: () => p.sync.deleteArchive(),
         journal: createResetJournal(dataDir),
         // Stop every real account's sync loop BEFORE the wipe. engine.pause
         // is the one public API that both aborts a running loop and (via its

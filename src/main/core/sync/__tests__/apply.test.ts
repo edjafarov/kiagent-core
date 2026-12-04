@@ -290,6 +290,19 @@ it('reset all leaves sync_state to SyncService.resetState, and wipes the data', 
   });
 });
 
+it('reset all removes the changes queued for the leader', async () => {
+  dst()
+    .prepare(
+      `INSERT INTO sync_outbound(kind, payload, created_at) VALUES('x', x'00', 't')`,
+    )
+    .run();
+  const destStore = openStore(dest, deps);
+  await destStore.maintenance.resetAll();
+  expect(dst().prepare(`SELECT count(*) n FROM sync_outbound`).get()).toEqual({
+    n: 0,
+  });
+});
+
 it('reset all on a tracking master leaves no tracked rows', async () => {
   const a = await account();
   await commit(a.id, [doc('d1')]);
