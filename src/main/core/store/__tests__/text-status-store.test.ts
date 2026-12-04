@@ -194,6 +194,23 @@ describe('text status in the store', () => {
     expect((await store.pdfsWithoutText(2, NOW)).count).toBe(3);
   });
 
+  it('a PDF read before the character count was kept, whose text is only labels, is listed', async () => {
+    await put(
+      file(
+        'old-blank',
+        { ...PDF, extraction: { engine: 'local-ocr', at: 'x' } },
+        '**Text content (OCR):**\n\n--- page 1 ---\n\nab\n\n--- page 3 ---\n\nc',
+      ),
+      file(
+        'old-read',
+        { ...PDF, extraction: { engine: 'local-ocr', at: 'x' } },
+        `**Text content (OCR):**\n\n${TEXT}`,
+      ),
+    );
+    const out = await store.pdfsWithoutText(50, NOW);
+    expect(out.recent.map((r) => r.title)).toEqual(['old-blank.pdf']);
+  });
+
   it('the two counts are answered from their own partial indexes', async () => {
     const plan = async (sql: string) =>
       (

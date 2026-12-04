@@ -60,16 +60,17 @@ export const PENDING_DESCRIBE_WHERE = `archived_at IS NULL
             AND json_extract(metadata,'$.extraction.vlm') IS NULL
             AND NOT ${PDF_KIND_SQL}))`;
 
-/** PDFs with no text: `extraction.chars` under 16, or without it a stored
- *  text under 16 characters. Which of them have nothing more coming is the
- *  status function's call (store.pdfsWithoutText); this only narrows the
- *  rows it looks at. */
+/** PDFs that may have no text: `extraction.chars` under 16, or without it
+ *  (files read before the count was kept) a short stored text — short, not
+ *  under 16, because labels and page headings are not content. Whether the
+ *  text is content, and whether more is coming, is the status function's
+ *  call (store.pdfsWithoutText); this only narrows the rows it looks at. */
 export const PDF_NO_TEXT_WHERE = `archived_at IS NULL
    AND type IN ('attachment','file')
    AND ${PDF_KIND_SQL}
    AND (CASE WHEN json_type(metadata,'$.extraction.chars') IN ('integer','real')
              THEN json_extract(metadata,'$.extraction.chars') < 16
-             ELSE (markdown IS NULL OR length(trim(markdown)) < 16) END)`;
+             ELSE (markdown IS NULL OR length(markdown) < 512) END)`;
 
 /** The vision classifier skips images under 8 KiB (TINY_IMAGE_BYTES) without
  *  writing a marker; counting them would keep "waiting" above 0 forever.
