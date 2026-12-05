@@ -42,11 +42,10 @@ it('no other core file compares against paused or needsReauth to decide a start'
         !/__tests__|engine\/resting\.ts/.test(l) &&
         !/^\S+:\d+:\s*(\/\/|\*)/.test(l),
     );
-  // Two survivors in engine.ts, neither a "may this start" question: the
-  // loop-entry recheck that a pause landed, and the fetchBytes re-auth message.
+  // One survivor in the engine, and not a "may this start" question: the
+  // fetchBytes re-auth message where a worker's change is worked.
   const allowed = [
-    /core\/engine\/engine\.ts:\d+:\s*if \(fresh\.status === 'paused' \|\| pauseIntents/,
-    /core\/engine\/engine\.ts:\d+:\s*if \(account\.status === 'needsReauth'\)/,
+    /core\/engine\/consumers\.ts:\d+:\s*if \(account\.status === 'needsReauth'\)/,
   ];
   expect(strays.filter((l) => !allowed.some((a) => a.test(l)))).toEqual([]);
 });

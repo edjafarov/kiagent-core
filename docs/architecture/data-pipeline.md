@@ -43,7 +43,7 @@ flowchart LR
 A **Source** implements the contract in `src/shared/contracts.ts`: `connect(auth)` for
 interactive setup, `pull(session, cursor)` as an async iterable of batches, a *pure*
 `toDocument(item)`, optional `fetchBytes` and `reconcile`. The Engine
-(`src/main/core/engine/engine.ts`) runs **one pull loop per account**, never two side by side.
+(`src/main/core/engine/`: the pull loop is `pull.ts`, account lifecycle `accounts.ts`, the workers' side of the change feed `consumers.ts`) runs **one pull loop per account**, never two side by side.
 The bundled sources are `gmail`, `imap`, `local-folder` and `shared-folder`
 (`src/main/sources/`); everything else (Drive, Notion, Slack…) arrives as an extension.
 

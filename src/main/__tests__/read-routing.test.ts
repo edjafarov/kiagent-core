@@ -40,7 +40,17 @@ describe('read routing (spec §3.3)', () => {
     // #59 §3a: the ONE engine read off the writer is a new consumer's seed
     // paging (spec: on the read worker, never behind ingest). Everything
     // else in the engine stays on the writer.
-    const engine = read('core/engine/engine.ts');
+    const engine = [
+      'engine',
+      'context',
+      'accounts',
+      'pull',
+      'consumers',
+      'projection',
+      'shared',
+    ]
+      .map((part) => read(`core/engine/${part}.ts`))
+      .join('\n');
     expect(engine).not.toMatch(/\breadsFor\b/);
     expect(engine.match(/\.reads\b/g)).toEqual(['.reads']);
     expect(engine).toMatch(/const reads = deps\.reads \?\? store\.read;/);

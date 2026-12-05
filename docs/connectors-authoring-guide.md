@@ -546,7 +546,7 @@ marketplace connector cannot provide it.
 
 You do not write a sync loop, a retry policy, a backoff, a progress counter,
 or a cursor store. The engine
-([`src/main/core/engine/engine.ts`](../src/main/core/engine/engine.ts)) owns all
+([`src/main/core/engine/pull.ts`](../src/main/core/engine/pull.ts)) owns all
 of it and commits your batch and your cursor in **one transaction**, so
 "cursor advanced but rows lost" is not a state the store can reach.
 
