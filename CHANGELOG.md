@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.141.0](https://github.com/edjafarov/kiagent-core/compare/v0.140.4...v0.141.0) (2026-12-05)
+
+### Features
+
+* an ext:invoke call can name its own time limit ([fcac78c](https://github.com/edjafarov/kiagent-core/commit/fcac78c932bcadb6d0d99ef9c22ee66b4778ff91))
+* extensions hear that the corpus changed and read what was removed ([7add558](https://github.com/edjafarov/kiagent-core/commit/7add5584380fe40a917c3d8abd4fe327c4ec507d))
+
+### Bug Fixes
+
+* the Local AI pane reads providers again when the pushed download changes, not every 2 seconds ([af6c943](https://github.com/edjafarov/kiagent-core/commit/af6c943df07cafbb8cc08459eefe908dc83007e9))
+
 ## [0.140.4](https://github.com/edjafarov/kiagent-core/compare/v0.140.3...v0.140.4) (2026-12-04)
 
 ### Bug Fixes
