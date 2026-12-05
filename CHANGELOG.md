@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.143.0](https://github.com/edjafarov/kiagent-core/compare/v0.142.0...v0.143.0) (2026-12-05)
+
+### Features
+
+* extensions declare background jobs through the host (host.jobs) ([3a0dd39](https://github.com/edjafarov/kiagent-core/commit/3a0dd39b3cbd201e1af87690a94d754d3d970595))
+
+### Bug Fixes
+
+* a DB worker thread that exits no longer takes the process down with it ([3d23f57](https://github.com/edjafarov/kiagent-core/commit/3d23f57e406aaf33e2a9ea318f7112e9222ecd8f))
+
 ## [0.142.0](https://github.com/edjafarov/kiagent-core/compare/v0.141.0...v0.142.0) (2026-12-05)
 
 ### Features
