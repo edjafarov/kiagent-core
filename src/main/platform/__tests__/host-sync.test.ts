@@ -34,8 +34,8 @@ const manifest = JSON.parse(
   fs.readFileSync(path.join(FIXTURE, 'manifest.json'), 'utf8'),
 );
 
-it('the platform API is 2.23.0: 2.18.0 added the join methods, 2.19.0 the queued-settings methods, 2.20.0 host.role and the sync.role event, 2.21.0 CalendarWriter.updateEvent, 2.22.0 the corpus.changed event, removedPage and missing, 2.23.0 host.jobs and the power events', () => {
-  expect(PLATFORM_API_VERSION).toBe('2.23.0');
+it('the platform API is 2.24.0: 2.18.0 added the join methods, 2.19.0 the queued-settings methods, 2.20.0 host.role and the sync.role event, 2.21.0 CalendarWriter.updateEvent, 2.22.0 the corpus.changed event, removedPage and missing, 2.23.0 host.jobs and the power events, 2.24.0 the phase and the step-down in the sync status', () => {
+  expect(PLATFORM_API_VERSION).toBe('2.24.0');
 });
 
 it('a marketplace extension declaring sync is refused, a bundled one is accepted', () => {

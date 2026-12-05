@@ -1875,7 +1875,21 @@ export const LONE_ROLE: SyncRoleWire = {
   reason: 'solo',
 };
 
+/** Where a device stands, from its sync state and the write fence: `alone`
+ *  never led with tracking, `leader-fenced` leads but may not write yet. */
+export type SyncPhaseWire =
+  | 'alone'
+  | 'joining'
+  | 'leader'
+  | 'leader-fenced'
+  | 'follower';
+
 export interface SyncStatusWire {
+  /** The phase core is in right now (platform 2.24.0). */
+  phase: SyncPhaseWire;
+  /** This process stepped down from leading and follows after a relaunch
+   *  (platform 2.24.0). False again once it leads. */
+  steppedDown: boolean;
   /** Device-owned accounts another device owns: they run, and send, there. */
   elsewhere: { source: string; identifier: string; ownerDeviceId: string }[];
   /** True while the lease head is not yet known (always false until Task 11). */

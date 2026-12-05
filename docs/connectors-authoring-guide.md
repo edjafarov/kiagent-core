@@ -8,7 +8,7 @@ linked below. Dated specs/plans describe historical or proposed work; they
 are not a replacement for the shipped runtime.
 
 Reviewed against core **v0.138.0** (`83f18005`) on **2026-11-28**. Platform
-API: **2.23.0**. SDK package source: **1.14.0**. These are independent
+API: **2.24.0**. SDK package source: **1.14.0**. These are independent
 versions: a manifest's `engine` range is checked against the platform API, the
 SDK is whichever tarball you pinned, and the SDK's `package.json`
 `kiagentCore` field names the core release its contracts were generated from.
@@ -108,7 +108,7 @@ Two rules:
   README for the release flow).
 
 The platform's own API version is `PLATFORM_API_VERSION` in
-[`src/shared/extension-rpc.ts`](../src/shared/extension-rpc.ts) — **`2.23.0`** at
+[`src/shared/extension-rpc.ts`](../src/shared/extension-rpc.ts) — **`2.24.0`** at
 the time of writing. Your manifest's `engine` range is checked against it at
 install. 2.0.0 removed tolerance, not surface: manifests are parsed strictly
 (unknown keys reject instead of being silently stripped) and
@@ -141,6 +141,7 @@ runtime. Where the changelog and the contracts name a version:
 | 2.21.0 | `CalendarWriter.updateEvent` |
 | 2.22.0 | the `corpus.changed` event; `query.removedPage` and `query.missing` |
 | 2.23.0 | `host.jobs`; the `power.parked` and `power.resumed` events |
+| 2.24.0 | `phase` and `steppedDown` in the sync status |
 
 A connector using the `db` capability must also publish a database descriptor
 and declare it in `manifest.json`; the actionable missing-descriptor error is:

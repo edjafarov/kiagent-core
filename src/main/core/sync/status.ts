@@ -8,7 +8,11 @@ import { copiedSetDigest } from './tables';
 import type { SyncRole } from './role';
 import type { DeviceSyncStatus } from './service';
 
-export function readSyncStatus(conn: BetterSqlite3.Database): DeviceSyncStatus {
+/** The status as the database has it. The phase and the step-down belong to
+ *  the running service, which adds them. */
+export type StoredSyncStatus = Omit<DeviceSyncStatus, 'phase' | 'steppedDown'>;
+
+export function readSyncStatus(conn: BetterSqlite3.Database): StoredSyncStatus {
   const s = conn.prepare(`SELECT * FROM sync_state`).get() as {
     role: SyncRole;
     tracking: number;

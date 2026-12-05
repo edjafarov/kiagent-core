@@ -55,7 +55,7 @@ import {
   type SyncPhase,
   type SyncRole,
 } from './role';
-import { archiveFiles, swapOutcomePath } from './status';
+import { archiveFiles, swapOutcomePath, type StoredSyncStatus } from './status';
 import {
   clearSwapStatus,
   discardForeignPending,
@@ -276,6 +276,9 @@ export interface SyncService {
   resetState(): Promise<void>;
   /** Stops leading: a follower of `masterDeviceId`. The caller relaunches. */
   demote(masterDeviceId: string): Promise<void>;
+  /** What `status` adds to the stored row: the phase and whether this process
+   *  stepped down, as the service holds them right now. */
+  standing(): Pick<SyncStatusWire, 'phase' | 'steppedDown'>;
   /** This device's id, once known. */
   deviceId(): string | null;
   /** The one leader fact, from memory. */
@@ -388,6 +391,8 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
     epoch: 0,
   };
   let leaseNow: LeaseSnapshot | null = null;
+  // This process stepped down and has not relaunched as a follower yet.
+  let steppedDown = false;
   // Bumped first thing in every `setLease`, so a `lead` that was awaiting can
   // tell a lease arrived meanwhile.
   let leaseSeq = 0;
@@ -682,7 +687,14 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
   };
 
   return {
-    status: () => onWorker('status'),
+    status: async () => {
+      const stored = (await onWorker('status')) as StoredSyncStatus;
+      return {
+        ...stored,
+        phase: phaseOf({ ...stored, fenced }),
+        steppedDown,
+      };
+    },
     repairSearchIndex: () => deps.store.repairSyncSearchIndex(),
     buildDelta: (after, out, capBytes, fromEpoch) =>
       onWorker('buildDelta', {
@@ -1138,6 +1150,7 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
         if (fromFollower && !wasFenced) setFence(false);
         throw err;
       }
+      steppedDown = false;
       if (done === 'promoted') setFence(true);
       // A seed overtaken while tracking turned on is fenced before the row
       // can report it as a tracking leader (refreshGate awaits after it
@@ -1199,6 +1212,7 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
       // role() reports leader/solo from here until the next lease report.
       // The lease described the account this device led; the wipe forgets it.
       leaseNow = null;
+      steppedDown = false;
       fenceGen += 1;
       setFence(false);
       await refreshGate();
@@ -1207,10 +1221,12 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
     demote: async (masterDeviceId) => {
       setFence(true);
       await deps.db.proc!('syncDemote', { masterDeviceId });
+      steppedDown = true;
       await refreshGate();
       publishRole();
       await holdRunningWork();
     },
+    standing: () => ({ phase: phase(), steppedDown }),
     role: roleNow,
     onRole: (cb) => void roleListeners.push(cb),
     onSecret: (cb) => {

@@ -11,6 +11,7 @@ import type {
   FolderScopeUpdate,
   Handle,
   LeaseSnapshot,
+  SyncPhaseWire,
   SyncRoleWire,
 } from '@shared/contracts';
 
@@ -54,12 +55,14 @@ export interface SyncGate {
 export const gateFrom = (g: Pick<SyncGate, 'role' | 'joining'>): boolean =>
   g.role === 'follower' || g.joining;
 
-export type SyncPhase =
-  | 'alone'
-  | 'joining'
-  | 'leader'
-  | 'leader-fenced'
-  | 'follower';
+export type SyncPhase = SyncPhaseWire;
+
+export {
+  decide,
+  type DecideInput,
+  type SyncDecision,
+  type SyncWait,
+} from '@shared/sync-decide';
 
 /** The phase of this device from its sync_state row and the write fence. */
 export function phaseOf(g: {

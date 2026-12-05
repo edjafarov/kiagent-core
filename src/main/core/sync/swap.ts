@@ -120,7 +120,8 @@ const writeJournal = (db: string, j: Journal): void => {
   fs.renameSync(tmp, journalPath(db));
 };
 
-const roleOf = (dbPath: string): string | undefined => {
+/** The role a database file holds, read without opening it for writing. */
+const roleOnDisk = (dbPath: string): string | undefined => {
   const db = new Database(dbPath, { readonly: true });
   try {
     return (
@@ -223,7 +224,7 @@ export function prepareSwap(
     masterDeviceId,
     merged: false,
     sha256,
-    replacesCopy: roleOf(dbPath) === 'follower',
+    replacesCopy: roleOnDisk(dbPath) === 'follower',
     archive,
   });
   return 'ready';

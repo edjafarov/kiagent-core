@@ -89,6 +89,29 @@ it('reports status and turns tracking on when it leads', async () => {
   expect(s.historyId).toEqual(expect.any(String));
 }, 60_000);
 
+it('the status carries the phase and whether this process stepped down', async () => {
+  expect(await sync.status()).toMatchObject({
+    phase: 'alone',
+    steppedDown: false,
+  });
+  await sync.lead({ epoch: 1 });
+  expect(await sync.status()).toMatchObject({
+    phase: 'leader',
+    steppedDown: false,
+  });
+  await sync.demote('other-device');
+  expect(await sync.status()).toMatchObject({
+    phase: 'follower',
+    steppedDown: true,
+  });
+  // The lead it is given back ends the step-down, and leaves it fenced.
+  await sync.lead({ epoch: 2 });
+  expect(await sync.status()).toMatchObject({
+    phase: 'leader-fenced',
+    steppedDown: false,
+  });
+}, 60_000);
+
 it('builds a delta on the sync worker while the writer is free, and head advances', async () => {
   await sync.lead({ epoch: 1 });
   await seed();

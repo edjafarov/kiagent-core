@@ -5,7 +5,7 @@ This document currently documents `host.attention`, `host.secrets`, `host.prefs`
 smaller host-surface additions (`documentPage`, the newer `host.inference` options,
 `McpTool.overview`). The build-and-ship walkthrough, the manifest and the Source and Sender
 contracts are in [`connectors-authoring-guide.md`](connectors-authoring-guide.md). The types
-come from `@kiagent/connector-sdk`; the current platform API is **2.23.0** (`PLATFORM_API_VERSION`
+come from `@kiagent/connector-sdk`; the current platform API is **2.24.0** (`PLATFORM_API_VERSION`
 in `src/shared/extension-rpc.ts`) and the current SDK is **1.14.0**.
 
 ## `host.attention`
