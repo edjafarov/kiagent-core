@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.142.0](https://github.com/edjafarov/kiagent-core/compare/v0.141.0...v0.142.0) (2026-12-05)
+
+### Features
+
+* background model calls wait their turn in front of llama-server and a person's call goes first ([63fa39c](https://github.com/edjafarov/kiagent-core/commit/63fa39c61a49aeb81dfbf83110ad3bac3886aa91))
+
 ## [0.141.0](https://github.com/edjafarov/kiagent-core/compare/v0.140.4...v0.141.0) (2026-12-05)
 
 ### Features
