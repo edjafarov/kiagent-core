@@ -319,7 +319,7 @@ describe('worker wiring', () => {
         rerunDeferred: async (w: Worker) => {
           reran.push(w.name);
         },
-        rerunMissingVision: async () => {},
+        rerunMissed: async () => {},
         lendsWork: (w: Worker) => see.helperRuns?.includes(w.name) === true,
       },
       inference: {

@@ -486,9 +486,12 @@ describe('convert pipeline (real store + engine)', () => {
     const worker = createConvertWorker();
     const current = engine.attach(worker);
     try {
+      // A seeded consumer's cursor is at the head from the first moment, so
+      // the cursor says nothing yet: wait for the converted text itself.
       await waitFor(
         async () =>
-          (await store.consumerCursor(workerConsumerName(worker))) >= head,
+          (await store.consumerCursor(workerConsumerName(worker))) >= head &&
+          (await read(account.id, 'old/page')).markdown !== null,
       );
       const replayed = await read(account.id, 'old/page');
       expect(replayed.markdown).toBe('# Café\n\nPrice: **€5**.');

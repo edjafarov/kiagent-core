@@ -167,6 +167,60 @@ export async function* abortable<T>(
   }
 }
 
+/** The engine's wait before retry number `n` (1 is the first): one second,
+ *  doubling, at most five minutes. Rejects when stopped while waiting. */
+function backoff(n: number, signal: AbortSignal): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define
+  return sleep(
+    Math.min(BACKOFF_BASE_MS * 2 ** (n - 1), BACKOFF_CAP_MS),
+    signal,
+  );
+}
+
+/** Runs `attempt` until it ends, for a consumer of the feed that must outlive
+ *  a DB worker crash (a worker's tail, a projection). Such a crash is retried
+ *  after `backoff`, up to FEED_RETRY_MAX in a row; `progress()` from the
+ *  attempt says something durable happened, so the next crash counts from one
+ *  again. Any other error ends the loop through `gaveUp`. Never rejects. */
+async function retryTransient(o: {
+  signal: AbortSignal;
+  attempt(progress: () => void): Promise<'again' | void>;
+  /** An error that is no failure: `stop` ends the loop quietly, `again` runs
+   *  the next attempt at once without counting. */
+  expected?(err: unknown): 'stop' | 'again' | undefined;
+  gaveUp(err: unknown): void;
+  retrying(err: unknown, n: number): void;
+}): Promise<void> {
+  let retries = 0;
+  for (;;) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const r = await o.attempt(() => {
+        retries = 0;
+      });
+      if (r === 'again') continue;
+      return;
+    } catch (err) {
+      if (o.signal.aborted) return;
+      const known = o.expected?.(err);
+      if (known === 'stop') return;
+      if (known === 'again') continue;
+      if (!isDbWorkerTransientError(err) || retries >= FEED_RETRY_MAX) {
+        o.gaveUp(err);
+        return;
+      }
+      retries += 1;
+      o.retrying(err, retries);
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await backoff(retries, o.signal);
+      } catch {
+        return; // stopped while backing off
+      }
+    }
+  }
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -477,6 +531,14 @@ function pickScopeKeys(
  *  and nothing was recorded; the repair's completion wakes the re-drive. */
 export type RedriveResult = { skipped: 'rekey-pending' } | undefined;
 
+/** A worker that can name the changes it should have worked and has no
+ *  ledger outcome for (the feed passed them by): a page of their seqs after
+ *  `after`, oldest first, at most `limit`. The engine works them on the
+ *  worker's cadence (`rerunMissed`). */
+export type WorkerWithMissed = Worker & {
+  missed(q: { consumer: string; after: Seq; limit: number }): Promise<Seq[]>;
+};
+
 export function createEngine(deps: EngineDeps): Engine & {
   /** Feed-consumer names of the currently attached workers. The consumers
    *  table also keeps rows of retired workers (e.g. an old version), whose
@@ -488,7 +550,9 @@ export function createEngine(deps: EngineDeps): Engine & {
   lendsWork(worker: Worker): boolean;
   /** Re-drive a worker's deferred changes (scheduler calls this on cadence). */
   rerunDeferred(worker: Worker): Promise<RedriveResult>;
-  rerunMissingVision(worker: Worker): Promise<RedriveResult>;
+  /** Re-drive the changes the worker's `missed` query names: ones the feed
+   *  passed without leaving an outcome. Nothing for a worker without one. */
+  rerunMissed(worker: Worker): Promise<RedriveResult>;
   /** Stop every running handle (app shutdown). */
   stopAll(): Promise<void>;
   /** Persist an account's config; restarts its sync loop if one is running
@@ -1020,16 +1084,270 @@ export function createEngine(deps: EngineDeps): Engine & {
           // on, and nothing partial lands.
           return { docs: [], enrich: [], attempts: attempt, outcome: 'failed' };
         }
-        await sleep(
-          Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_CAP_MS),
-          signal,
-        );
+        await backoff(attempt + 1, signal);
       }
     }
     // Unreachable unless maxAttempts < 1 (the loop always returns from
     // within on a success, on the final failed attempt, or on abort). No
     // attempt ran, so nothing was worked: record it as failed.
     return { docs: [], enrich: [], attempts: 0, outcome: 'failed' };
+  };
+
+  /** Works one page of changes for one worker: the ONE loop behind the live
+   *  tail and the re-drives. A document is worked once per page, the output
+   *  is committed in bounded, admitted units, and each change's outcome goes
+   *  to the ledger. The two callers differ in when, on purpose:
+   *
+   *  - `tail` has a cursor. Each outcome is recorded as soon as it is known
+   *    and the last commit of the page carries the cursor, so a crash in
+   *    between replays the page. A stop drops the page: the cursor stays and
+   *    the documents already worked have their crash counters cleared.
+   *  - `redrive` has none: the ledger row is its only driver, so the page's
+   *    rows are written in one statement only after its output is committed
+   *    (and at least every REDRIVE_SAVE_EVERY_MS, so slow model work is not
+   *    lost to a quit). It never writes the consumer's cursor: that could
+   *    rewind a live tail that advanced meanwhile (#147 §4).
+   *
+   *  False when stopped before the page was through. */
+  const drainPage = async (
+    worker: Worker,
+    consumer: string,
+    changes: readonly Change[],
+    signal: AbortSignal,
+    mode:
+      | { kind: 'tail' }
+      /** `resolved`: ledger rows already decided for this page. */
+      | { kind: 'redrive'; resolved: LedgerEntry[] },
+  ): Promise<boolean> => {
+    const tail = mode.kind === 'tail';
+    const unit = tail ? 'convert' : 'redrive';
+    let emitted: DocumentInput[] = [];
+    let enrich: EnrichInput[] = [];
+    let clear: string[] = [];
+    let staged = 0;
+    // One doc, one work() per page: the feed and changesAt materialize every
+    // change row as the doc's CURRENT row, so a replay hands the worker
+    // identical copies. Working each would repeat the cost and trip
+    // session.bump fences without any crash.
+    const seen = new Set<string>();
+    const batchStart: Seq = tail ? await store.consumerCursor(consumer) : 0;
+    let cursor: Seq = batchStart;
+    // Docs whose work() RETURNED in this page of the tail. A stop drops the
+    // page (re-worked next start), but none of them crashed the process:
+    // clear their session.bump counters so a quit is never counted as a
+    // parser crash. The cursor stays put.
+    const worked: string[] = [];
+    const dropBatch = () =>
+      tail && worked.length
+        ? store
+            .commit({ consumer, cursor: batchStart, clearAttempts: worked })
+            .catch(() => {})
+        : undefined;
+    const ledger: LedgerEntry[] = tail ? [] : [...mode.resolved];
+    let savedAt = Date.now();
+    /** One bounded consumer write (#147 §4), always an admitted unit —
+     *  acquired right before the commit, released right after it — including
+     *  the tail's final commit when it carries only the cursor (spec §4:
+     *  every flush is admitted). `cursorAfter` only on that final commit: an
+     *  intermediate flush leaves consumers.cursor untouched (CommitBatch
+     *  contract). */
+    const flush = async (cursorAfter?: Seq): Promise<void> => {
+      const hasOutput =
+        emitted.length > 0 || enrich.length > 0 || clear.length > 0;
+      if (!hasOutput && cursorAfter === undefined) return;
+      let release: () => void;
+      try {
+        release = await admission.acquire(unit, signal);
+      } catch (err) {
+        if (signal.aborted) await dropBatch();
+        throw err;
+      }
+      try {
+        await store.commit({
+          consumer,
+          ...(cursorAfter !== undefined ? { cursor: cursorAfter } : {}),
+          documents: emitted.length ? emitted : undefined,
+          enrich: enrich.length ? enrich : undefined,
+          clearAttempts: clear.length ? clear : undefined,
+        });
+      } finally {
+        release();
+      }
+      emitted = [];
+      enrich = [];
+      clear = [];
+      staged = 0;
+    };
+    /** Commit the output so far, THEN resolve its ledger entries. */
+    const save = async (): Promise<void> => {
+      await flush();
+      savedAt = Date.now();
+      if (signal.aborted || !ledger.length) return;
+      await store.ledgerRecordMany(consumer, ledger.splice(0));
+    };
+    const skip = (change: Change): void => {
+      // The tail moves on. For a re-drive a change that needs this worker no
+      // longer (it gained real text, was archived, or is a second row of a
+      // document already worked) is resolved for good, or it would be
+      // selected again on every cadence.
+      if (tail) cursor = change.seq;
+      else ledger.push({ seq: change.seq, attempts: 0, outcome: 'skip' });
+    };
+    for (const change of changes) {
+      if (signal.aborted) {
+        // eslint-disable-next-line no-await-in-loop
+        await dropBatch();
+        return false;
+      }
+      let matched = false;
+      if (tail) {
+        // A matcher throw is a worker bug over untrusted connector metadata,
+        // not a store failure — contained here so one poisoned document
+        // can't stop the loop permanently (the commit below still advances
+        // the cursor past it).
+        try {
+          matched = worker.matches(change);
+        } catch (err) {
+          logs.log(
+            `worker:${worker.name}`,
+            'warn',
+            `matches() threw on seq ${change.seq} — treated as non-match: ${String(err)}`,
+          );
+        }
+      } else {
+        // changesAt materializes the CURRENT document: re-check, since
+        // running workOne anyway would re-OCR and OVERWRITE fresh content.
+        matched = worker.matches(change);
+      }
+      if (!matched) {
+        skip(change);
+        continue;
+      }
+      // Only MATCHED document changes enter `seen`.
+      if (change.kind === 'document') {
+        if (seen.has(change.document.id)) {
+          skip(change);
+          continue;
+        }
+        seen.add(change.document.id);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const r = await workOne(worker, change, signal, unit);
+      if (tail) {
+        if (change.kind === 'document') worked.push(change.document.id);
+        // eslint-disable-next-line no-await-in-loop
+        await store.ledgerRecord(consumer, change.seq, r.attempts, r.outcome);
+      } else {
+        ledger.push({
+          seq: change.seq,
+          attempts: r.attempts,
+          outcome: r.outcome,
+        });
+      }
+      emitted.push(...r.docs);
+      enrich.push(...r.enrich);
+      if (r.outcome === 'done' && change.kind === 'document')
+        clear.push(change.document.id);
+      staged +=
+        r.docs.reduce((n, d) => n + textBytes(d), 0) +
+        r.enrich.reduce((n, e) => n + textBytes(e), 0);
+      // eslint-disable-next-line no-await-in-loop
+      if (staged >= SUB_COMMIT_BYTES) await flush();
+      else if (!tail && Date.now() - savedAt >= REDRIVE_SAVE_EVERY_MS)
+        // eslint-disable-next-line no-await-in-loop
+        await save();
+      if (tail) cursor = change.seq;
+    }
+    if (tail) {
+      await flush(cursor);
+      return true;
+    }
+    await flush();
+    if (signal.aborted) return false; // before the ledger write
+    // Only now resolve the page's ledger entries — its skips and worked
+    // outcomes in ONE statement (one round trip per entry was 2.1M of them
+    // through the DB worker bridge). A crash between the commit and this
+    // write leaves the entries as they were and the next re-drive re-works
+    // them: at-least-once, by design.
+    if (ledger.length) await store.ledgerRecordMany(consumer, ledger);
+    return true;
+  };
+
+  /** A re-drive: pages of a worker's own backlog (`page` names the seqs
+   *  after a watermark), each drained like the tail drains the feed.
+   *
+   *  No re-drive starts once stopAll() began, also across the re-key await,
+   *  and a running one is registered so stopAll() aborts and awaits it
+   *  before teardown. #59 §0: until every deferred row is keyed on its
+   *  document's current seq, a re-drive could resolve a stale seq to nothing
+   *  and skip it for good, or race the repair: a no-op until then; the
+   *  repair's completion wakes us. */
+  const redrive = async (
+    worker: Worker,
+    page: (consumer: string, after: Seq, limit: number) => Promise<Seq[]>,
+  ): Promise<RedriveResult> => {
+    if (stopping) return undefined;
+    if (!(await store.ledgerRekeyed())) return { skipped: 'rekey-pending' };
+    // The gate awaited the store: stopAll() may have begun meanwhile.
+    if (stopping) return undefined;
+    const consumer = workerConsumerName(worker);
+    const abort = new AbortController();
+    let finished!: () => void;
+    const entry = {
+      abort,
+      done: new Promise<void>((r) => {
+        finished = r;
+      }),
+    };
+    activeRedrives.add(entry);
+    try {
+      // Keyset paging over the backlog, NOT a snapshot of it: both the seq
+      // list and the materialized page are bounded by REDRIVE_PAGE, so peak
+      // footprint is a function of the page size and never of the backlog
+      // (2,136,099 deferred entries once made ~2 GB of live main heap).
+      //
+      // `after` advances monotonically, which is also what terminates the
+      // loop: an entry that defers AGAIN sits below the watermark, so this
+      // run will not re-select it and spin forever. The next scheduled
+      // re-drive picks it up.
+      let after: Seq = 0;
+      for (;;) {
+        if (abort.signal.aborted) return undefined; // between pages
+        // eslint-disable-next-line no-await-in-loop
+        const seqs = await page(consumer, after, REDRIVE_PAGE);
+        if (seqs.length === 0) return undefined;
+        after = seqs[seqs.length - 1];
+        // eslint-disable-next-line no-await-in-loop
+        const changes = await store.changesAt(seqs);
+        // #59 §0: a seq no document carries any more resolves to nothing:
+        // the document was purged, or changed and was fed again under its
+        // new seq. Resolve the row terminally so it stops being selected.
+        const found = new Set(changes.map((c) => c.seq));
+        const resolved: LedgerEntry[] = seqs
+          .filter((seq) => !found.has(seq))
+          .map((seq) => ({ seq, attempts: 0, outcome: 'skip' }));
+        // eslint-disable-next-line no-await-in-loop
+        const drained = await drainPage(
+          worker,
+          consumer,
+          changes,
+          abort.signal,
+          {
+            kind: 'redrive',
+            resolved,
+          },
+        );
+        if (!drained) return undefined;
+      }
+    } catch (err) {
+      // Stopped mid-page: nothing of this page was recorded in the ledger,
+      // so its entries are found again by the next run.
+      if (abort.signal.aborted) return undefined;
+      throw err;
+    } finally {
+      activeRedrives.delete(entry);
+      finished();
+    }
   };
 
   /** #59 §3a: seed `consumer` from `documents` instead of replaying the whole
@@ -1753,10 +2071,7 @@ export function createEngine(deps: EngineDeps): Engine & {
                 return;
               }
               try {
-                await sleep(
-                  Math.min(BACKOFF_BASE_MS * 2 ** retries, BACKOFF_CAP_MS),
-                  abort.signal,
-                );
+                await backoff(retries + 1, abort.signal);
               } catch {
                 return;
               }
@@ -2367,168 +2682,44 @@ export function createEngine(deps: EngineDeps): Engine & {
       // supervisor) is survivable by construction: back off and resume from
       // the committed cursor. Anything else — including DB_WORKER_DEAD after
       // the supervisor gave up — still stops the loop, as before.
-      const done = (async () => {
-        let retries = 0;
-        for (;;) {
-          try {
-            // #59 §3a: a consumer with no row, a half-done seed, or a cursor
-            // below the pruned floor is seeded from `documents` first.
-            if (!(await seedConsumer(worker, consumer, abort.signal))) return;
-            const start = await store.consumerCursor(consumer);
-            for await (const changes of abortable(
-              store.feed(start),
-              abort.signal,
-            )) {
-              if (abort.signal.aborted) return;
-              let emitted: DocumentInput[] = [];
-              let enrich: EnrichInput[] = [];
-              let clear: string[] = [];
-              let staged = 0;
-              // One doc, one work() per batch: the feed materializes every
-              // change row as the doc's CURRENT row, so a replay hands the
-              // worker identical copies. Working each would repeat the cost
-              // and trip session.bump fences without any crash.
-              const seen = new Set<string>();
-              const batchStart: Seq = await store.consumerCursor(consumer);
-              let cursor: Seq = batchStart;
-              // Docs whose work() RETURNED in this batch. A stop drops the
-              // batch (re-worked next start), but none of them crashed the
-              // process: clear their session.bump counters so a quit is
-              // never counted as a parser crash. The cursor stays put.
-              const worked: string[] = [];
-              const dropBatch = () =>
-                worked.length
-                  ? store
-                      .commit({
-                        consumer,
-                        cursor: batchStart,
-                        clearAttempts: worked,
-                      })
-                      .catch(() => {})
-                  : undefined;
-              /** One bounded consumer write (#147 §4), always an admitted
-               *  `convert` unit — acquired right before the commit, released
-               *  right after it — including the batch's final commit when it
-               *  carries only the cursor (spec §4: every flush is admitted).
-               *  `cursorAfter` only on that final commit: an intermediate
-               *  flush leaves consumers.cursor untouched (CommitBatch
-               *  contract). */
-              const flush = async (cursorAfter?: Seq): Promise<void> => {
-                const hasOutput =
-                  emitted.length > 0 || enrich.length > 0 || clear.length > 0;
-                if (!hasOutput && cursorAfter === undefined) return;
-                let release: () => void;
-                try {
-                  release = await admission.acquire('convert', abort.signal);
-                } catch (err) {
-                  if (abort.signal.aborted) await dropBatch();
-                  throw err;
-                }
-                try {
-                  await store.commit({
-                    consumer,
-                    ...(cursorAfter !== undefined
-                      ? { cursor: cursorAfter }
-                      : {}),
-                    documents: emitted.length ? emitted : undefined,
-                    enrich: enrich.length ? enrich : undefined,
-                    clearAttempts: clear.length ? clear : undefined,
-                  });
-                } finally {
-                  release();
-                }
-                emitted = [];
-                enrich = [];
-                clear = [];
-                staged = 0;
-              };
-              for (const change of changes) {
-                if (abort.signal.aborted) {
-                  await dropBatch();
-                  return;
-                }
-                // A matcher throw is a worker bug over untrusted connector
-                // metadata, not a store failure — contained here so one
-                // poisoned document can't stop the loop permanently (the
-                // commit below still advances the cursor past it).
-                let matched = false;
-                try {
-                  matched = worker.matches(change);
-                } catch (err) {
-                  logs.log(
-                    `worker:${worker.name}`,
-                    'warn',
-                    `matches() threw on seq ${change.seq} — treated as non-match: ${String(err)}`,
-                  );
-                }
-                // Only MATCHED document changes enter `seen`; non-matching,
-                // account and purge changes keep their path untouched.
-                if (matched && change.kind === 'document') {
-                  if (seen.has(change.document.id)) {
-                    cursor = change.seq;
-                    continue;
-                  }
-                  seen.add(change.document.id);
-                }
-                if (matched) {
-                  const r = await workOne(
-                    worker,
-                    change,
-                    abort.signal,
-                    'convert',
-                  );
-                  if (change.kind === 'document')
-                    worked.push(change.document.id);
-                  await store.ledgerRecord(
-                    consumer,
-                    change.seq,
-                    r.attempts,
-                    r.outcome,
-                  );
-                  emitted = emitted.concat(r.docs);
-                  enrich = enrich.concat(r.enrich);
-                  if (r.outcome === 'done' && change.kind === 'document')
-                    clear.push(change.document.id);
-                  staged +=
-                    r.docs.reduce((n, d) => n + textBytes(d), 0) +
-                    r.enrich.reduce((n, e) => n + textBytes(e), 0);
-                  if (staged >= SUB_COMMIT_BYTES) await flush();
-                }
-                cursor = change.seq;
-              }
-              await flush(cursor);
-              retries = 0; // durable progress — a later crash starts fresh
-            }
-            return; // feed ended: only abortable() exhausting on abort
-          } catch (err) {
+      const done = retryTransient({
+        signal: abort.signal,
+        attempt: async (progress) => {
+          // #59 §3a: a consumer with no row, a half-done seed, or a cursor
+          // below the pruned floor is seeded from `documents` first.
+          if (!(await seedConsumer(worker, consumer, abort.signal))) return;
+          const start = await store.consumerCursor(consumer);
+          for await (const changes of abortable(
+            store.feed(start),
+            abort.signal,
+          )) {
             if (abort.signal.aborted) return;
-            // A commit that raced the fence: the hold stops this worker.
-            if ((err as { code?: unknown })?.code === 'SYNC_READ_ONLY') return;
-            if (!isDbWorkerTransientError(err) || retries >= FEED_RETRY_MAX) {
-              logs.log(
-                `worker:${worker.name}`,
-                'error',
-                `stopped: ${String(err)}`,
-              );
-              return;
-            }
-            retries += 1;
-            logs.log(
-              `worker:${worker.name}`,
-              'warn',
-              `feed interrupted by a DB worker crash — resuming (${retries}/${FEED_RETRY_MAX}): ${String(err)}`,
+            const drained = await drainPage(
+              worker,
+              consumer,
+              changes,
+              abort.signal,
+              { kind: 'tail' },
             );
-            try {
-              await sleep(
-                Math.min(BACKOFF_BASE_MS * 2 ** (retries - 1), BACKOFF_CAP_MS),
-                abort.signal,
-              );
-            } catch {
-              return; // stopped while backing off
-            }
+            if (!drained) return;
+            progress(); // durable progress — a later crash starts fresh
           }
-        }
-      })();
+          // feed ended: only abortable() exhausting on abort
+        },
+        // A commit that raced the fence: the hold stops this worker.
+        expected: (err) =>
+          (err as { code?: unknown })?.code === 'SYNC_READ_ONLY'
+            ? 'stop'
+            : undefined,
+        gaveUp: (err) =>
+          logs.log(`worker:${worker.name}`, 'error', `stopped: ${String(err)}`),
+        retrying: (err, n) =>
+          logs.log(
+            `worker:${worker.name}`,
+            'warn',
+            `feed interrupted by a DB worker crash — resuming (${n}/${FEED_RETRY_MAX}): ${String(err)}`,
+          ),
+      });
 
       // Worker keys never reach isRunning() (it prefixes 'account:'), but the
       // shared running map's shape asks every entry to answer active().
@@ -2579,282 +2770,21 @@ export function createEngine(deps: EngineDeps): Engine & {
       return [...attachedWorkers];
     },
 
-    async rerunMissingVision(worker: Worker): Promise<RedriveResult> {
-      // Core's re-drive lifecycle (rerunDeferred): no repair starts once
-      // stopAll() began, also across the re-key await, and a running one is
-      // registered so stopAll() aborts and awaits it before teardown.
-      if (stopping) return undefined;
-      if (!(await store.ledgerRekeyed())) return { skipped: 'rekey-pending' };
-      if (stopping) return undefined;
-      const consumer = workerConsumerName(worker);
-      const abort = new AbortController();
-      let finished!: () => void;
-      const entry = {
-        abort,
-        done: new Promise<void>((r) => {
-          finished = r;
-        }),
-      };
-      activeRedrives.add(entry);
-      try {
-        let after: Seq = 0;
-        for (;;) {
-          if (abort.signal.aborted) return undefined; // between pages
-          const seqs = await store.ledgerMissingVision(
-            consumer,
-            after,
-            REDRIVE_PAGE,
-          );
-          if (seqs.length === 0) return undefined;
-          after = seqs[seqs.length - 1];
-          const changes = await store.changesAt(seqs);
-          let enrich: EnrichInput[] = [];
-          let docs: DocumentInput[] = [];
-          const ledger: LedgerEntry[] = [];
-          let staged = 0;
-          let savedAt = Date.now();
-          // Like rerunDeferred (#147 §4): one admitted 'redrive' unit and NO
-          // cursor — a read-then-write of the consumer's cursor could rewind a
-          // live tail that advanced meanwhile.
-          const flush = async (): Promise<void> => {
-            if (!enrich.length && !docs.length) return;
-            const release = await admission.acquire('redrive', abort.signal);
-            try {
-              await store.commit({
-                consumer,
-                documents: docs.length ? docs : undefined,
-                enrich: enrich.length ? enrich : undefined,
-              });
-            } finally {
-              release();
-            }
-            enrich = [];
-            docs = [];
-            staged = 0;
-          };
-          // Like rerunDeferred: the ledger row is this repair's only driver, so
-          // it lands only after the output so far is committed.
-          const save = async (): Promise<void> => {
-            await flush();
-            savedAt = Date.now();
-            if (abort.signal.aborted || !ledger.length) return;
-            await store.ledgerRecordMany(consumer, ledger.splice(0));
-          };
-          for (const change of changes) {
-            if (abort.signal.aborted) return undefined; // between changes
-            if (!worker.matches(change)) {
-              ledger.push({ seq: change.seq, attempts: 0, outcome: 'skip' });
-              continue;
-            }
-            // eslint-disable-next-line no-await-in-loop
-            const result = await workOne(
-              worker,
-              change,
-              abort.signal,
-              'redrive',
-            );
-            enrich.push(...result.enrich);
-            docs.push(...result.docs);
-            ledger.push({
-              seq: change.seq,
-              attempts: result.attempts,
-              outcome: result.outcome,
-            });
-            staged +=
-              result.docs.reduce((n, d) => n + textBytes(d), 0) +
-              result.enrich.reduce((n, e) => n + textBytes(e), 0);
-            if (staged >= SUB_COMMIT_BYTES) {
-              // eslint-disable-next-line no-await-in-loop
-              await flush();
-            } else if (Date.now() - savedAt >= REDRIVE_SAVE_EVERY_MS) {
-              // eslint-disable-next-line no-await-in-loop
-              await save();
-            }
-          }
-          // eslint-disable-next-line no-await-in-loop
-          await flush();
-          if (abort.signal.aborted) return undefined; // before the ledger write
-          // eslint-disable-next-line no-await-in-loop
-          await save();
-        }
-      } catch (err) {
-        // Stopped mid-page: nothing of this page reached the ledger, so the
-        // next repair finds the same documents missed again.
-        if (abort.signal.aborted) return undefined;
-        throw err;
-      } finally {
-        activeRedrives.delete(entry);
-        finished();
-      }
+    /** The changes the worker itself says the feed passed without an
+     *  outcome (`missed`), worked like its deferred ones. A worker that
+     *  declares none has nothing to repair. */
+    async rerunMissed(worker: Worker): Promise<RedriveResult> {
+      const { missed } = worker as Partial<WorkerWithMissed>;
+      if (!missed) return undefined;
+      return redrive(worker, (consumer, after, limit) =>
+        missed({ consumer, after, limit }),
+      );
     },
 
     async rerunDeferred(worker: Worker): Promise<RedriveResult> {
-      if (stopping) return undefined;
-      // #59 §0: until every deferred row is keyed on its document's current
-      // seq, a re-drive could resolve a stale seq to nothing and skip it for
-      // good, or race the repair. No-op — before any probe, admission or
-      // materialisation; the repair's completion wakes us.
-      if (!(await store.ledgerRekeyed())) return { skipped: 'rekey-pending' };
-      // The gate awaited the store: stopAll() may have begun meanwhile.
-      if (stopping) return undefined;
-      const consumer = workerConsumerName(worker);
-      const abort = new AbortController();
-      let finished!: () => void;
-      const entry = {
-        abort,
-        done: new Promise<void>((r) => {
-          finished = r;
-        }),
-      };
-      activeRedrives.add(entry);
-      try {
-        // Keyset paging over the backlog, NOT a snapshot of it.
-        //
-        // This loop used to read every deferred seq at once and hand the whole
-        // list to changesAt(), which materializes one full Document per entry.
-        // A vision backlog of 2,136,099 deferred entries made that array ~2 GB
-        // of live main heap, held for the entire loop — the app went from 6% to
-        // 93% heap at the first 30m re-drive tick and died there. Both the seq
-        // list and the materialized page are now bounded by REDRIVE_PAGE, so
-        // peak footprint is a function of the page size and never of the
-        // backlog size.
-        //
-        // `after` advances monotonically, which is also what terminates the
-        // loop: an entry that defers AGAIN stays 'deferred' but sits below the
-        // watermark, so this run will not re-select it and spin forever. It is
-        // simply picked up by the next scheduled re-drive.
-        let after: Seq = 0;
-        for (;;) {
-          if (abort.signal.aborted) return undefined; // between pages
-          // eslint-disable-next-line no-await-in-loop
-          const seqs = await store.ledgerDeferred(
-            consumer,
-            after,
-            REDRIVE_PAGE,
-          );
-          if (seqs.length === 0) return undefined;
-          after = seqs[seqs.length - 1];
-          // eslint-disable-next-line no-await-in-loop
-          const changes = await store.changesAt(seqs);
-          // #59 §0: a deferred seq no document carries any more resolves to
-          // nothing. With the repair done that only means the document was
-          // purged (or changed and was fed again under its new seq): resolve
-          // the row terminally so it stops being re-selected forever.
-          const resolved = new Set(changes.map((c) => c.seq));
-          const unresolved: LedgerEntry[] = seqs
-            .filter((s) => !resolved.has(s))
-            .map((s) => ({ seq: s, attempts: 0, outcome: 'skip' }));
-
-          let emitted: DocumentInput[] = [];
-          let enrich: EnrichInput[] = [];
-          const ledger: LedgerEntry[] = [...unresolved];
-          let clear: string[] = [];
-          let staged = 0;
-          /** Re-drive output, one admitted `redrive` unit per flush. NEVER a
-           *  cursor: re-drive has none of its own, and writing the consumer's
-           *  could rewind a live tail that advanced meanwhile (#147 §4). */
-          const flush = async (): Promise<void> => {
-            if (!emitted.length && !enrich.length && !clear.length) return;
-            const release = await admission.acquire('redrive', abort.signal);
-            try {
-              await store.commit({
-                consumer,
-                documents: emitted.length ? emitted : undefined,
-                enrich: enrich.length ? enrich : undefined,
-                clearAttempts: clear.length ? clear : undefined,
-              });
-            } finally {
-              release();
-            }
-            emitted = [];
-            enrich = [];
-            clear = [];
-            staged = 0;
-          };
-          let savedAt = Date.now();
-          /** Commit the output so far, THEN resolve its ledger entries — the
-           *  order the page end keeps (see there). */
-          const save = async (): Promise<void> => {
-            await flush();
-            savedAt = Date.now();
-            if (abort.signal.aborted || !ledger.length) return;
-            await store.ledgerRecordMany(consumer, ledger.splice(0));
-          };
-          // Same per-batch coalescing as the live tail: changesAt materializes
-          // the CURRENT doc for every seq, so a doc with several deferred rows
-          // is worked once; its duplicates resolve like a skip.
-          const seen = new Set<string>();
-          for (const change of changes) {
-            if (abort.signal.aborted) return undefined; // between changes
-            // changesAt materializes the CURRENT document, so a doc that gained
-            // real markdown between defer and re-drive no longer matches, and an
-            // ARCHIVED doc stops matching too (both bundled classifiers return
-            // 'skip' on archivedAt). Re-check matches() — running workOne anyway
-            // would re-OCR and OVERWRITE that fresh content. A non-matching
-            // deferred change no longer needs this worker at all, so resolve its
-            // ledger entry terminally ('skip', mirroring how a 'done' outcome
-            // clears the 'deferred' row via the upsert) instead of re-selecting
-            // it every cadence.
-            if (!worker.matches(change)) {
-              ledger.push({ seq: change.seq, attempts: 0, outcome: 'skip' });
-              continue;
-            }
-            if (change.kind === 'document') {
-              if (seen.has(change.document.id)) {
-                ledger.push({ seq: change.seq, attempts: 0, outcome: 'skip' });
-                continue;
-              }
-              seen.add(change.document.id);
-            }
-            // eslint-disable-next-line no-await-in-loop
-            const r = await workOne(worker, change, abort.signal, 'redrive');
-            emitted.push(...r.docs);
-            enrich.push(...r.enrich);
-            if (r.outcome === 'done' && change.kind === 'document')
-              clear.push(change.document.id);
-            ledger.push({
-              seq: change.seq,
-              attempts: r.attempts,
-              outcome: r.outcome,
-            });
-            staged +=
-              r.docs.reduce((n, d) => n + textBytes(d), 0) +
-              r.enrich.reduce((n, e) => n + textBytes(e), 0);
-            // eslint-disable-next-line no-await-in-loop
-            if (staged >= SUB_COMMIT_BYTES) await flush();
-            else if (Date.now() - savedAt >= REDRIVE_SAVE_EVERY_MS)
-              // eslint-disable-next-line no-await-in-loop
-              await save();
-          }
-
-          // Commit per page rather than accumulating across the whole backlog:
-          // the old cross-loop `concat` accumulators grew without bound (and
-          // reallocated on every iteration).
-          // eslint-disable-next-line no-await-in-loop
-          await flush();
-          if (abort.signal.aborted) return undefined; // before the ledger write
-          // Only now resolve the page's ledger entries — its skips and worked
-          // outcomes in ONE statement (one round trip per entry was 2.1M of
-          // them through the DB worker bridge). The re-drive has no cursor: the
-          // ledger row is its only driver, so writing 'done' before the commit
-          // lost the output of any entry a quit or crash caught in between.
-          // A crash between the commit and this write leaves the entries
-          // 'deferred' and the next re-drive re-works them: at-least-once, by
-          // design. A workOne throw (abort) mid-page records nothing either.
-          if (ledger.length) {
-            // eslint-disable-next-line no-await-in-loop
-            await store.ledgerRecordMany(consumer, ledger);
-          }
-        }
-      } catch (err) {
-        // Stopped mid-page: nothing of this page was recorded in the ledger,
-        // so its entries stay 'deferred' for the next run.
-        if (abort.signal.aborted) return undefined;
-        throw err;
-      } finally {
-        activeRedrives.delete(entry);
-        finished();
-      }
+      return redrive(worker, (consumer, after, limit) =>
+        store.ledgerDeferred(consumer, after, limit),
+      );
     },
 
     project<S>(
@@ -2874,127 +2804,115 @@ export function createEngine(deps: EngineDeps): Engine & {
       // UI until app restart. On a coded-transient store error the projection
       // re-inits from current state — init() reads CURRENT rows, so replays
       // are safe by the same argument as the mid-init note below.
-      const done = (async () => {
-        const { read } = store;
-        // The whole body (init + the first async headSeq/onDiff, now that
-        // store reads are worker RPCs, and the feed loop) sits in one try, so
-        // a store rejection anywhere — including a worker death during boot,
-        // before the feed's first await — is logged and settles `done` rather
-        // than escaping as an unhandled rejection. Matches the run/attach twins'
-        // guarantee that `done` never rejects.
-        let retries = 0;
-        for (;;) {
-          const gen = generation;
-          try {
-            const leadKinds = projection.leadKinds ?? [];
-            // The lead starts from BEFORE init: an account created while
-            // init() runs (its reads queue behind a backfill's commits) is
-            // otherwise in neither the snapshot nor the main feed. Account
-            // replays are idempotent; documents are not, hence the main feed
-            // keeps its after-init head.
-            const leadFrom = leadKinds.length ? await store.headSeq() : 0;
-            const state0 = (await projection.init(read)) as S;
-            // Head captured after init: a change landing mid-init may be applied
-            // twice; apply() must tolerate replays (upserts by id do).
-            let seq = await store.headSeq();
-            let state: S = state0;
-            onDiff(state, seq);
-            const noBody = projection.documentBodies === false;
-            // Projection.leadKinds: a second tail applies those kinds into the
-            // same state ahead of the main feed, which can sit minutes behind
-            // a backfill. It lives for this attempt only; a retry re-inits
-            // and starts a fresh one.
-            const attempt = new AbortController();
-            const endAttempt = () => attempt.abort();
-            abort.signal.addEventListener('abort', endAttempt, { once: true });
-            // stop() during init already fired its event.
-            if (abort.signal.aborted) attempt.abort();
-            attemptNow = attempt;
-            if (generation !== gen) attempt.abort();
-            // Last seq the lead applied. The main feed skips lead-kind
-            // changes at or below it: it may have read such a row (current at
-            // read time) before the lead read a newer one, and applying it
-            // after would roll the state back — a removed account would come
-            // back for the whole backlog.
-            let leadSeq = leadFrom;
-            let leadErr: unknown;
-            const lead = leadKinds.length
-              ? (async () => {
-                  try {
-                    for await (const changes of abortable(
-                      store.feed(leadFrom, {
-                        kinds: leadKinds,
-                        everySeq: true,
-                        noBody,
-                      }),
-                      attempt.signal,
-                    )) {
-                      if (attempt.signal.aborted) return;
-                      state = projection.apply(state, changes);
-                      leadSeq = changes[changes.length - 1].seq;
-                      onDiff(state, seq);
-                    }
-                  } catch (err) {
-                    // The main feed may be parked waiting for a commit and
-                    // never see this failure: end the attempt so it reaches
-                    // the retry below instead of leaving the lead dead.
-                    leadErr = err;
-                    attempt.abort();
+      const { read } = store;
+      /** The generation the running attempt started in. */
+      let gen = generation;
+      // The whole body (init + the first async headSeq/onDiff, now that
+      // store reads are worker RPCs, and the feed loop) sits in one try, so
+      // a store rejection anywhere — including a worker death during boot,
+      // before the feed's first await — is logged and settles `done` rather
+      // than escaping as an unhandled rejection. Matches the run/attach twins'
+      // guarantee that `done` never rejects.
+      const done = retryTransient({
+        signal: abort.signal,
+        attempt: async (progress) => {
+          gen = generation;
+          const leadKinds = projection.leadKinds ?? [];
+          // The lead starts from BEFORE init: an account created while
+          // init() runs (its reads queue behind a backfill's commits) is
+          // otherwise in neither the snapshot nor the main feed. Account
+          // replays are idempotent; documents are not, hence the main feed
+          // keeps its after-init head.
+          const leadFrom = leadKinds.length ? await store.headSeq() : 0;
+          const state0 = (await projection.init(read)) as S;
+          // Head captured after init: a change landing mid-init may be applied
+          // twice; apply() must tolerate replays (upserts by id do).
+          let seq = await store.headSeq();
+          let state: S = state0;
+          onDiff(state, seq);
+          const noBody = projection.documentBodies === false;
+          // Projection.leadKinds: a second tail applies those kinds into the
+          // same state ahead of the main feed, which can sit minutes behind
+          // a backfill. It lives for this attempt only; a retry re-inits
+          // and starts a fresh one.
+          const attempt = new AbortController();
+          const endAttempt = () => attempt.abort();
+          abort.signal.addEventListener('abort', endAttempt, { once: true });
+          // stop() during init already fired its event.
+          if (abort.signal.aborted) attempt.abort();
+          attemptNow = attempt;
+          if (generation !== gen) attempt.abort();
+          // Last seq the lead applied. The main feed skips lead-kind
+          // changes at or below it: it may have read such a row (current at
+          // read time) before the lead read a newer one, and applying it
+          // after would roll the state back — a removed account would come
+          // back for the whole backlog.
+          let leadSeq = leadFrom;
+          let leadErr: unknown;
+          const lead = leadKinds.length
+            ? (async () => {
+                try {
+                  for await (const changes of abortable(
+                    store.feed(leadFrom, {
+                      kinds: leadKinds,
+                      everySeq: true,
+                      noBody,
+                    }),
+                    attempt.signal,
+                  )) {
+                    if (attempt.signal.aborted) return;
+                    state = projection.apply(state, changes);
+                    leadSeq = changes[changes.length - 1].seq;
+                    onDiff(state, seq);
                   }
-                })()
-              : undefined;
-            try {
-              for await (const changes of abortable(
-                // #59 §0: a projection writes no ledger, and app-projection
-                // counts a document's insert row (seq === ingestSeq) even when
-                // the reader only reaches it after a later update.
-                store.feed(seq, { everySeq: true, noBody }),
-                attempt.signal,
-              )) {
-                if (attempt.signal.aborted) break;
-                state = projection.apply(
-                  state,
-                  changes.filter(
-                    (c) => c.seq > leadSeq || !leadKinds.includes(c.kind),
-                  ),
-                );
-                seq = changes[changes.length - 1].seq;
-                onDiff(state, seq);
-                retries = 0;
-              }
-            } finally {
-              attempt.abort();
-              abort.signal.removeEventListener('abort', endAttempt);
-              await lead;
-            }
-            if (abort.signal.aborted) return;
-            if (leadErr !== undefined) throw leadErr;
-            if (generation !== gen) continue;
-            return;
-          } catch (err) {
-            if (abort.signal.aborted) return;
-            if (generation !== gen) continue;
-            if (!isDbWorkerTransientError(err) || retries >= FEED_RETRY_MAX) {
-              logs.log('engine', 'error', `projection stopped: ${String(err)}`);
-              return;
-            }
-            retries += 1;
-            logs.log(
-              'engine',
-              'warn',
-              `projection interrupted by a DB worker crash — re-initializing (${retries}/${FEED_RETRY_MAX}): ${String(err)}`,
-            );
-            try {
-              await sleep(
-                Math.min(BACKOFF_BASE_MS * 2 ** (retries - 1), BACKOFF_CAP_MS),
-                abort.signal,
+                } catch (err) {
+                  // The main feed may be parked waiting for a commit and
+                  // never see this failure: end the attempt so it reaches
+                  // the retry below instead of leaving the lead dead.
+                  leadErr = err;
+                  attempt.abort();
+                }
+              })()
+            : undefined;
+          try {
+            for await (const changes of abortable(
+              // #59 §0: a projection writes no ledger, and app-projection
+              // counts a document's insert row (seq === ingestSeq) even when
+              // the reader only reaches it after a later update.
+              store.feed(seq, { everySeq: true, noBody }),
+              attempt.signal,
+            )) {
+              if (attempt.signal.aborted) break;
+              state = projection.apply(
+                state,
+                changes.filter(
+                  (c) => c.seq > leadSeq || !leadKinds.includes(c.kind),
+                ),
               );
-            } catch {
-              return; // stopped while backing off
+              seq = changes[changes.length - 1].seq;
+              onDiff(state, seq);
+              progress();
             }
+          } finally {
+            attempt.abort();
+            abort.signal.removeEventListener('abort', endAttempt);
+            await lead;
           }
-        }
-      })();
+          if (abort.signal.aborted) return undefined;
+          if (leadErr !== undefined) throw leadErr;
+          return generation !== gen ? 'again' : undefined;
+        },
+        // reinit() during the attempt: read the state again, uncounted.
+        expected: (err) => (void err, generation !== gen ? 'again' : undefined),
+        gaveUp: (err) =>
+          logs.log('engine', 'error', `projection stopped: ${String(err)}`),
+        retrying: (err, n) =>
+          logs.log(
+            'engine',
+            'warn',
+            `projection interrupted by a DB worker crash — re-initializing (${n}/${FEED_RETRY_MAX}): ${String(err)}`,
+          ),
+      });
 
       const handle: ProjectionHandle = {
         get status() {

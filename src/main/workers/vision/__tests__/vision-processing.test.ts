@@ -89,6 +89,17 @@ const recoverWorker = (worked: string[] = []) => ({
   },
 });
 
+/** The worker as production registers it: with the query that names the
+ *  visual documents the feed passed without an outcome. */
+const missedVision = <W extends object>(
+  store: Pick<ReturnType<typeof openStore>, 'ledgerMissingVision'>,
+  worker: W,
+) => ({
+  ...worker,
+  missed: (q: { consumer: string; after: number; limit: number }) =>
+    store.ledgerMissingVision(q.consumer, q.after, q.limit),
+});
+
 async function visionFixture(
   prep?: (db: Awaited<ReturnType<typeof openDb>>) => Promise<void>,
   admission?: Parameters<typeof createEngine>[0]['admission'],
@@ -122,7 +133,10 @@ async function visionFixture(
     await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { db, store, engine, account, cleanup };
+  /** The missed-work repair, as the worker's cadence runs it. */
+  const repair = (worker: Parameters<typeof engine.rerunMissed>[0]) =>
+    engine.rerunMissed(missedVision(store, worker));
+  return { db, store, engine, account, cleanup, repair };
 }
 
 it('bounds a failing OCR helper rather than deferring it forever', async () => {
@@ -317,7 +331,7 @@ it('repairs a visual document missed by the feed without reprocessing it later',
         return 'done' as const;
       },
     };
-    await engine.rerunMissingVision(worker);
+    await engine.rerunMissed(missedVision(store, worker));
     expect((await store.read.document(doc.id))?.markdown).toBe(
       'Recovered text from scan',
     );
@@ -422,16 +436,14 @@ it('holds the missed-vision repair until the ledger re-key repair is done', asyn
       cursor: await f.store.headSeq(),
     });
     const worked: string[] = [];
-    expect(await f.engine.rerunMissingVision(recoverWorker(worked))).toEqual({
+    expect(await f.repair(recoverWorker(worked))).toEqual({
       skipped: 'rekey-pending',
     });
     expect(worked).toEqual([]);
     while (!(await f.store.ledgerRekeyPage()).done) {
       // drain the repair
     }
-    expect(
-      await f.engine.rerunMissingVision(recoverWorker(worked)),
-    ).toBeUndefined();
+    expect(await f.repair(recoverWorker(worked))).toBeUndefined();
     expect(worked).toEqual(['missed']);
   } finally {
     await f.cleanup();
@@ -458,7 +470,7 @@ it('saves a missed-vision repair as it goes, not only when the page is through',
     )) as Array<{ id: string; seq: number }>;
     const seen: { markdown?: string | null; missing?: number[] } = {};
     const base = recoverWorker();
-    await f.engine.rerunMissingVision({
+    await f.repair({
       ...base,
       work: async (change: Change, workerSession: WorkerSession) => {
         if (
@@ -557,7 +569,7 @@ it('repairs a missed visual document after its change row was pruned', async () 
     expect(
       await f.db.all(`SELECT 1 FROM changes WHERE seq = ?`, [old.seq]),
     ).toEqual([]);
-    await f.engine.rerunMissingVision(recoverWorker());
+    await f.repair(recoverWorker());
     expect((await f.store.read.document(old.id as never))?.markdown).toBe(
       'Recovered text from scan',
     );
@@ -587,7 +599,7 @@ it('moves the idle ledger generation on an overlay retry and never rewinds the c
       VISION_CONSUMER,
     ]);
     const commit = jest.spyOn(f.store, 'commit');
-    await f.engine.rerunMissingVision(recoverWorker());
+    await f.repair(recoverWorker());
     const repairCommits = commit.mock.calls
       .map(([batch]) => batch)
       .filter((batch) => 'consumer' in batch);
@@ -624,7 +636,7 @@ it('stopAll drains a missed-vision repair blocked on admission, and a later run 
       cursor: await f.store.headSeq(),
     });
     let settled = false;
-    const repair = f.engine.rerunMissingVision(recoverWorker()).then((r) => {
+    const repair = f.repair(recoverWorker()).then((r) => {
       settled = true;
       return r;
     });
@@ -641,9 +653,7 @@ it('stopAll drains a missed-vision repair blocked on admission, and a later run 
     ).toEqual([]);
     // After shutdown the repair does not start at all.
     const worked: string[] = [];
-    await expect(
-      f.engine.rerunMissingVision(recoverWorker(worked)),
-    ).resolves.toBeUndefined();
+    await expect(f.repair(recoverWorker(worked))).resolves.toBeUndefined();
     expect(worked).toEqual([]);
   } finally {
     await f.cleanup();

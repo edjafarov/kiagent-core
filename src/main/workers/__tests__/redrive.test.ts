@@ -48,7 +48,7 @@ function makePlatform(deferred: string[]) {
       rerunDeferred: async (w: Worker) => {
         reruns.push(w.name);
       },
-      rerunMissingVision: async (w: Worker) => {
+      rerunMissed: async (w: Worker) => {
         repairs.push(w.name);
       },
     },
@@ -98,11 +98,13 @@ describe('registerRedrive', () => {
     // vision has deferred work → llm install requested, asr NOT (deferred
     // OCR work must never download whisper — spec §5)
     const a = makePlatform(['worker:vision:v1']);
-    registerRedrive(a.platform, worker('vision', 1), [llm]);
+    // vision declares the work the feed missed, as its registration does
+    const vision = { ...worker('vision', 1), missed: async () => [] };
+    registerRedrive(a.platform, vision, [llm]);
     await a.registered[0].cb();
     expect(calls).toEqual(['llm']);
     expect(a.reruns).toEqual(['vision']);
-    expect(a.repairs).toEqual(['vision']); // vision also repairs missed work
+    expect(a.repairs).toEqual(['vision']); // a worker that declares missed work has it repaired
 
     // audio has deferred work → asr install requested, llm NOT (deferred
     // audio work must not keep Gemma installs warm — spec §5)
@@ -111,7 +113,7 @@ describe('registerRedrive', () => {
     registerRedrive(b.platform, worker('audio', 2), [asr]);
     await b.registered[0].cb();
     expect(calls).toEqual(['asr']);
-    expect(b.repairs).toEqual([]); // only vision has the missed-work repair
+    expect(b.repairs).toEqual([]); // no missed-work query declared: no repair
   });
 
   it('a held re-drive still asks for the install, but loads no parked work', async () => {
@@ -131,7 +133,7 @@ describe('registerRedrive', () => {
     });
     await free.registered[0].cb();
     expect(free.reruns).toEqual(['describe']);
-    expect(free.repairs).toEqual([]); // only vision has the missed-work repair
+    expect(free.repairs).toEqual([]); // no missed-work query declared: no repair
   });
 
   it('does nothing when the ledger is empty', async () => {

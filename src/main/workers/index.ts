@@ -6,7 +6,10 @@ import {
   backgroundLaneOpen,
 } from '../core/boot';
 import type { CorePlatform } from '../core/boot';
-import { workerConsumerName } from '../core/engine/engine';
+import {
+  workerConsumerName,
+  type WorkerWithMissed,
+} from '../core/engine/engine';
 import type { VisionHelper } from '../providers/apple-vision/vision-helper';
 import type { LocalAsrProvider } from '../providers/local-asr';
 import type { LocalLlmProvider } from '../providers/local-llm/provider';
@@ -70,14 +73,22 @@ export function attachBundledWorkers(
     return { ready: now.length > 0, can, now };
   };
   // Text recognition. No model: its backlog never asks for a download.
-  const worker = createVisionWorker({
-    rasterizer,
-    // A busy device still starts work a helper will answer.
-    laneOpen: () => backgroundAdmits(platform, READ_KINDS),
-    parsePdfPages: (bytes, signal) =>
-      platform.converter.parsePdfPages(bytes, signal),
-    foregroundIdle: (signal) => platform.admission.foregroundIdle(signal),
-  });
+  const worker: WorkerWithMissed = Object.assign(
+    createVisionWorker({
+      rasterizer,
+      // A busy device still starts work a helper will answer.
+      laneOpen: () => backgroundAdmits(platform, READ_KINDS),
+      parsePdfPages: (bytes, signal) =>
+        platform.converter.parsePdfPages(bytes, signal),
+      foregroundIdle: (signal) => platform.admission.foregroundIdle(signal),
+    }),
+    {
+      // The visual documents the feed passed without an outcome: the
+      // re-drive job repairs them.
+      missed: (q: { consumer: string; after: number; limit: number }) =>
+        platform.store.ledgerMissingVision(q.consumer, q.after, q.limit),
+    },
+  );
   const handle = platform.engine.attach(worker);
   platform.lentWork.register(worker, fitness('read'));
   // NOT boot.attachWorker: the re-drive job additionally skips outside the
@@ -187,8 +198,8 @@ export function registerRedrive(
         for (const i of installers) i.ensureInstalled(); // no-op if installed/downloading/opted-out
         if (!opts.skip?.()) await platform.engine.rerunDeferred(worker);
       }
-      if (worker.name === 'vision')
-        await platform.engine.rerunMissingVision(worker);
+      // A worker that names work the feed missed has it repaired here too.
+      if ('missed' in worker) await platform.engine.rerunMissed(worker);
     },
   );
 }
