@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import Database from 'better-sqlite3';
 import type { AppDb } from './app-db';
 import { createDbClient, type DbClient } from './bridge';
 import type { PluginDbRequest } from './plugin-operations';
@@ -64,11 +65,34 @@ export interface OpenDbInWorkerOptions {
  *  for the initial open and every respawn attempt, so a fixture crashing
  *  before 'ready' is treated identically to a bundled worker failing to open
  *  the DB file. */
+let sqliteHeld = false;
+/** Keeps better-sqlite3's native library loaded for the life of the process.
+ *  Call it on the thread that starts a DB worker, before the worker starts.
+ *
+ *  A worker thread that is the only one to have loaded the library unloads it
+ *  when it exits. better-sqlite3 wraps databases and statements with
+ *  node::ObjectWrap, and on Node 24 the wrappers still waiting to be
+ *  collected are finalized during the thread's teardown, after the unload:
+ *  the finalizer is code that is gone, and the whole process dies with
+ *  SIGSEGV. One in-memory database opened and closed here loads the library
+ *  on this thread as well, so a worker's exit never unloads it. */
+export function holdSqliteLoaded(): void {
+  if (sqliteHeld) return;
+  sqliteHeld = true;
+  try {
+    new Database(':memory:').close();
+  } catch {
+    // nothing to hold on a host where it cannot load here; the worker says why
+    sqliteHeld = false;
+  }
+}
+
 function spawnWorker(
   dbPath: string,
   workerFile: string,
   opts: OpenDbInWorkerOptions,
 ): { worker: Worker; ready: Promise<void> } {
+  holdSqliteLoaded();
   const worker = new Worker(workerFile, {
     workerData: {
       dbPath,

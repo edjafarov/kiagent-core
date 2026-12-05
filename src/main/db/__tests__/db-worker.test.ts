@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { createDbClient, type DbClient } from '@main/db/bridge';
+import { holdSqliteLoaded } from '@main/db/worker-client';
 
 // The bridge protocol itself is fully covered over a real MessageChannel in
 // db-bridge.test.ts — this suite's only job is to prove the actual worker
@@ -85,6 +86,8 @@ Module._resolveFilename = function (request, ...rest) {
   // Spawn the real worker-entry under ts-node and wait for its `ready`, then
   // wire a production `createDbClient`. Mirrors openDbInWorker's handshake.
   async function spawnAndReady(): Promise<void> {
+    // as openDbInWorker does before it starts a worker
+    holdSqliteLoaded();
     worker = new Worker(require.resolve('../worker-entry.ts'), {
       workerData: { dbPath },
       execArgv: [
