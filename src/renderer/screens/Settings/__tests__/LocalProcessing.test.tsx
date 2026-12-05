@@ -44,9 +44,9 @@ it.each([
 });
 
 /**
- * Component coverage: the status line, the stats read kept off the 2s
- * download poll (mount and after this pane's own pref writes only), and
- * providers shown only when one needs the user.
+ * Component coverage: the status line, the stats read (mount and after this
+ * pane's own pref writes only), the providers following the pushed download,
+ * and providers shown only when one needs the user.
  */
 
 type ProviderRow = Invokes['inference:providers']['res'][number];
@@ -62,9 +62,14 @@ const mockPrefs: {
 };
 
 /** The pushed app-state processing slice the status line reads. */
-const mockLive: { waiting: number | null; lane: LaneState } = {
+const mockLive: {
+  waiting: number | null;
+  lane: LaneState;
+  download: { providerId: string; pct: number } | null;
+} = {
   waiting: 3,
   lane: 'open',
+  download: null,
 };
 
 jest.mock('@renderer/state/app-state', () => ({
@@ -80,6 +85,7 @@ beforeEach(() => {
   mockPrefs.models = { override: 'auto', autoInstall: true };
   mockLive.waiting = 3;
   mockLive.lane = 'open';
+  mockLive.download = null;
   (window as unknown as { kiagent: unknown }).kiagent = {
     invoke,
     on: () => () => {},
@@ -204,7 +210,7 @@ describe('LocalProcessing: status line', () => {
   });
 });
 
-describe('LocalProcessing: stats off the download poll', () => {
+describe('LocalProcessing: a download in flight', () => {
   beforeEach(() => {
     jest.useFakeTimers();
   });
@@ -213,17 +219,26 @@ describe('LocalProcessing: stats off the download poll', () => {
     jest.useRealTimers();
   });
 
-  test('the 2s poll re-invokes providers while stats is fetched once, on mount', async () => {
+  test('providers are read again when the pushed download moves or ends, never on a timer; stats once, on mount', async () => {
     mockInvoke({ providers: [downloadingProvider()] });
-
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    let view!: ReturnType<typeof render>;
     await act(async () => {
-      render(<LocalProcessing />);
-      // Flush the mount effect's invoke().then().catch() chains.
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      view = render(<LocalProcessing />);
+      await flush();
     });
+    /** Main pushes the app state with the download as it is now. */
+    const pushed = (download: typeof mockLive.download) =>
+      act(async () => {
+        mockLive.download = download;
+        view.rerender(<LocalProcessing />);
+        await flush();
+      });
 
     const countOf = (channel: string) =>
       invoke.mock.calls.filter(([c]) => c === channel).length;
@@ -231,17 +246,21 @@ describe('LocalProcessing: stats off the download poll', () => {
     expect(countOf('inference:providers')).toBe(1);
     expect(countOf('inference:stats')).toBe(1);
 
-    for (let i = 0; i < 3; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(2000);
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-    }
+    // Nothing pushed: nothing read, however long the download takes.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60_000);
+      await flush();
+    });
+    expect(countOf('inference:providers')).toBe(1);
 
-    // 1 (mount) + 3 (one per 2s tick advanced above).
+    await pushed({ providerId: 'local-llm', pct: 50 });
+    expect(countOf('inference:providers')).toBe(2);
+    await pushed({ providerId: 'local-llm', pct: 75 });
+    expect(countOf('inference:providers')).toBe(3);
+    // The same state pushed again reads nothing.
+    await pushed({ providerId: 'local-llm', pct: 75 });
+    expect(countOf('inference:providers')).toBe(3);
+    await pushed(null);
     expect(countOf('inference:providers')).toBe(4);
     expect(countOf('inference:stats')).toBe(1);
   });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppState } from '@renderer/state/app-state';
 import {
   AttentionList,
@@ -132,8 +132,8 @@ const PROVIDER_NAMES: Record<string, string> = {
  * Local AI pane: whether and when background local processing runs, which
  * model, what it did last — and the providers, only when one needs the
  * user (an error, a download in flight, or a model that will not download
- * by itself). The provider list has no push channel, so it is read on
- * mount and polled while a download runs; stats and the model catalog are
+ * by itself). The provider list is read on mount and again whenever the
+ * pushed download in flight changes; stats and the model catalog are
  * re-read after this pane's own pref writes land.
  */
 export function LocalProcessing(): React.ReactElement {
@@ -157,8 +157,8 @@ export function LocalProcessing(): React.ReactElement {
   }, []);
 
   // Queue/processed stats and the model catalog — an expensive query,
-  // deliberately NOT on the 2s download poll's clock (mount and after this
-  // pane's own writes). selectedModel() memoizes the hardware probe, so the
+  // deliberately read only at mount and after this pane's own writes, not
+  // with the providers. selectedModel() memoizes the hardware probe, so the
   // catalog read is cheap. On failure keep the last-known values.
   const loadStats = useCallback(() => {
     window.kiagent
@@ -180,15 +180,17 @@ export function LocalProcessing(): React.ReactElement {
       .catch(() => {});
   }, [loadProviders, loadStats]);
 
-  // No push channel carries download progress, so poll while any provider
-  // is mid-download; stop as soon as none are (and on unmount).
+  // The download in flight comes with the pushed app state: the providers
+  // are read again when it starts, moves or ends. No timer.
+  const pushedDownload = live.download
+    ? `${live.download.providerId}:${live.download.pct}`
+    : '';
+  const readFor = useRef(pushedDownload);
   useEffect(() => {
-    const anyDownloading =
-      providers?.some((p) => isDownloadingStatus(p.status)) ?? false;
-    if (!anyDownloading) return undefined;
-    const id = setInterval(loadProviders, 2000);
-    return () => clearInterval(id);
-  }, [providers, loadProviders]);
+    if (readFor.current === pushedDownload) return;
+    readFor.current = pushedDownload;
+    loadProviders();
+  }, [pushedDownload, loadProviders]);
 
   // AppPrefs.processing / .models are nested objects (not themselves
   // Partial), so a patch resends the whole object with one field changed.
