@@ -5,7 +5,7 @@ This document currently documents `host.attention`, `host.secrets`, `host.prefs`
 smaller host-surface additions (`documentPage`, the newer `host.inference` options,
 `McpTool.overview`). The build-and-ship walkthrough, the manifest and the Source and Sender
 contracts are in [`connectors-authoring-guide.md`](connectors-authoring-guide.md). The types
-come from `@kiagent/connector-sdk`; the current platform API is **2.22.0** (`PLATFORM_API_VERSION`
+come from `@kiagent/connector-sdk`; the current platform API is **2.23.0** (`PLATFORM_API_VERSION`
 in `src/shared/extension-rpc.ts`) and the current SDK is **1.14.0**.
 
 ## `host.attention`
@@ -98,6 +98,47 @@ const off = host.events.on('corpus.changed', () => {
 
 Follow once at start as well: no event is sent for what was committed while the extension was
 not running.
+
+## `host.jobs`
+
+With the `events` capability, `host.jobs` (platform 2.23.0) runs an extension's background
+work. The extension says what the work is and what wakes it; core owns the timer, one run at a
+time, who leads, the power rule, the abort signal and the stop.
+
+```js
+const jobs = host.jobs.create();
+jobs.add('repair', { kind: 'recover', run: (signal) => finishHalfWrittenFiles(signal) });
+jobs.add('follow', { onCorpusMs: 10_000, run: (signal) => readNewDocuments(signal) });
+jobs.add('remind', { dueAt: () => nextReminderAt(), always: true, run: () => sendReminder() });
+jobs.start();
+```
+
+What wakes a job: `everyMs` (a timer), `dueAt` (the job says when it is next needed, in epoch
+ms, or `null`; nothing wakes while nothing is due), `on` (event names), `onCorpusMs` (core
+committed documents; at most once per that many ms), the run at `start()` (`atStart`, default
+true) and the run when this device starts leading (`onLead`, default true). `trigger(name)`
+runs a job now; a trigger during a run asks for exactly one more run. `reschedule(name)` asks
+`dueAt` again. `pause(name)` and `resume(name)` take a job's clock away and give it back.
+
+- **Who leads.** A job runs only while this device leads and is aborted when it stops, unless
+  it says `leaderOnly: false`. Core's answer is used (`host.role.get()` and `sync.role`); until
+  the first answer the device counts as not leading. An extension with its own gate passes it:
+  `host.jobs.create({ role })`.
+- **Power.** While the computer is on battery and warm, the rule that parks the cadence jobs of
+  core's scheduler, a job's own wake-ups do not run it. One run makes up for them when the rule
+  lifts (core looks every 30 s). `trigger` still runs it. A job that keeps a person's time says
+  `always: true`. The rule reaches the extension as the platform event `power.parked`
+  (`{ parked }`); `power.resumed` says the computer woke from sleep, and every `dueAt` is asked
+  again then.
+- **Recovery.** Jobs of `kind: 'recover'` run at `start()` and on taking the lead, before every
+  other job: the others wait until they have ended, whether they succeeded or not. A recover
+  job has no clock, is never parked, and must not wait for another job.
+- **Stop.** Core stops the jobs when the extension is deactivated: every run's `signal` is
+  aborted and the runs are waited for (at most a second). An extension whose teardown needs an
+  order calls `await jobs.stop()` itself.
+
+A failed run is logged (`job <name> failed: …`) and the job runs again at its next wake-up.
+Checkpoints, backoff and the order between ordinary jobs stay with the extension.
 
 ## `removedPage` and `missing`
 

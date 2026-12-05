@@ -131,6 +131,9 @@ export interface HostDeps {
   logSink: LogSink;
   /** The current leader fact for `host.role.get()`; absent = lone leader. */
   role?: () => SyncRoleWire;
+  /** The power rule at the moment the host starts, for `host.jobs`; later
+   *  changes arrive as the platform event `power.parked`. */
+  power?: () => { parked: boolean };
   onStatus(status: ExtensionStatus, error?: string): void;
   registerContributions(
     c: Contributions,
@@ -588,6 +591,7 @@ export function createExtensionHost(deps: HostDeps): {
         entryAbsPath: deps.entryAbsPath,
         dataDir: deps.dataDir,
         caps: deps.caps,
+        parked: deps.power?.().parked ?? false,
       } satisfies MainToChild);
       const first = await readyOrError;
       if (first.kind === 'errored') throw new Error(String(first.error));

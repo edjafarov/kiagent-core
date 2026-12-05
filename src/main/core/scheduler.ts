@@ -18,9 +18,21 @@ export interface CoreScheduler extends Scheduler {
   unregister(id: string): Promise<void>;
   /** Is a job registered under `id` right now (from memory)? */
   has(id: string): boolean;
+  /** The power rule holds now: on battery and warm. Cadence jobs skip their
+   *  tick while it does, and extension jobs (`host.jobs`) are parked. */
+  parked(): boolean;
+  /** Called when the rule starts or stops holding. Looked at on every tick
+   *  (30 s), so a change is told within that. */
+  onParked(fn: (parked: boolean) => void): () => void;
   start(): void;
   stop(): void;
 }
+
+/** The power rule: on battery AND warm. One place, for core's cadence jobs
+ *  and for extension jobs. */
+export const isParked = (
+  e: Pick<SchedulerEnv, 'onBattery' | 'thermal'>,
+): boolean => e.onBattery && e.thermal !== 'nominal';
 
 /**
  * The ONE timing authority. Durable (last/next run persist in the store; a
@@ -81,11 +93,28 @@ export function createScheduler(
     }
   };
 
+  const parkedListeners = new Set<(parked: boolean) => void>();
+  let lastParked = false;
+  /** Tells the listeners when the rule changed since the last look. */
+  const lookAtPower = (): boolean => {
+    const now = isParked(env());
+    if (now !== lastParked) {
+      lastParked = now;
+      for (const fn of [...parkedListeners]) {
+        try {
+          fn(now);
+        } catch (err) {
+          logs.log('scheduler', 'error', `power listener: ${String(err)}`);
+        }
+      }
+    }
+    return now;
+  };
+
   const tick = async (): Promise<void> => {
-    const e = env();
     // Background work parks on battery; cadence jobs still fire but their
     // inference-heavy work is gated by the inference plane's lane switch.
-    if (e.onBattery && e.thermal !== 'nominal') return;
+    if (lookAtPower()) return;
     const persisted = new Map(
       (await store.scheduleAll()).map((r) => [r.jobId, r]),
     );
@@ -135,6 +164,13 @@ export function createScheduler(
       await store.scheduleDelete(id);
     },
     has: (id) => jobs.has(id),
+    parked: () => isParked(env()),
+    onParked(fn) {
+      parkedListeners.add(fn);
+      return () => {
+        parkedListeners.delete(fn);
+      };
+    },
     async jobs() {
       const persisted = new Map(
         (await store.scheduleAll()).map((r) => [r.jobId, r]),

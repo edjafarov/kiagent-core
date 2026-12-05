@@ -46,7 +46,7 @@ rendering, the HTTP retry ladder, a test kit). It ships as a GitHub-release tgz 
 (`sdk-vX.Y.Z`); connectors pin it as a devDependency and compile against it. See
 [`docs/connectors-authoring-guide.md`](../connectors-authoring-guide.md) and
 [`sdk/connector-sdk/README.md`](../../sdk/connector-sdk/README.md). The platform checks the
-manifest's `engine` semver range against `PLATFORM_API_VERSION` (`src/shared/extension-rpc.ts`, currently `2.22.0`);
+manifest's `engine` semver range against `PLATFORM_API_VERSION` (`src/shared/extension-rpc.ts`, currently `2.23.0`);
 an extension that needs a newer platform is refused with `requires platform <range>; this build is <version>`.
 
 An extension is a CJS bundle whose default export is:
@@ -114,7 +114,7 @@ Three further caps grant **no host namespace at all**:
 
 Privileged caps (`PRIVILEGED_CAPS` in `manifest.ts`) are `unsafe.mainProcess`, `sync` and `secrets`; an external manifest declaring one is a `ManifestError`.
 
-Always present, no cap needed: `host.self` (`id`, `dataDir`), `host.log(level, msg)` and `host.role.get()`, the one leader fact (`{ leader, follower, multiDevice, epoch, … }`); the platform event `sync.role` fires on every change. Real implementations live in `src/main/platform/host-surfaces.ts`.
+Always present, no cap needed: `host.self` (`id`, `dataDir`), `host.log(level, msg)` and `host.role.get()`, the one leader fact (`{ leader, follower, multiDevice, epoch, … }`); the platform event `sync.role` fires on every change. Real implementations live in `src/main/platform/host-surfaces.ts`. With the `events` capability a host also has `host.jobs` (`src/main/platform/host-jobs.ts` over `src/shared/extension-jobs.ts`): the extension's background jobs, with the leader gate, the scheduler's power rule (parked on battery while warm), the wake from sleep and the stop at deactivation supplied by core. It is built where the extension runs; only the events it listens to (`sync.role`, `corpus.changed`, `power.parked`, `power.resumed`) cross the boundary.
 
 ### Source options and OAuth providers
 

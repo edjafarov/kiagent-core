@@ -45,6 +45,7 @@ import {
   type RpcEndpoint,
   type WireChannel,
 } from './transport';
+import { createHostJobs } from './host-jobs';
 import { callHost, createPluginDbProxy } from './plugin-db-proxy';
 
 export interface ChildDeps {
@@ -137,6 +138,8 @@ function buildRemoteHost(
   fileWatchCbs: Map<number, (event: FileChange) => void>,
   uiHandlers: Map<string, UiHandler>,
   uiRegistrations: Map<string, UiRegistration>,
+  /** Filled with what must stop when the extension is deactivated. */
+  stops: Array<() => Promise<void>>,
 ): Record<string, unknown> {
   const host: Record<string, unknown> = {
     self: { id: boot.extensionId, dataDir: boot.dataDir },
@@ -218,6 +221,17 @@ function buildRemoteHost(
           );
         },
       };
+      // `host.jobs` listens to the platform's events, so it comes with the
+      // `events` capability.
+      const hostJobs = createHostJobs({
+        events: host.events as Parameters<typeof createHostJobs>[0]['events'],
+        role: host.role as Parameters<typeof createHostJobs>[0]['role'],
+        parked: boot.parked === true,
+        log: (level, msg) =>
+          (host.log as (l: string, m: string) => void)(level, msg),
+      });
+      host.jobs = hostJobs.jobs;
+      stops.push(hostJobs.stopAll);
       continue;
     }
     if (cap === 'prefs') {
@@ -407,6 +421,8 @@ export function runExtensionHost(
   // exactly like 'tool' looks a name up in `tools`.
   const uiHandlers = new Map<string, UiHandler>();
   const uiRegistrations = new Map<string, UiRegistration>();
+  // What the host itself started for the extension (its `host.jobs`).
+  const hostStops: Array<() => Promise<void>> = [];
   // Task 8 fills these in: active pulls keyed by pullId.
   const pulls = new Map<
     number,
@@ -459,6 +475,7 @@ export function runExtensionHost(
         fileWatchCbs,
         uiHandlers,
         uiRegistrations,
+        hostStops,
       );
       const extras =
         boot.caps.includes('unsafe.mainProcess') && deps.mainApi !== undefined
@@ -847,6 +864,12 @@ export function runExtensionHost(
         } catch {
           /* deactivate errors must not block exit */
         }
+        // Jobs the extension left running: abort them and wait, bounded like
+        // the calls below.
+        await Promise.race([
+          Promise.allSettled(hostStops.map((stop) => stop())),
+          new Promise<void>((resolve) => setTimeout(resolve, 1000)),
+        ]);
         pulls.forEach((p) => p.abort.abort());
         // Let abort-aware in-flight calls publish their cancellation replies
         // before the process exits. This is bounded so a non-cooperative

@@ -36,6 +36,7 @@ import type {
   WritableCalendar,
 } from '@shared/contracts';
 import { LONE_ROLE } from '@shared/contracts';
+import { POWER_PARKED, POWER_RESUMED } from '@shared/extension-jobs';
 import type { ExtensionPreview, ExtInvokeEnvelope } from '@shared/ipc';
 import type { Contributions } from '@shared/extension-rpc';
 import { sourceErrorCode, wireErrorCode } from '@shared/source-errors';
@@ -317,6 +318,13 @@ export interface ExtensionPlatformDeps {
   db?: AppDb;
   attention: AttentionService;
   sync?: SyncService;
+  /** The power rule behind `host.jobs` (the scheduler's), and the computer
+   *  waking from sleep. Absent (tests): nothing is ever parked. */
+  power?: {
+    parked(): boolean;
+    onParked(fn: (parked: boolean) => void): () => void;
+    onResume?(fn: () => void): () => void;
+  };
   /** The store behind `host.prefs` (the app's `CorePrefs`). */
   prefs?: SurfaceDeps['prefs'];
   /** The store behind `host.secrets` (`store.secrets`). */
@@ -657,6 +665,13 @@ export function createExtensionPlatform(
   );
   // The one leader fact, published to every extension on each change.
   deps.sync?.onRole?.((r) => bus.emit('platform', 'sync.role', r));
+  // The power rule and the wake from sleep, for `host.jobs`.
+  const offParked = deps.power?.onParked((parked) =>
+    bus.emit('platform', POWER_PARKED, { parked }),
+  );
+  const offResume = deps.power?.onResume?.(() =>
+    bus.emit('platform', POWER_RESUMED, {}),
+  );
   // B1: ONE registry shared across every extension's incarnations, same
   // lifetime as `bus` — see ui-registry.ts's header for why identity is
   // keyed on DbOwner.handle rather than the coarser incarnation timestamp.
@@ -1229,6 +1244,7 @@ export function createExtensionPlatform(
           }
         : () => deps.transportFactory(e.manifest.id),
       role: () => deps.sync?.role() ?? LONE_ROLE,
+      power: () => ({ parked: deps.power?.parked() ?? false }),
       makeSurfaces: async (deliverEvent, context, deliverFileChange) => {
         const owner =
           context?.owner ??
@@ -1758,6 +1774,8 @@ export function createExtensionPlatform(
       running = false;
       loaded = false;
       commitGate.stop();
+      offParked?.();
+      offResume?.();
       offWorker?.();
       offWorker = undefined;
       installer.discardAll();

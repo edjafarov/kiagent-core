@@ -76,6 +76,7 @@ const FIXTURE_ROLE = path.join(__dirname, 'fixtures', 'ext-role');
 const FIXTURE_EVENTS_B = path.join(__dirname, 'fixtures', 'ext-events-b');
 const FIXTURE_CORPUS = path.join(__dirname, 'fixtures', 'ext-corpus');
 const FIXTURE_QUERY = path.join(__dirname, 'fixtures', 'ext-query');
+const FIXTURE_JOBS = path.join(__dirname, 'fixtures', 'ext-jobs');
 
 describe('createCommitGate', () => {
   beforeEach(() => jest.useFakeTimers());
@@ -471,6 +472,142 @@ describe('createExtensionPlatform', () => {
         { payload: {}, from: 'platform' },
         { payload: {}, from: 'platform' },
       ]);
+    });
+  });
+
+  describe('host.jobs', () => {
+    const LEADER = {
+      leader: true,
+      follower: false,
+      multiDevice: true,
+      epoch: 3,
+      priorRenewedAt: null,
+      reason: 'lease',
+    };
+    const FOLLOWER = { ...LEADER, leader: false, follower: true, epoch: 4 };
+    const probe = (input: { start?: string } = {}) =>
+      tools.get('jobs_probe')!.call(input) as Promise<{
+        ran: string[];
+        dataDir: string;
+      }>;
+    const untilRan = async (...names: string[]): Promise<string[]> => {
+      for (;;) {
+        // eslint-disable-next-line no-await-in-loop
+        const { ran } = await probe();
+        if (names.every((n) => ran.includes(n))) return ran;
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => {
+          setTimeout(r, 5);
+        });
+      }
+    };
+    async function install(p: ExtensionPlatform): Promise<void> {
+      await p.start();
+      const preview = await p.installPreview(FIXTURE_JOBS);
+      if (!('token' in preview))
+        throw new Error(`preview failed: ${JSON.stringify(preview)}`);
+      await expect(p.installCommit(preview.token)).resolves.toEqual({
+        ok: true,
+        id: 'test.jobs',
+      });
+    }
+    /** A power rule the test switches. */
+    function power(parked: boolean) {
+      const listeners = new Set<(parked: boolean) => void>();
+      const state = { parked };
+      return {
+        deps: {
+          parked: () => state.parked,
+          onParked: (fn: (parked: boolean) => void) => {
+            listeners.add(fn);
+            return () => void listeners.delete(fn);
+          },
+        },
+        set(next: boolean) {
+          state.parked = next;
+          listeners.forEach((fn) => fn(next));
+        },
+      };
+    }
+
+    it('an extension declares its jobs through the host: recovery runs first, then the work', async () => {
+      await install(platform);
+      expect(await untilRan('fix', 'work')).toEqual(['fix', 'work']);
+    });
+
+    it('a job that follows the corpus runs when core commits', async () => {
+      await platform.stop();
+      platform = makePlatform({ corpusChangedMs: 5 });
+      const account = await store.createAccount({
+        source: 'test',
+        identifier: 'me@example.com',
+      });
+      await install(platform);
+      await untilRan('fix', 'work');
+      await store.commit({
+        account: account.id,
+        documents: [
+          {
+            externalId: 'a',
+            type: 'note',
+            title: 'a',
+            markdown: 'Body of a',
+            metadata: {},
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+        cursor: 1,
+      });
+      expect(await untilRan('follow')).toEqual(['fix', 'work', 'follow']);
+    });
+
+    it('on battery and warm the jobs wait, recovery excepted, and run once when the rule lifts', async () => {
+      await platform.stop();
+      const rule = power(true);
+      platform = makePlatform({ power: rule.deps });
+      await install(platform);
+      await untilRan('fix');
+      // long enough for a job that was not parked to have run
+      await new Promise((r) => {
+        setTimeout(r, 100);
+      });
+      expect((await probe()).ran).toEqual(['fix']);
+      rule.set(false);
+      expect(await untilRan('work')).toEqual(['fix', 'work']);
+    });
+
+    it('a copy runs no leader job; on taking the lead recovery runs, then the work', async () => {
+      await platform.stop();
+      let push: (r: typeof LEADER) => void = () => {};
+      let current: typeof LEADER = FOLLOWER;
+      platform = makePlatform({
+        sync: {
+          role: () => current,
+          onRole: (cb: (r: typeof LEADER) => void) => {
+            push = (r) => {
+              current = r;
+              cb(r);
+            };
+          },
+        } as never,
+      });
+      await install(platform);
+      await new Promise((r) => {
+        setTimeout(r, 100);
+      });
+      expect((await probe()).ran).toEqual([]);
+      push(LEADER);
+      expect(await untilRan('fix', 'work')).toEqual(['fix', 'work']);
+    });
+
+    it('a job still running when the extension stops is told to stop, without the extension asking', async () => {
+      await install(platform);
+      await untilRan('fix', 'work');
+      const { dataDir } = await probe({ start: 'long' });
+      await untilRan('long');
+      expect(fs.existsSync(path.join(dataDir, 'aborted'))).toBe(false);
+      await platform.stop();
+      expect(fs.existsSync(path.join(dataDir, 'aborted'))).toBe(true);
     });
   });
 

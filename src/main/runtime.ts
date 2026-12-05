@@ -159,6 +159,9 @@ export interface RuntimeHost {
   >;
   /** Power, thermal and window focus, read live by admission. */
   env(): SchedulerEnv;
+  /** Calls `fn` when the computer wakes from sleep; returns its unsubscribe.
+   *  Extension jobs ask their due times again then (`host.jobs`). */
+  onResume?(fn: () => void): () => void;
   downscale: ImageDownscaler;
   notifyRenderer<C extends PushChannel>(channel: C, payload: Pushes[C]): void;
   /** Read when an extension first asks for its main API, never earlier. */
@@ -839,6 +842,11 @@ export function createRuntime(host: RuntimeHost): Runtime {
     check();
     const extensions = createExtensionPlatform({
       sync: p.sync,
+      power: {
+        parked: () => p.scheduler.parked(),
+        onParked: (fn) => p.scheduler.onParked(fn),
+        onResume: host.onResume,
+      },
       prefs: p.prefs,
       secrets: p.store.secrets,
       // The user's extension set lives in user_prefs; only a device that can

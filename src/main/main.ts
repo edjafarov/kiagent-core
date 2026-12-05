@@ -323,6 +323,12 @@ function runtimeHost(): RuntimeHost {
     app,
     encryption: makeEncryption(),
     env: schedulerEnv,
+    onResume: (fn) => {
+      powerMonitor.on('resume', fn);
+      return () => {
+        powerMonitor.removeListener('resume', fn);
+      };
+    },
     // Built HERE so the worker and its module stay Electron-free.
     downscale: makeNativeImageDownscaler(nativeImage),
     notifyRenderer: broadcast,

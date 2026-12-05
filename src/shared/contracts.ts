@@ -2193,6 +2193,17 @@ export interface CapSurfaces {
       ): () => void;
       emit(event: string, payload: unknown): void;
     };
+    /** Background jobs (platform 2.23.0), see `extension-jobs.ts`: a timer,
+     *  a due time, a corpus change or an event wakes a job; core supplies
+     *  who leads, the power rule (parked on battery while warm), the wake
+     *  from sleep, and stops the jobs when the extension is deactivated. */
+    jobs: {
+      create(opts?: {
+        /** The extension's own leader gate; left out, core's answer. */
+        role?: import('./extension-jobs').JobsRole;
+        log?: (level: 'warn', message: string) => void;
+      }): import('./extension-jobs').Jobs;
+    };
   };
   attention: {
     attention: {
