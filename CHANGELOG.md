@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.144.0](https://github.com/edjafarov/kiagent-core/compare/v0.143.1...v0.144.0) (2026-12-05)
+
+### Features
+
+* one function decides lead, seed, open and step-down; the sync status carries the phase and whether the process stepped down (platform 2.24.0) ([8251f19](https://github.com/edjafarov/kiagent-core/commit/8251f19d6f5065edd5bd2ab65fc61219aa11d09f))
+
 ## [0.143.1](https://github.com/edjafarov/kiagent-core/compare/v0.143.0...v0.143.1) (2026-12-05)
 
 ## [0.143.0](https://github.com/edjafarov/kiagent-core/compare/v0.142.0...v0.143.0) (2026-12-05)
