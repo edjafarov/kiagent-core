@@ -10,23 +10,9 @@ import type { LogSink } from '@main/core/engine/engine';
 import type { Surfaces } from './host-surfaces';
 import type { RpcCallContext } from './transport';
 import { HostCallInTransactionError } from './host-call-context';
+import { NS_CAP } from './host-table';
 
-/** Exported for the drift guard (cap-table-completeness.test.ts), which
- *  derives the expected key set from manifest.ts's CAPS. */
-export const NS_CAP: Record<string, Cap> = {
-  query: 'query',
-  net: 'net',
-  files: 'files',
-  db: 'db',
-  ui: 'ui',
-  commands: 'commands',
-  inference: 'inference',
-  events: 'events',
-  attention: 'attention',
-  prefs: 'prefs',
-  secrets: 'secrets',
-  sync: 'sync',
-};
+export { NS_CAP };
 
 export function createHostRouter(opts: {
   extensionId: string;

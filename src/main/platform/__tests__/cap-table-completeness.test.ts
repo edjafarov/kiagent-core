@@ -16,6 +16,7 @@ import type { Cap, Query } from '@shared/contracts';
 
 import { NS_METHODS } from '../extension-host-entry';
 import { NS_CAP } from '../host-router';
+import { HOST_TABLE } from '../host-table';
 import { buildSurfaces, createEventBus } from '../host-surfaces';
 import { CAPS } from '../manifest';
 import { CAP_CATALOG } from '../../../renderer/components/cap-catalog';
@@ -124,4 +125,19 @@ describe('NS_METHODS (extension-host-entry) matches the real surfaces', () => {
       }
     },
   );
+});
+
+describe('one table (host-table) says both', () => {
+  it('gives the router its gate and the child its method lists', () => {
+    expect(NS_CAP).toEqual(
+      Object.fromEntries(
+        Object.entries(HOST_TABLE).map(([ns, e]) => [ns, e.cap]),
+      ),
+    );
+    expect(
+      Object.keys(HOST_TABLE).filter((ns) => !HOST_TABLE[ns].methods),
+    ).toEqual(['events']);
+    expect(NS_METHODS.prefs).toEqual(['get', 'set', 'watch', 'unwatch']);
+    expect(NS_METHODS).not.toHaveProperty('events');
+  });
 });

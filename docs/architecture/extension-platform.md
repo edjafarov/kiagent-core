@@ -308,7 +308,7 @@ consentCovers(...))`). Trust model: consent is a proxy for "the user chose
 
 One of three privileged caps (with `sync` and `secrets`, which are host namespaces). It is **not** a host namespace —
 `CapSurfaces['unsafe.mainProcess']` is `{}`, and the child runtime's
-`NS_METHODS` table (`extension-host-entry.ts`) has no entry for it, so it
+host table (`platform/host-table.ts`) has no entry for it, so it
 never appears on `host` itself. Instead:
 
 - Declaring it in `caps` marks the manifest privileged (rejected outside

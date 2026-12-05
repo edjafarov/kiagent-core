@@ -13,7 +13,6 @@ import {
   CALENDAR_WRITER_OPS,
   type CalendarWriter,
   DRAFT_MIRROR_OPS,
-  SYNC_SURFACE_METHODS,
   type Batch,
   type DraftMirrorOp,
   type EventMeta,
@@ -46,6 +45,7 @@ import {
   type WireChannel,
 } from './transport';
 import { createHostJobs } from './host-jobs';
+import { NS_METHODS } from './host-table';
 import { callHost, createPluginDbProxy } from './plugin-db-proxy';
 
 export interface ChildDeps {
@@ -66,70 +66,7 @@ type UiRegistration = {
   removal?: Promise<void>;
 };
 
-/** Exported for the drift guard (cap-table-completeness.test.ts), which
- *  compares each list against the real surface buildSurfaces() constructs. */
-export const NS_METHODS: Record<string, string[]> = {
-  query: [
-    'search',
-    'document',
-    'documentPage',
-    'removedPage',
-    'missing',
-    'children',
-    'byExternalId',
-    'count',
-    'countBy',
-    'accounts',
-  ],
-  net: ['fetch'],
-  db: [
-    'identifier',
-    'begin',
-    'commit',
-    'rollback',
-    'exec',
-    'query',
-    'batch',
-    'migrate',
-  ],
-  ui: ['notify', 'handle', 'unhandle', 'broadcast', 'call'],
-  inference: [
-    'complete',
-    'completeWithMeta',
-    'see',
-    'read',
-    'hear',
-    'embed',
-    'lane',
-    'describe',
-  ],
-  files: [
-    'roots',
-    'stat',
-    'lstat',
-    'canonical',
-    'mkdir',
-    'open',
-    'fstat',
-    'readHandle',
-    'writeHandle',
-    'syncHandle',
-    'setHandleMetadata',
-    'closeHandle',
-    'link',
-    'list',
-    'read',
-    'write',
-    'move',
-    'remove',
-    'watch',
-  ],
-  commands: ['register'],
-  attention: ['publish', 'resolve'],
-  prefs: ['get', 'set', 'watch', 'unwatch'],
-  secrets: ['get', 'put', 'watch', 'unwatch'],
-  sync: [...SYNC_SURFACE_METHODS],
-};
+export { NS_METHODS };
 
 function buildRemoteHost(
   endpoint: RpcEndpoint,
