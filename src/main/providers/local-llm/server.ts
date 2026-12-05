@@ -16,7 +16,8 @@ const DEFAULTS = {
    *  under three concurrent contact-enrichment requests. 16k in turn failed
    *  (HTTP 500 "Context size has been exceeded." after 27–60 s) once an
    *  8k interactive request joined three such prompts; 24k serves all four
-   *  (agentic local Kia spec, L0). */
+   *  (agentic local Kia spec, L0). chat-queue.ts sends at most three
+   *  background requests at a time, so the fourth place is a person's. */
   contextSize: 24576,
   startupTimeoutMs: 60_000,
   healthPollMs: 500,

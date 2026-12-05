@@ -69,9 +69,9 @@ export interface InferencePlane extends Inference {
       /** Local only: return the top-N alternatives of the first generated
        *  token as `firstTokens` (completeWithMeta). */
       topLogprobs?: number;
-      /** Background lane only: cancels the call while it waits at the gate
-       *  (rejects AbortError; the provider is never invoked). Not forwarded
-       *  to providers. */
+      /** Cancels the call while it waits: at the background gate, and for
+       *  its turn at the local model (rejects AbortError; nothing is sent
+       *  to the model). A request the model is already answering goes on. */
       signal?: AbortSignal;
     },
   ): Promise<string>;
@@ -99,9 +99,9 @@ export interface InferencePlane extends Inference {
       /** Local only: return the top-N alternatives of the first generated
        *  token as `firstTokens` (completeWithMeta). */
       topLogprobs?: number;
-      /** Background lane only: cancels the call while it waits at the gate
-       *  (rejects AbortError; the provider is never invoked). Not forwarded
-       *  to providers. */
+      /** Cancels the call while it waits: at the background gate, and for
+       *  its turn at the local model (rejects AbortError; nothing is sent
+       *  to the model). A request the model is already answering goes on. */
       signal?: AbortSignal;
     },
   ): Promise<CompletionMeta>;
@@ -114,9 +114,9 @@ export interface InferencePlane extends Inference {
       lane?: Lane;
       task?: string;
       budgetKey?: string;
-      /** Background lane only: cancels the call while it waits at the gate
-       *  (rejects AbortError; the provider is never invoked). Not forwarded
-       *  to providers. */
+      /** Cancels the call while it waits: at the background gate, and for
+       *  its turn at the local model (rejects AbortError; nothing is sent
+       *  to the model). A request the model is already answering goes on. */
       signal?: AbortSignal;
     },
   ): Promise<{ text: string; providerId: string; modelId: string }>;
@@ -627,6 +627,7 @@ export function createInference(
               topLogprobs: opts?.topLogprobs,
             },
             lane,
+            signal: opts?.signal,
           }),
         );
         const normalized = normalizeCompletion(raw);
@@ -674,6 +675,7 @@ export function createInference(
               budgetKey: opts?.budgetKey,
             },
             lane,
+            signal: opts?.signal,
           }),
         );
         return {
@@ -823,6 +825,7 @@ export function createInference(
           kind: call.kind,
           payload: call.payload,
           lane: 'background',
+          signal: call.signal,
         });
       const value =
         call.kind === 'hear'

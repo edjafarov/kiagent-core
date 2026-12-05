@@ -160,7 +160,11 @@ Bundled providers (`src/main/providers/`):
 - **windows-ocr** (Windows): a helper binary, `read`.
 - **local-llm**: curated, SHA-pinned GGUF models (sized to RAM/accelerator), resumable
   downloads, out-of-process `llama-server` with health-poll supervision and idle stop. It
-  provides `complete` and `see`; its `embedProvider` provides `embed`.
+  provides `complete` and `see`; its `embedProvider` provides `embed`. Requests wait their
+  turn in front of the server (`chat-queue.ts`): at most three background requests at a time,
+  none started while a person's request runs or waits, a person's request ahead of every
+  waiting background one, and waiting background requests taking turns by task. A call's
+  `signal` drops it while it waits. A call lent to another device does not pass through it.
 - **local-asr**: whisper.cpp (`whisper-cli`) with a Silero VAD, `hear`, file route used by the
   audio worker.
 

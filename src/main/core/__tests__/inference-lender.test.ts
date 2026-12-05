@@ -97,6 +97,21 @@ describe('a lender answers background calls', () => {
     expect('generation' in l.calls[0].payload).toBe(false);
   });
 
+  it('a call answered here carries the caller signal to the provider', async () => {
+    const { p, llm } = plane();
+    const ctl = new AbortController();
+    await p.complete('hi', { lane: 'background', signal: ctl.signal });
+    await p.see(new Uint8Array([1]), 'what is it', {
+      lane: 'background',
+      signal: ctl.signal,
+    });
+    // compared here, not by the matcher: printing an AbortSignal diff is slow
+    expect(llm.calls.map((c) => (c as any).signal === ctl.signal)).toEqual([
+      true,
+      true,
+    ]);
+  });
+
   it('passes the caller signal to the lender', async () => {
     const { p } = plane();
     const l = fakeLender();
@@ -107,6 +122,28 @@ describe('a lender answers background calls', () => {
       signal: ctl.signal,
     });
     expect(l.calls[0].signal).toBe(ctl.signal);
+  });
+
+  it('a lent call does not wait behind what this device is answering itself', async () => {
+    const p = createInference(logs, { generationSeed: 1 });
+    p.setLanePolicy(() => true);
+    let finish: (text: string) => void = () => {};
+    const busy = local('local-llm', ['complete'], {
+      // this device's model is busy with a person and stays busy
+      handle: () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    p.register(busy);
+    const l = fakeLender();
+    p.setLender(l.lender);
+    const person = p.complete('a long question', { lane: 'interactive' });
+    await expect(p.complete('classify', { lane: 'background' })).resolves.toBe(
+      'helper:complete',
+    );
+    finish('answer');
+    await expect(person).resolves.toBe('answer');
   });
 
   it('an interactive call stays on this device', async () => {
@@ -306,6 +343,17 @@ describe('answering a lent call', () => {
     });
     expect((llm.calls[0] as any).lane).toBe('background');
     expect(l.calls).toHaveLength(0);
+  });
+
+  it("hands the lent call's cancel signal to the provider", async () => {
+    const { p, llm } = plane();
+    const ctl = new AbortController();
+    await p.runLent({
+      kind: 'complete',
+      payload: { prompt: 'hi' },
+      signal: ctl.signal,
+    });
+    expect((llm.calls[0] as any).signal === ctl.signal).toBe(true);
   });
 
   it('ignores task routes: a lent call never reaches a remote provider', async () => {

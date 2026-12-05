@@ -1281,9 +1281,9 @@ export interface Inference {
       task?: string;
       /** Groups calls of one caller-defined run for a provider's budget. */
       budgetKey?: string;
-      /** Background lane only: cancels the call while it waits at the gate
-       *  (rejects AbortError; the provider is never invoked). Not forwarded
-       *  to providers. */
+      /** Cancels the call while it waits: at the background gate, and for
+       *  its turn at the local model (rejects AbortError; nothing is sent
+       *  to the model). A request the model is already answering goes on. */
       signal?: AbortSignal;
     },
   ): Promise<string>;
@@ -1296,9 +1296,9 @@ export interface Inference {
       lane?: Lane;
       task?: string;
       budgetKey?: string;
-      /** Background lane only: cancels the call while it waits at the gate
-       *  (rejects AbortError; the provider is never invoked). Not forwarded
-       *  to providers. */
+      /** Cancels the call while it waits: at the background gate, and for
+       *  its turn at the local model (rejects AbortError; nothing is sent
+       *  to the model). A request the model is already answering goes on. */
       signal?: AbortSignal;
     },
   ): Promise<string>;
@@ -1561,6 +1561,9 @@ export interface InferenceProvider {
     kind: InferenceKind;
     payload: unknown;
     lane: Lane;
+    /** The caller's cancel signal. A provider that makes calls wait their
+     *  turn drops a waiting call when it fires. */
+    signal?: AbortSignal;
   }): Promise<unknown>;
   /** Model identity for a kind this provider supports — asked BEFORE a
    *  call, not derived from one. Optional so every existing provider (none

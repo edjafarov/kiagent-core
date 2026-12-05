@@ -28,6 +28,7 @@ import {
 } from './models';
 import type { ModelDescriptor } from './models';
 import { LlamaServer } from './server';
+import { createChatQueue } from './chat-queue';
 import { createSwapGate } from './swap-gate';
 
 export interface ServerLike {
@@ -150,6 +151,7 @@ export function createLocalLlmProvider(deps: {
   const chatT: Tracker = { pct: null, error: null, abort: null };
   const embedT: Tracker = { pct: null, error: null, abort: null };
   const gate = createSwapGate();
+  const chatQueue = createChatQueue();
   let server: ServerLike | null = null;
   let serverStarting: Promise<ServerLike> | null = null;
   /** The model id the memoized start was created for — set synchronously
@@ -587,9 +589,23 @@ export function createLocalLlmProvider(deps: {
           'model-drift',
         );
       }
+      // The queue first: it decides when this call may be sent (a person's
+      // ahead of background work, background three at a time). A call waiting
+      // there is not chat in flight, so it does not keep embeddings out.
+      const leaveQueue = await chatQueue.enter(
+        req.lane,
+        (req.payload as { task?: string } | undefined)?.task,
+        req.signal,
+      );
       // Held until the request SETTLES (hence `return await` below): the
       // gate is what keeps an embed swap from killing this request.
-      const release = await gate.enter('chat', req.lane);
+      let release: () => void;
+      try {
+        release = await gate.enter('chat', req.lane);
+      } catch (err) {
+        leaveQueue();
+        throw err;
+      }
       try {
         const s = await ensureServer(model);
         touchIdle();
@@ -639,6 +655,7 @@ export function createLocalLlmProvider(deps: {
         throw new Error(`local-llm does not support '${req.kind}'`);
       } finally {
         release();
+        leaveQueue();
       }
     },
     ensureInstalled,
