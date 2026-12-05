@@ -50,6 +50,18 @@ describe('createExtInvokeHandler — the ext:invoke dispatch boundary', () => {
       ['missing name', { extensionId: 'test.ext' }],
       ['non-string name', { extensionId: 'test.ext', name: 9 }],
       ['empty name', { extensionId: 'test.ext', name: '' }],
+      [
+        'a time limit that is not a number',
+        { extensionId: 'test.ext', name: 'foo', timeoutMs: '60000' },
+      ],
+      [
+        'a time limit of zero',
+        { extensionId: 'test.ext', name: 'foo', timeoutMs: 0 },
+      ],
+      [
+        'a time limit without end',
+        { extensionId: 'test.ext', name: 'foo', timeoutMs: Infinity },
+      ],
     ];
     it.each(cases)('%s', async (_label, req) => {
       const callUi = jest.fn();
@@ -76,6 +88,28 @@ describe('createExtInvokeHandler — the ext:invoke dispatch boundary', () => {
     );
     expect(callUi).toHaveBeenCalledWith('test.ext', 'foo', undefined);
   });
+
+  it.each([
+    ['as asked', 90_000, 90_000],
+    ['raised to a second', 10, 1_000],
+    ['capped at ten minutes', 3_600_000, 600_000],
+  ])(
+    "the request's time limit reaches the platform %s",
+    async (_label, asked, given) => {
+      const callUi = jest.fn(async () => ({ ok: true, value: null }));
+      const handler = createExtInvokeHandler({
+        isTrustedSender: () => true,
+        platform: makePlatform(callUi),
+      });
+      await handler(
+        { sender: {} },
+        { extensionId: 'test.ext', name: 'join', payload: 1, timeoutMs: asked },
+      );
+      expect(callUi).toHaveBeenCalledWith('test.ext', 'join', 1, {
+        timeoutMs: given,
+      });
+    },
+  );
 
   it('relays an unknown-destination envelope from platform.callUi verbatim', async () => {
     const callUi = jest.fn(async () => ({

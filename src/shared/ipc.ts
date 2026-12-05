@@ -184,7 +184,16 @@ export interface ExtInvokeRequest {
   extensionId: string;
   name: string;
   payload: unknown;
+  /** How long this call may take before it resolves RPC_DEADLINE_EXCEEDED,
+   *  for a flow that is long by nature (a sign-in, a join). Without it a
+   *  call has 20 seconds; the host keeps it between `EXT_INVOKE_MIN_TIMEOUT_MS`
+   *  and `EXT_INVOKE_MAX_TIMEOUT_MS`. */
+  timeoutMs?: number;
 }
+
+/** The bounds of `ExtInvokeRequest.timeoutMs`: a second to ten minutes. */
+export const EXT_INVOKE_MIN_TIMEOUT_MS = 1_000;
+export const EXT_INVOKE_MAX_TIMEOUT_MS = 10 * 60_000;
 
 /** `ext:invoke` NEVER rejects the IPC call — Electron serializes only
  *  `Error.message` on a rejection (see `electron.d.ts` around the

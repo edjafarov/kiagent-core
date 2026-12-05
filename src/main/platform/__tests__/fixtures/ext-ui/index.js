@@ -4,6 +4,14 @@ module.exports = {
     // fresh incarnation (crash respawn included), which is exactly the
     // property the stale-incarnation gate depends on.
     await host.ui.handle('echo', async (payload) => ({ echoed: payload }));
+    // Answers after the milliseconds it is given.
+    await host.ui.handle(
+      'slow',
+      (ms) =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve('late'), ms);
+        }),
+    );
     await host.ui.handle('boom', async () => {
       throw new Error('boom from ext');
     });

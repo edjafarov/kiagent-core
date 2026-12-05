@@ -198,6 +198,20 @@ describe.each<TransportMode>(['in-process', 'forked'])(
       expect(viaIpc).toEqual(envelope);
     });
 
+    it('a call that names its own time limit is held to it, not to the 20 seconds every call gets', async () => {
+      await expect(
+        platform.callUi('test.ui', 'slow', 400, { timeoutMs: 40 }),
+      ).resolves.toEqual({
+        ok: false,
+        code: 'RPC_DEADLINE_EXCEEDED',
+        message: expect.any(String),
+      });
+      // The same handler inside its limit answers.
+      await expect(
+        platform.callUi('test.ui', 'slow', 5, { timeoutMs: 5_000 }),
+      ).resolves.toEqual({ ok: true, value: 'late' });
+    });
+
     it('an untrusted sender resolves EXT_UNTRUSTED_SENDER through the real platform, never reaching the extension', async () => {
       const handler = createExtInvokeHandler({
         isTrustedSender: () => false,

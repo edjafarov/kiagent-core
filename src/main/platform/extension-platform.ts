@@ -546,6 +546,10 @@ export interface ExtensionPlatform {
     extensionId: string,
     name: string,
     payload: unknown,
+    /** `timeoutMs`: this call's own bound instead of the 20 seconds every
+     *  call gets (a flow that is long by nature). Not applied to a call a
+     *  follower forwards to the leader. */
+    opts?: { timeoutMs?: number },
   ): Promise<ExtInvokeEnvelope>;
   /** Subscribes to every extension's `ui.broadcast` — the product's
    *  `ext:push` relay is the one caller. */
@@ -2120,7 +2124,7 @@ export function createExtensionPlatform(
       laneGate.check(wake === true);
     },
 
-    async callUi(extensionId, name, payload) {
+    async callUi(extensionId, name, payload, opts?: { timeoutMs?: number }) {
       const e = entries.get(extensionId);
       if (!e || !e.host)
         return {
@@ -2180,7 +2184,7 @@ export function createExtensionPlatform(
         // RPC_DEADLINE_EXCEEDED, a real WireErrorCode, which flows through
         // the `wireErrorCode(error)` branch below unchanged.
         const value = await e.host.callUi(name, payload, {
-          timeoutMs: EXT_INVOKE_TIMEOUT_MS,
+          timeoutMs: opts?.timeoutMs ?? EXT_INVOKE_TIMEOUT_MS,
         });
         return { ok: true, value };
       } catch (error) {

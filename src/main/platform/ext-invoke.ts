@@ -11,7 +11,12 @@
  * outcome here is a discriminated `ExtInvokeEnvelope` instead, so `code`
  * and `message` both survive the IPC round trip intact.
  */
-import type { ExtInvokeEnvelope, ExtInvokeRequest } from '@shared/ipc';
+import {
+  EXT_INVOKE_MAX_TIMEOUT_MS,
+  EXT_INVOKE_MIN_TIMEOUT_MS,
+  type ExtInvokeEnvelope,
+  type ExtInvokeRequest,
+} from '@shared/ipc';
 
 import type { ExtensionPlatform } from './extension-platform';
 
@@ -48,10 +53,36 @@ function parseExtInvokeRequest(
       ok: false,
       message: 'ext:invoke request.name must be a non-empty string',
     };
+  const { timeoutMs } = req;
+  if (
+    timeoutMs !== undefined &&
+    (typeof timeoutMs !== 'number' ||
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs <= 0)
+  )
+    return {
+      ok: false,
+      message: 'ext:invoke request.timeoutMs must be a positive number',
+    };
   // `payload` is intentionally unchecked — its shape is between the
   // renderer and the extension's own registered handler, never the host's
   // business.
-  return { ok: true, value: { extensionId, name, payload: req.payload } };
+  return {
+    ok: true,
+    value: {
+      extensionId,
+      name,
+      payload: req.payload,
+      ...(timeoutMs === undefined
+        ? {}
+        : {
+            timeoutMs: Math.min(
+              EXT_INVOKE_MAX_TIMEOUT_MS,
+              Math.max(EXT_INVOKE_MIN_TIMEOUT_MS, timeoutMs),
+            ),
+          }),
+    },
+  };
 }
 
 /** Builds the `(event, req) => Promise<ExtInvokeEnvelope>` handler main.ts
@@ -82,10 +113,12 @@ export function createExtInvokeHandler(
           message: parsed.message,
         };
       }
+      const { timeoutMs } = parsed.value;
       const envelope = await deps.platform.callUi(
         parsed.value.extensionId,
         parsed.value.name,
         parsed.value.payload,
+        ...(timeoutMs === undefined ? [] : [{ timeoutMs }]),
       );
       try {
         // `ipcMain.handle`'s return value crosses Electron's own structured
