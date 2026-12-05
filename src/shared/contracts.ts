@@ -2380,8 +2380,10 @@ export interface CapSurfaces {
       >;
       /** Drops a waiting setting (never a data row). */
       discardQueued(rowId: number): Promise<void>;
-      /** Primary keys the swap kept for an owner-capture table. */
-      retained(table: string): Promise<string[]>;
+      /** Primary keys the swap kept for a plugin's owner-capture table, by
+       *  the plugin's id and the table's logical name (platform 2.25.0;
+       *  before, one stored table name). */
+      retained(plugin: string, table: string): Promise<string[]>;
       /** In-process only (it takes functions): another device of the account
        *  answers this one's background AI calls. Null removes it. */
       setAiLender(l: InferenceLender | null): Promise<void>;

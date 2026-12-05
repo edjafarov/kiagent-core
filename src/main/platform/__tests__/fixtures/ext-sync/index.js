@@ -60,7 +60,7 @@ module.exports = {
       setForwarder: await host.sync.setForwarder(null),
       runForwarded: await host.sync.runForwarded({ kind: 'k' }),
       drainOutbound: await host.sync.drainOutbound(),
-      retained: await host.sync.retained('t'),
+      retained: await host.sync.retained('p', 't'),
       setAiLender: await host.sync.setAiLender(null),
       setPuller: await host.sync.setPuller(null),
       aiFitness: await host.sync.aiFitness(),

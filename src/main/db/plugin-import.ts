@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { formatPluginSql } from '@shared/plugin-sql';
+import { formatPluginSql, pluginNamespace } from '@shared/plugin-sql';
 import { syncDirectory } from '@main/durable-fs';
 import type { PluginDatabaseDescriptor } from '@main/platform/database-descriptor';
 import {
@@ -454,7 +454,7 @@ function reconstructHistoricalTables(
     }
     control('COMMIT');
     const result = new Map<string, string[]>();
-    const prefix = `p_${Buffer.from('__legacy_probe__', 'utf8').toString('hex')}__`;
+    const prefix = pluginNamespace('__legacy_probe__');
     setMetadataMode(true);
     try {
       for (const table of descriptor.legacy.tables) {

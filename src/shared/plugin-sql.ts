@@ -1,10 +1,42 @@
 const LOGICAL_RE = /^[a-z][a-z0-9_]*$/;
 
+/** The start of every stored name a plugin owns: `p_<hex of its id>__`. This
+ *  file is the one place that builds or reads that scheme. */
+export const pluginNamespace = (id: string): string =>
+  `p_${Buffer.from(id, 'utf8').toString('hex')}__`;
+
+/** The stored name of a plugin's table, given its logical name. */
+export const pluginTableName = (id: string, name: string): string =>
+  `${pluginNamespace(id)}${name}`;
+
+const STORED_RE = /^p_((?:[0-9a-f]{2})+)__(.+)$/;
+
+/** The plugin and the logical table a stored name stands for; null for a
+ *  table that is not a plugin's. */
+export function splitPluginTable(
+  stored: string,
+): { plugin: string; table: string } | null {
+  const m = STORED_RE.exec(stored);
+  if (!m) return null;
+  return { plugin: Buffer.from(m[1], 'hex').toString('utf8'), table: m[2] };
+}
+
+/** The tables of a list that are plugins', as logical names per plugin. */
+export function pluginTablesOf(
+  stored: readonly string[],
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const name of stored) {
+    const t = splitPluginTable(name);
+    if (t) (out[t.plugin] ??= []).push(t.table);
+  }
+  return out;
+}
+
 export function pluginIdentifier(id: string, name: string): string {
   if (!LOGICAL_RE.test(name))
     throw new Error(`invalid logical identifier: ${name}`);
-  const prefix = `p_${Buffer.from(id, 'utf8').toString('hex')}__${name}`;
-  return `"${prefix}"`;
+  return `"${pluginTableName(id, name)}"`;
 }
 
 /** Replace only explicit markers in SQL code. SQL quoted strings and comments

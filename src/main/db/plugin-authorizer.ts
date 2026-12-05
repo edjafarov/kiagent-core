@@ -1,4 +1,4 @@
-import { pluginIdentifier } from '@shared/plugin-sql';
+import { pluginIdentifier, pluginNamespace } from '@shared/plugin-sql';
 
 export interface PluginAuthorizerOptions {
   pluginId: string;
@@ -18,9 +18,7 @@ export interface PluginAuthorizerOptions {
   readOnly?: () => boolean;
 }
 const denied = /^sqlite_/i;
-export function ownedNamespace(pluginId: string): string {
-  return `p_${Buffer.from(pluginId, 'utf8').toString('hex')}__`;
-}
+export const ownedNamespace = pluginNamespace;
 export function createPluginAuthorizer(options: PluginAuthorizerOptions) {
   let owned = new Set(
     [...options.tables, ...(options.indexes ?? [])].map((n) =>

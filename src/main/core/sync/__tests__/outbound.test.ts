@@ -418,14 +418,25 @@ describe('the delivery queue', () => {
     });
   });
 
-  it('retained lists the keys recorded for a table', async () => {
+  it('retained lists the keys recorded for a plugin table, asked for by the plugin and the logical name', async () => {
     const d = await device();
+    // As the swap writes them: under the stored table name.
     d.conn()
       .prepare(
-        `INSERT INTO sync_retained(tbl, pk) VALUES('t', '["m1"]'), ('t', '["m2"]'), ('u', '["x"]')`,
+        `INSERT INTO sync_retained(tbl, pk) VALUES
+           ('p_6b696167656e742e6d656574696e6773__meetings', '["m1"]'),
+           ('p_6b696167656e742e6d656574696e6773__meetings', '["m2"]'),
+           ('p_6b696167656e742e6d656574696e6773__photos', '["p1"]'),
+           ('p_6b696167656e742e70656f706c65__meetings', '["x"]'),
+           ('meetings', '["bare"]')`,
       )
       .run();
-    await expect(d.svc.retained('t')).resolves.toEqual(['["m1"]', '["m2"]']);
+    await expect(
+      d.svc.retained('kiagent.meetings', 'meetings'),
+    ).resolves.toEqual(['["m1"]', '["m2"]']);
+    await expect(d.svc.retained('kiagent.meetings', 'none')).resolves.toEqual(
+      [],
+    );
   });
 });
 

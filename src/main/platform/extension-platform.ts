@@ -37,6 +37,7 @@ import type {
 } from '@shared/contracts';
 import { LONE_ROLE } from '@shared/contracts';
 import { POWER_PARKED, POWER_RESUMED } from '@shared/extension-jobs';
+import { pluginTablesOf } from '@shared/plugin-sql';
 import type { ExtensionPreview, ExtInvokeEnvelope } from '@shared/ipc';
 import type { Contributions } from '@shared/extension-rpc';
 import { sourceErrorCode, wireErrorCode } from '@shared/source-errors';
@@ -660,8 +661,13 @@ export function createExtensionPlatform(
   const bus = createEventBus(deps.logSink);
   // Step 3: an applied delta names the copied tables it touched, so an
   // extension that shows them can refresh.
+  // `tables` are the stored names; `plugins` gives each plugin its own
+  // tables by logical name, so no extension has to know how they are stored.
   deps.sync?.onApplied?.((tables) =>
-    bus.emit('platform', 'sync.applied', { tables }),
+    bus.emit('platform', 'sync.applied', {
+      tables,
+      plugins: pluginTablesOf(tables),
+    }),
   );
   // The one leader fact, published to every extension on each change.
   deps.sync?.onRole?.((r) => bus.emit('platform', 'sync.role', r));

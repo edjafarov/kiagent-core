@@ -12,6 +12,7 @@ import { openDb, type AppDb } from '../../../db/app-db';
 import { migrate } from '../../store/schema';
 import { openStore, type CoreStore } from '../../store/store';
 import { buildDelta } from '../delta';
+import { createSyncService } from '../service';
 import { buildSnapshot } from '../snapshot';
 import {
   applyPendingSwap,
@@ -753,6 +754,25 @@ describe('owner-capture rows survive the swap (step 3)', () => {
       { tbl: physical('notes'), pk: JSON.stringify(['z', 'my-meeting']) },
     ]);
     d.close();
+    // The service gives the kept keys back to whoever asks by the plugin's id
+    // and the table's logical name: the swap that wrote them and the reader
+    // agree on the stored name without the caller knowing it.
+    const db = await openDb(receiver);
+    const svc = createSyncService({
+      db,
+      store: openStore(db, deps),
+      dbPath: receiver,
+      workerFile: '',
+    });
+    try {
+      await expect(svc.retained('test.syncplug', 'notes')).resolves.toEqual([
+        '["z","my-meeting"]',
+      ]);
+      await expect(svc.retained('test.syncplug', 'blobs')).resolves.toEqual([]);
+      await expect(svc.retained('other.plugin', 'notes')).resolves.toEqual([]);
+    } finally {
+      await db.close();
+    }
   });
 
   it('a table that is not ownerCapture retains nothing', async () => {

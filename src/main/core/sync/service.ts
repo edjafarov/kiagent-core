@@ -19,6 +19,7 @@ import type {
   SyncRoleWire,
   SyncStatusWire,
 } from '@shared/contracts';
+import { pluginTableName } from '@shared/plugin-sql';
 import type { AppDb } from '../../db/app-db';
 import { openDbInWorker } from '../../db/worker-client';
 import type { CoreStore } from '../store/store';
@@ -199,8 +200,9 @@ export interface SyncService {
   /** Sends each waiting row, in order, to the leader (or runs it here when
    *  this device leads now). A row is deleted only on success. */
   drainOutbound(): Promise<{ sent: number; waiting: number }>;
-  /** The keys the swap kept for an owner-capture table. */
-  retained(table: string): Promise<string[]>;
+  /** The keys the swap kept for a plugin's owner-capture table, asked for by
+   *  the plugin's id and the table's logical name. */
+  retained(plugin: string, table: string): Promise<string[]>;
   /** The id this device is known by to its siblings. The extension that owns
    *  the device key supplies it at every activation. */
   setDeviceId(id: string): Promise<void>;
@@ -858,11 +860,11 @@ export function createSyncService(deps: SyncServiceDeps): SyncService {
       });
     },
     drainOutbound,
-    retained: async (table) =>
+    retained: async (plugin, table) =>
       (
         await deps.db.all(
           `SELECT pk FROM sync_retained WHERE tbl = ? ORDER BY pk`,
-          [table],
+          [pluginTableName(plugin, table)],
         )
       ).map((r) => (r as { pk: string }).pk),
     setDeviceId: async (id) => {
