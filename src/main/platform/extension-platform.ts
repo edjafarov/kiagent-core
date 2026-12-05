@@ -377,6 +377,9 @@ export interface ExtensionPlatformDeps {
     /** Backoff before handshake-retry `attempt` (test seam; default 10 s ×3). */
     handshakeRetryDelayMs?(attempt: number): number;
   };
+  /** How long commits are gathered before one `corpus.changed` event goes
+   *  out (test seam; default `CORPUS_CHANGED_MS`). */
+  corpusChangedMs?: number;
   /** #137: utility extensions that may go dormant when idle — the product's
    *  audited allowlist (product.json `dormantExtensions`). Absent/empty: none.
    *  `KIA_DORMANT_HOSTS=0` disables dormancy regardless. Never applies to
@@ -560,6 +563,37 @@ export interface ResetAllResult {
   failed: ResetAllFailure[];
 }
 
+/** A second: an ingest that commits hundreds of times a second wakes the
+ *  extensions once a second, and a single commit is seen within one. */
+export const CORPUS_CHANGED_MS = 1_000;
+
+/**
+ * Gathers commit signals behind the `corpus.changed` event: the first one
+ * starts a timer and the ones that follow ride on it, so `emit` runs at most
+ * once per `ms` and never later than `ms` after a commit. `stop()` drops a
+ * pending emission.
+ */
+export function createCommitGate(
+  emit: () => void,
+  ms: number,
+): { note(): void; stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    note() {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        emit();
+      }, ms);
+      timer.unref?.();
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
 /**
  * Pure de-duplication gate behind the `platform.lane` event. `check()`
  * resolves `laneState()`, compares it against the last value THIS gate
@@ -644,6 +678,16 @@ export function createExtensionPlatform(
       ),
   );
   let running = false;
+  // The corpus changed: every commit the change feed can see, gathered so a
+  // burst is one event. No payload: a follower reads on from its own cursor
+  // (`documentPage({ afterSeq })`), which is what makes a missed or merged
+  // event harmless.
+  const commitGate = createCommitGate(() => {
+    if (running) bus.emit('platform', 'corpus.changed', {});
+  }, deps.corpusChangedMs ?? CORPUS_CHANGED_MS);
+  deps.store.onCommit?.(() => {
+    if (running) commitGate.note();
+  });
   let offWorker: (() => void) | undefined;
   const onWorkerRespawn = () => {
     if (!running) return;
@@ -1709,6 +1753,7 @@ export function createExtensionPlatform(
     async stop() {
       running = false;
       loaded = false;
+      commitGate.stop();
       offWorker?.();
       offWorker = undefined;
       installer.discardAll();

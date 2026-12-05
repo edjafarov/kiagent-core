@@ -474,6 +474,10 @@ export interface CoreStore extends Store {
    *  `done`, yielding between pages; progress survives a quit. */
   ledgerRekeyPage(limit?: number): Promise<RekeyPageResult>;
   headSeq(): Promise<Seq>;
+  /** Called after every commit the change feed can see (the same signal
+   *  that wakes a parked `feed`). Synchronous and payload-free: a listener
+   *  reads what changed through its own cursor. Not called on close. */
+  onCommit(listener: () => void): () => void;
   scheduleAll(): Promise<ScheduleRow[]>;
   scheduleUpsert(row: ScheduleRow): Promise<void>;
   scheduleDelete(jobId: string): Promise<void>;
@@ -517,9 +521,17 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
   };
   /** Every feed nudge also moves the generation. */
   const guardedDb = readGuardedDb(db, () => deps.readOnly?.() ?? false);
+  const commitListeners = new Set<() => void>();
   const emitCommit = (): void => {
     bumpGen();
     nudge.emit('commit');
+    for (const listener of commitListeners) {
+      try {
+        listener();
+      } catch {
+        // A listener never fails the commit that woke it.
+      }
+    }
   };
 
   // The procedural, read-your-own-writes commit transaction runs on the RAW
@@ -1816,6 +1828,11 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
 
     async scheduleDelete(jobId) {
       await db.run(`DELETE FROM schedule WHERE job_id = ?`, [jobId]);
+    },
+
+    onCommit(listener) {
+      commitListeners.add(listener);
+      return () => commitListeners.delete(listener);
     },
 
     onReset(listener) {

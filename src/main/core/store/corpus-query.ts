@@ -20,6 +20,7 @@ import {
   toTrigramMatch,
 } from './fuzzy';
 import { buildLineWindow, DEFAULT_CONTEXT_LINES } from './line-window';
+import { META_CHANGES_FLOOR } from './maintenance-keys';
 import { toAccount, toDocument, type AccountRow, type DocRow } from './rows';
 
 /** Walks the docs_languages index (schema.ts), not the documents table. */
@@ -42,6 +43,8 @@ export const QUERY_METHODS = [
   'document',
   'textStatus',
   'documentPage',
+  'removedPage',
+  'missing',
   'seedPage',
   'children',
   'byExternalId',
@@ -55,6 +58,9 @@ export type QueryMethod = (typeof QUERY_METHODS)[number];
 const RECENCY_HEAD_CHARS = 65536;
 /** Ids one textStatus() call answers (a page of search hits is far less). */
 const TEXT_STATUS_MAX_IDS = 200;
+/** Largest page of removal markers, and ids one missing() call answers. */
+const REMOVED_PAGE_MAX = 500;
+const MISSING_MAX_IDS = 500;
 /** #59 §3a: largest seed page the reader serves in one call. */
 const SEED_PAGE_MAX = 500;
 /** Every documents column except the body — what 'snippet'/'metadata' select. */
@@ -233,6 +239,60 @@ export function createCorpusQuery(
         list,
       )) as unknown as DocRow[];
       return Object.fromEntries(await textStatusOfRows(db, rows, new Date()));
+    },
+    async removedPage(input) {
+      const limit = Math.max(
+        0,
+        Math.min(REMOVED_PAGE_MAX, Math.floor(input.limit)),
+      );
+      const after = Math.max(0, Math.floor(input.afterSeq));
+      // The order of the three reads is the guarantee. Head before the
+      // items: a removal committed after it is at a higher seq and is read
+      // next time. The floor after the items: pruning publishes its floor
+      // before it deletes, so rows that were already gone when the items
+      // were read show as a floor above the cursor.
+      const head =
+        (
+          (await db.all(`SELECT MAX(seq) AS m FROM changes`))[0] as {
+            m: number | null;
+          }
+        ).m ?? 0;
+      const rows = (await db.all(
+        `SELECT seq, kind, ref_id FROM changes
+          WHERE seq > ? AND kind IN ('purge','accountRemoved')
+          ORDER BY seq LIMIT ?`,
+        [after, limit],
+      )) as Array<{ seq: number; kind: string; ref_id: string }>;
+      const floorRow = (
+        await db.all(`SELECT value FROM meta WHERE key = ?`, [
+          META_CHANGES_FLOOR,
+        ])
+      )[0] as { value: string } | undefined;
+      const floor = floorRow ? Number(floorRow.value) : 0;
+      const items = rows.map((r) => ({
+        seq: r.seq,
+        kind: r.kind === 'purge' ? ('document' as const) : ('account' as const),
+        id: r.ref_id,
+      }));
+      const last = items.length ? items[items.length - 1].seq : after;
+      return {
+        complete: after >= floor,
+        items,
+        next: items.length < limit ? Math.max(head, last) : last,
+      };
+    },
+    async missing(ids) {
+      const list = [...new Set(ids)].slice(0, MISSING_MAX_IDS);
+      if (list.length === 0) return [];
+      const have = new Set(
+        (
+          (await db.all(
+            `SELECT id FROM documents WHERE id IN (${list.map(() => '?').join(',')})`,
+            list,
+          )) as Array<{ id: string }>
+        ).map((r) => r.id),
+      );
+      return list.filter((id) => !have.has(id));
     },
     async documentPage(input) {
       const limit = Math.max(0, Math.min(100, Math.floor(input.limit)));

@@ -5,7 +5,7 @@ This document currently documents `host.attention`, `host.secrets`, `host.prefs`
 smaller host-surface additions (`documentPage`, the newer `host.inference` options,
 `McpTool.overview`). The build-and-ship walkthrough, the manifest and the Source and Sender
 contracts are in [`connectors-authoring-guide.md`](connectors-authoring-guide.md). The types
-come from `@kiagent/connector-sdk`; the current platform API is **2.21.0** (`PLATFORM_API_VERSION`
+come from `@kiagent/connector-sdk`; the current platform API is **2.22.0** (`PLATFORM_API_VERSION`
 in `src/shared/extension-rpc.ts`) and the current SDK is **1.14.0**.
 
 ## `host.attention`
@@ -80,6 +80,47 @@ const off = host.events.on('sync.role', (payload) => {
   if (next.leader) { /* start work that only the leader should do */ }
 });
 ```
+
+## The `corpus.changed` event
+
+With the `events` capability, the platform event `corpus.changed` (platform 2.22.0) says that
+documents were committed: added, changed, archived or removed, by any source, on this device or
+copied from another (an account being added or changed sends it too). Commits are gathered for a second, so a busy sync sends one event a second
+and a single commit is heard within one. The payload is empty: read what changed from your own
+cursor with `documentPage({ afterSeq })`. A merged or missed event then costs nothing, and the
+event replaces a timer that asks whether anything is new.
+
+```ts
+const off = host.events.on('corpus.changed', () => {
+  void follow(); // reads documentPage({ afterSeq: cursor, ... }) until a short page
+});
+```
+
+Follow once at start as well: no event is sent for what was committed while the extension was
+not running.
+
+## `removedPage` and `missing`
+
+`documentPage({ afterSeq })` reports a document that was archived, never one that was removed
+for good. `host.query.removedPage` (platform 2.22.0) is the other half, on the same seq
+numbering:
+
+```ts
+const page = await host.query.removedPage({ afterSeq: cursor, limit: 500 });
+for (const item of page.items) {
+  if (item.kind === 'document') forgetDocument(item.id); // purged
+  else forgetAccount(item.id); // the account and every document under it
+}
+if (!page.complete) await checkEverything(); // see below
+cursor = page.next; // fewer items than `limit`: read to the end
+```
+
+`complete` is `false` when the change log no longer reaches back to `afterSeq` (it keeps about
+two days, so an extension that was off for longer, or one that never ran, gets this once).
+Removals may then be missing from `items`: check the ids you hold with `host.query.missing(ids)`,
+which answers the ones that have no document (500 ids a call; an archived document still has
+one), then carry on from `next`. Do the same check when the device becomes the leader: removals
+copied from another device are not in this device's log.
 
 ## `documentPage`
 

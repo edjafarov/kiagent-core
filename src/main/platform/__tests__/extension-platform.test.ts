@@ -23,6 +23,7 @@ import {
 } from '@main/calendar-out/writers';
 import {
   createExtensionPlatform,
+  createCommitGate,
   createLaneGate,
   type ExtensionPlatform,
   type ExtensionPlatformDeps,
@@ -73,7 +74,47 @@ const FIXTURE_CALWRITER_NOCAP = path.join(
 const FIXTURE_EVENTS_A = path.join(__dirname, 'fixtures', 'ext-events-a');
 const FIXTURE_ROLE = path.join(__dirname, 'fixtures', 'ext-role');
 const FIXTURE_EVENTS_B = path.join(__dirname, 'fixtures', 'ext-events-b');
+const FIXTURE_CORPUS = path.join(__dirname, 'fixtures', 'ext-corpus');
 const FIXTURE_QUERY = path.join(__dirname, 'fixtures', 'ext-query');
+
+describe('createCommitGate', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('a burst of commits is one emission, a second after the first of them', () => {
+    const emit = jest.fn();
+    const gate = createCommitGate(emit, 1_000);
+    gate.note();
+    jest.advanceTimersByTime(400);
+    gate.note();
+    gate.note();
+    jest.advanceTimersByTime(599);
+    expect(emit).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    expect(emit).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(5_000);
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a commit after an emission starts the next one', () => {
+    const emit = jest.fn();
+    const gate = createCommitGate(emit, 1_000);
+    gate.note();
+    jest.advanceTimersByTime(1_000);
+    gate.note();
+    jest.advanceTimersByTime(1_000);
+    expect(emit).toHaveBeenCalledTimes(2);
+  });
+
+  it('stopping drops the emission that was waiting', () => {
+    const emit = jest.fn();
+    const gate = createCommitGate(emit, 1_000);
+    gate.note();
+    gate.stop();
+    jest.advanceTimersByTime(5_000);
+    expect(emit).not.toHaveBeenCalled();
+  });
+});
 
 describe('createLaneGate', () => {
   it('closed -> open emits once, with the resolved state in the payload', () => {
@@ -373,6 +414,66 @@ describe('createExtensionPlatform', () => {
     });
   });
 
+  describe('the corpus.changed event', () => {
+    const note = (externalId: string) => ({
+      externalId,
+      type: 'note',
+      title: externalId,
+      markdown: `Body of ${externalId}`,
+      metadata: {},
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const seen = () =>
+      tools.get('corpus_probe')!.call({}) as Promise<
+        { payload: unknown; from: string }[]
+      >;
+    const until = async (count: number): Promise<void> => {
+      for (;;) {
+        // eslint-disable-next-line no-await-in-loop
+        if ((await seen()).length >= count) return;
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => {
+          setTimeout(r, 5);
+        });
+      }
+    };
+
+    it('an extension hears that documents were committed, from the platform and without a payload', async () => {
+      await platform.stop();
+      platform = makePlatform({ corpusChangedMs: 5 });
+      const account = await store.createAccount({
+        source: 'test',
+        identifier: 'me@example.com',
+      });
+      await platform.start();
+      const preview = await platform.installPreview(FIXTURE_CORPUS);
+      if (!('token' in preview))
+        throw new Error(`preview failed: ${JSON.stringify(preview)}`);
+      await expect(platform.installCommit(preview.token)).resolves.toEqual({
+        ok: true,
+        id: 'test.corpus',
+      });
+      await expect(seen()).resolves.toEqual([]);
+
+      await store.commit({
+        account: account.id,
+        documents: [note('a')],
+        cursor: 1,
+      });
+      await until(1);
+      await store.commit({
+        account: account.id,
+        documents: [note('b')],
+        cursor: 2,
+      });
+      await until(2);
+      expect(await seen()).toEqual([
+        { payload: {}, from: 'platform' },
+        { payload: {}, from: 'platform' },
+      ]);
+    });
+  });
+
   describe('host.query', () => {
     async function probe(): Promise<unknown> {
       await platform.start();
@@ -411,6 +512,47 @@ describe('createExtensionPlatform', () => {
       await tools.get('query_page')!.call({});
       expect(writerPage).toHaveBeenCalledWith({ afterSeq: 0, limit: 1 });
       expect(documentPage).not.toHaveBeenCalled();
+    });
+
+    it('an extension reads what was removed and which ids are gone', async () => {
+      const account = await store.createAccount({
+        source: 'test',
+        identifier: 'me@example.com',
+      });
+      await store.commit({
+        account: account.id,
+        documents: [
+          {
+            externalId: 'a',
+            type: 'note',
+            title: 'a',
+            markdown: 'Body of a',
+            metadata: {},
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+        cursor: 1,
+      });
+      const { id } = (await store.read.byExternalId(account.id, 'a', 'note'))!;
+      const before = await store.headSeq();
+      await store.commit({
+        account: account.id,
+        documents: [],
+        deletions: [{ externalId: 'a', type: 'note' }],
+        cursor: 2,
+      });
+      await store.commit({ purgeArchived: { before: '2999-01-01' } });
+      await probe();
+      await expect(
+        tools.get('query_removed')!.call({ afterSeq: before, ids: [id, 'x'] }),
+      ).resolves.toEqual({
+        page: {
+          complete: true,
+          items: [{ seq: expect.any(Number), kind: 'document', id }],
+          next: await store.headSeq(),
+        },
+        missing: [id, 'x'],
+      });
     });
 
     it("falls back to the writer's store.read without deps.reads", async () => {

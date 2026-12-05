@@ -7,7 +7,7 @@
   "caps": ["query"],
   "contributes": {
     "sources": [],
-    "tools": ["query_probe", "query_page"],
+    "tools": ["query_probe", "query_page", "query_removed"],
     "senders": []
   }
 }

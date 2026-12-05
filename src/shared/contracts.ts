@@ -325,8 +325,35 @@ export interface TextStatusInfo {
   descriptions?: 'pending';
 }
 
+/** One page of removal markers (platform 2.22.0). */
+export interface RemovedPage {
+  /** False when the change log no longer reaches back to `afterSeq` (it
+   *  keeps about two days): removals before it may be missing from `items`,
+   *  so check what you hold another way (`missing`), then carry on from
+   *  `next`. */
+  complete: boolean;
+  /** Oldest first. `document`: purged for good; an archived document is not
+   *  listed here, `documentPage({ afterSeq })` reports it. `account`: the
+   *  account and every document under it. */
+  items: { seq: number; kind: 'document' | 'account'; id: string }[];
+  /** The cursor to keep once `items` are applied. Fewer items than `limit`
+   *  means everything up to here has been read. */
+  next: number;
+}
+
 export interface Query {
   document(id: DocumentId): Promise<Document | null>;
+  /** What was removed for good after `afterSeq` (platform 2.22.0): the other
+   *  half of following by `documentPage({ afterSeq })`, on the same seq
+   *  numbering. `limit` is clamped to 500. */
+  removedPage?(input: {
+    afterSeq: number;
+    limit: number;
+  }): Promise<RemovedPage>;
+  /** Which of these ids have no document (platform 2.22.0). An archived
+   *  document still has one. Answers the first 500 distinct ids; the rest
+   *  are not reported. */
+  missing?(ids: DocumentId[]): Promise<DocumentId[]>;
   /** The text status of the given documents, by id. Documents of a kind
    *  with no status (and unknown ids) are left out. */
   textStatus?(ids: DocumentId[]): Promise<Record<string, TextStatusInfo>>;

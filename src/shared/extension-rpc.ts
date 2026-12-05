@@ -32,7 +32,7 @@ import type {
 import type { FileChange } from './plugin-files';
 import type { WireErrorCode } from './source-errors';
 
-export const PLATFORM_API_VERSION = '2.21.0';
+export const PLATFORM_API_VERSION = '2.22.0';
 
 /** One upstream item after mapping in the child. Keep document families
  *  together and keep a slot even for filtered or malformed items. */

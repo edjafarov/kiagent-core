@@ -470,6 +470,130 @@ describe('store', () => {
     }
   });
 
+  describe('removedPage and missing', () => {
+    const archiveAndPurge = async (externalId: string, cursor: number) => {
+      await store.commit({
+        account: accountId,
+        documents: [],
+        deletions: [{ externalId, type: 'note' }],
+        cursor,
+      });
+      await store.commit({ purgeArchived: { before: '2999-01-01' } });
+    };
+    const idOf = async (externalId: string) =>
+      (await store.read.byExternalId(accountId, externalId, 'note'))!.id;
+
+    it('lists purged documents and removed accounts after the cursor, oldest first, and says where to carry on', async () => {
+      await store.commit({
+        account: accountId,
+        documents: [doc('a'), doc('b'), doc('c')],
+        cursor: 1,
+      });
+      const a = await idOf('a');
+      const b = await idOf('b');
+      const start = await store.headSeq();
+      // Nothing removed yet: an empty page that moves the cursor to the head.
+      expect(await store.read.removedPage!({ afterSeq: 0, limit: 10 })).toEqual(
+        { complete: true, items: [], next: start },
+      );
+
+      await archiveAndPurge('a', 2);
+      await archiveAndPurge('b', 3);
+      await store.commit({ removeAccount: accountId });
+      const head = await store.headSeq();
+
+      const all = await store.read.removedPage!({ afterSeq: start, limit: 10 });
+      expect(all.items.map((i) => [i.kind, i.id])).toEqual([
+        ['document', a],
+        ['document', b],
+        ['account', accountId],
+      ]);
+      expect(all.items.map((i) => i.seq)).toEqual(
+        [...all.items.map((i) => i.seq)].sort((x, y) => x - y),
+      );
+      expect(all.complete).toBe(true);
+      expect(all.next).toBe(head);
+
+      // A full page stops at its last item, and the next page starts there.
+      const first = await store.read.removedPage!({
+        afterSeq: start,
+        limit: 2,
+      });
+      expect(first.items.map((i) => i.id)).toEqual([a, b]);
+      expect(first.next).toBe(first.items[1].seq);
+      const rest = await store.read.removedPage!({
+        afterSeq: first.next,
+        limit: 2,
+      });
+      expect(rest.items.map((i) => i.id)).toEqual([accountId]);
+      expect(rest.next).toBe(head);
+    });
+
+    it('an archived document is not a removal: only the purge is', async () => {
+      await store.commit({
+        account: accountId,
+        documents: [doc('a')],
+        cursor: 1,
+      });
+      await store.commit({
+        account: accountId,
+        documents: [],
+        deletions: [{ externalId: 'a', type: 'note' }],
+        cursor: 2,
+      });
+      expect(
+        (await store.read.removedPage!({ afterSeq: 0, limit: 10 })).items,
+      ).toEqual([]);
+    });
+
+    it('a cursor behind the pruned part of the log is told the page is not complete', async () => {
+      await store.commit({
+        account: accountId,
+        documents: [doc('a'), doc('b')],
+        cursor: 1,
+      });
+      await archiveAndPurge('a', 2);
+      const mid = await store.headSeq();
+      await archiveAndPurge('b', 3);
+      const head = await store.headSeq();
+      // Pruning publishes its floor, then deletes what is below it.
+      await store.publishChangesFloor(mid);
+      await store.deleteChangesBelow(mid, 1_000);
+
+      const behind = await store.read.removedPage!({ afterSeq: 0, limit: 10 });
+      expect(behind.complete).toBe(false);
+      expect(behind.next).toBe(head);
+      const caughtUp = await store.read.removedPage!({
+        afterSeq: mid,
+        limit: 10,
+      });
+      expect(caughtUp.complete).toBe(true);
+      expect(caughtUp.items).toHaveLength(1);
+    });
+
+    it('missing names the ids that have no document; an archived one still has', async () => {
+      await store.commit({
+        account: accountId,
+        documents: [doc('a'), doc('b'), doc('c')],
+        cursor: 1,
+      });
+      const a = await idOf('a');
+      const b = await idOf('b');
+      const c = await idOf('c');
+      await archiveAndPurge('a', 2);
+      await store.commit({
+        account: accountId,
+        documents: [],
+        deletions: [{ externalId: 'b', type: 'note' }],
+        cursor: 3,
+      });
+      expect(
+        await store.read.missing!([a, b, c, 'never-existed' as never, a]),
+      ).toEqual([a, 'never-existed']);
+      expect(await store.read.missing!([])).toEqual([]);
+    });
+  });
+
   it('removeAccount cascades: documents, vault, account, FTS rows, one tombstone', async () => {
     await store.vault.save(accountId, { accessToken: 'tok' });
     await store.commit({

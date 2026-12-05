@@ -16,6 +16,18 @@ module.exports = {
           inputSchema: { type: 'object' },
           call: async () => host.query.documentPage({ afterSeq: 0, limit: 1 }),
         },
+        {
+          name: 'query_removed',
+          description: 'what was removed after a seq, and which ids are gone',
+          inputSchema: { type: 'object' },
+          call: async (input) => ({
+            page: await host.query.removedPage({
+              afterSeq: input.afterSeq,
+              limit: 10,
+            }),
+            missing: await host.query.missing(input.ids),
+          }),
+        },
       ],
     };
   },

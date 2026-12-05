@@ -468,6 +468,17 @@ export function buildSurfaces(deps: SurfaceDeps): {
       document: (id) => deps.query.document(id as never),
       documentPage: (input) =>
         deps.query.documentPage?.(input as never) ?? Promise.resolve([]),
+      // A store without the log answers "cannot say": the caller checks what
+      // it holds with `missing` and keeps its cursor.
+      removedPage: (input) =>
+        deps.query.removedPage?.(input as never) ??
+        Promise.resolve({
+          complete: false,
+          items: [],
+          next: Number((input as { afterSeq?: number })?.afterSeq) || 0,
+        }),
+      missing: (ids) =>
+        deps.query.missing?.(ids as never) ?? Promise.resolve([]),
       children: (id) => deps.query.children(id as never),
       byExternalId: (account, externalId, type) =>
         deps.query.byExternalId(
