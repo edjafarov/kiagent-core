@@ -13,7 +13,13 @@ import type { SourcePollResult } from '../../shared/lookout-blocks';
 import { checkParams } from '../../shared/params-schema';
 import { checkQueryParams, QUERY_BLOCK_ID } from './blocks/query';
 import { describeLookout, expandRecipe } from './describe';
-import { oneLine, TITLE_MAX, DETAIL_MAX, FROM_MAX } from './heads-up-text';
+import {
+  brokenPrefix,
+  oneLine,
+  TITLE_MAX,
+  DETAIL_MAX,
+  FROM_MAX,
+} from './heads-up-text';
 import type { BlockRegistry } from './registry';
 import type { ManageAction } from './store';
 import type { LookoutStoreClient } from './store-client';
@@ -213,7 +219,7 @@ export function createLookoutsService(d: {
   store: LookoutStoreClient;
   blocks: BlockRegistry;
   headsUp: HeadsUp;
-  attention: Pick<AttentionService, 'resolve'>;
+  attention: Pick<AttentionService, 'resolve' | 'list'>;
   now(): number;
   /** Null on the device that runs the checks; else the name of the one that does. */
   checksOn(): string | null;
@@ -538,10 +544,17 @@ export function createLookoutsService(d: {
           if (action === 'resume' && r.wasBroken) {
             // Otherwise a second break could not tell again.
             try {
-              await d.attention.resolve(
-                'core.lookouts',
-                `core.lookouts:broken:${id}`,
-              );
+              // Every open episode of this lookout (and the one id older
+              // versions of the app used).
+              const prefix = brokenPrefix(id);
+              for (const item of await d.attention.list()) {
+                if (
+                  item.producer === 'core.lookouts' &&
+                  (item.id === prefix || item.id.startsWith(`${prefix}:`))
+                ) {
+                  await d.attention.resolve('core.lookouts', item.id);
+                }
+              }
             } catch (e) {
               d.log?.(
                 `lookouts: could not clear the broken item: ${String(e)}`,

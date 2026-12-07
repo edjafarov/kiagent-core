@@ -544,7 +544,7 @@ describe('evaluator', () => {
       state: 'broken',
       stateReason: 'no such table: foo',
     });
-    expect(await listed()).toEqual([`core.lookouts:broken:${id}`]);
+    expect(await listed()).toEqual([`core.lookouts:broken:${id}:${T0}`]);
     expect(shown).toEqual([
       {
         title: 'Lookout: Reply watch',

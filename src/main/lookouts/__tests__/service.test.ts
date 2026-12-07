@@ -16,6 +16,8 @@ import type {
   SourcePollInput,
   SourcePollResult,
 } from '../../../shared/lookout-blocks';
+import { createEvaluator } from '../evaluate';
+import { createLookoutPassClient } from '../pass-client';
 import { registerLookoutOps } from '../ops';
 import { createBlockRegistry } from '../registry';
 import { createLookoutsService, type LookoutsService } from '../service';
@@ -722,6 +724,40 @@ describe('lookouts service', () => {
       await service.manage(id, 'resume', ctx(APP));
       expect(await ids()).toEqual([]);
       expect(store.runtime(id)?.errors).toBe(0);
+    });
+
+    it('a lookout that breaks, is resumed and breaks again tells both times', async () => {
+      const id = await makeLive();
+      answer = new Error('the source is gone');
+      const runner = () =>
+        createEvaluator({
+          pass: createLookoutPassClient({ _conn: db }, { now: () => now }),
+          blocks: registry,
+          headsUp,
+          emitFired: () => {},
+          now: () => now,
+        });
+      const live = new AbortController().signal;
+      const breakIt = async () => {
+        for (let i = 0; i < 3; i += 1) {
+          now += HOUR;
+          await runner().pass(id, live);
+        }
+      };
+      await breakIt();
+      expect(store.get(id)?.state).toBe('broken');
+      const first = (await ids()).filter((i) => i.includes(':broken:'));
+      expect(first).toHaveLength(1);
+      expect(first[0].startsWith(`core.lookouts:broken:${id}`)).toBe(true);
+
+      await service.manage(id, 'resume', ctx(APP));
+      expect((await ids()).filter((i) => i.includes(':broken:'))).toEqual([]);
+
+      await breakIt();
+      expect(store.get(id)?.state).toBe('broken');
+      const second = (await ids()).filter((i) => i.includes(':broken:'));
+      expect(second).toHaveLength(1);
+      expect(second[0].startsWith(`core.lookouts:broken:${id}`)).toBe(true);
     });
 
     it('delete removes it from the list and its open heads-ups stay', async () => {

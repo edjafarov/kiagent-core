@@ -135,7 +135,7 @@ export function createEvaluator(d: {
             lookoutId,
             settled.broke.name,
             messageOf(result.kind === 'error' ? result.message : ''),
-            d.now(),
+            now,
           ),
         );
       } catch (e) {

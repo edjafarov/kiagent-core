@@ -47,7 +47,14 @@ export function firingHeadsUp(
   };
 }
 
-/** The one heads-up for a lookout that stopped working. */
+/** The id prefix of every broken heads-up of one lookout. */
+export const brokenPrefix = (lookoutId: string): string =>
+  `core.lookouts:broken:${lookoutId}`;
+
+/** The one heads-up for a lookout that stopped working. Each time it breaks
+ *  is its own episode with its own id (`...:<lookoutId>:<pass time>`): the
+ *  attention ledger never shows an id again once it has been resolved, so a
+ *  lookout that is resumed and breaks again must not reuse the old one. */
 export function brokenHeadsUp(
   lookoutId: string,
   lookoutName: string,
@@ -59,7 +66,7 @@ export function brokenHeadsUp(
   const room = TITLE_MAX - open.length - close.length;
   const detail = oneLine(message, DETAIL_MAX);
   return {
-    id: `core.lookouts:broken:${lookoutId}`,
+    id: `${brokenPrefix(lookoutId)}:${now}`,
     producer: 'core.lookouts',
     title: `${open}${oneLine(lookoutName, room)}${close}`,
     detail: detail === '' ? null : detail,
