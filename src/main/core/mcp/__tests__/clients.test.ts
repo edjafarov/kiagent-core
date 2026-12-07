@@ -212,13 +212,65 @@ describe('where Claude Desktop keeps its settings on Windows', () => {
     expect(find()).toBe(moved);
   });
 
-  it('a marker whose folder is not there is not followed', () => {
+  it('moved, but the new folder is missing: a path that does not exist, never the package folder', () => {
     fs.mkdirSync(packaged(), { recursive: true });
     fs.writeFileSync(
       path.join(packaged(), '.user-data-left.claude_pzs8sxrjxfjjc'),
       '',
     );
+    expect(find()).toBe(
+      path.join(localAppData, 'Claude-Data', 'claude_pzs8sxrjxfjjc'),
+    );
+    expect(fs.existsSync(find())).toBe(false);
+  });
+
+  it('the new folder is found whatever the case of its name', () => {
+    fs.mkdirSync(packaged(), { recursive: true });
+    fs.writeFileSync(
+      path.join(packaged(), '.user-data-left.claude_pzs8sxrjxfjjc'),
+      '',
+    );
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'Claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    expect(find()).toBe(moved);
+  });
+
+  it('the Store build beats a Roaming folder that has a settings file', () => {
+    fs.mkdirSync(path.join(appData, 'Claude'));
+    fs.writeFileSync(
+      path.join(appData, 'Claude', 'claude_desktop_config.json'),
+      '{}',
+    );
+    fs.mkdirSync(packaged(), { recursive: true });
     expect(find()).toBe(packaged());
+  });
+
+  it('no marker, but the settings file is only in the moved folder: that folder', () => {
+    fs.mkdirSync(packaged(), { recursive: true });
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    fs.writeFileSync(path.join(moved, 'claude_desktop_config.json'), '{}');
+    expect(find()).toBe(moved);
+  });
+
+  it('no Store package: an empty Roaming folder loses to moved data with a settings file', () => {
+    fs.mkdirSync(path.join(appData, 'Claude'));
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    fs.writeFileSync(path.join(moved, 'claude_desktop_config.json'), '{}');
+    expect(find()).toBe(moved);
   });
 
   it('only the moved data is there: that folder', () => {
@@ -236,10 +288,38 @@ describe('where Claude Desktop keeps its settings on Windows', () => {
     expect(fs.existsSync(find())).toBe(false);
   });
 
-  it('macOS and Linux keep the one folder under the app-data folder', () => {
+  it.each(['darwin', 'linux'] as const)(
+    '%s keeps the one folder under the app-data folder',
+    (platform) => {
+      fs.mkdirSync(packaged(), { recursive: true });
+      expect(claudeDesktopDir({ platform, appData, localAppData })).toBe(
+        path.join(appData, 'Claude'),
+      );
+    },
+  );
+
+  it('Claude moves its data while this app runs: the same adapter follows it', () => {
     fs.mkdirSync(packaged(), { recursive: true });
-    expect(
-      claudeDesktopDir({ platform: 'darwin', appData, localAppData }),
-    ).toBe(path.join(appData, 'Claude'));
+    const claude = buildClientRegistry({
+      localUrl: 'http://127.0.0.1:7421/mcp',
+      stdioEntry,
+      machine: () => ({ platform: 'win32', appData, localAppData }),
+    }).find((a) => a.id === 'claude-desktop')!;
+    expect(claude.detectPath).toBe(packaged());
+
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    fs.writeFileSync(
+      path.join(packaged(), '.user-data-left.claude_pzs8sxrjxfjjc'),
+      '',
+    );
+    expect(claude.detectPath).toBe(moved);
+    expect(claude.configPath).toBe(
+      path.join(moved, 'claude_desktop_config.json'),
+    );
   });
 });

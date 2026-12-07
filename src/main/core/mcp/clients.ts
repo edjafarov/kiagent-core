@@ -97,6 +97,9 @@ function jsonAdapter(opts: {
   transport: 'stdio' | 'http';
   configPath: string;
   detectPath: string;
+  /** Asked on every read instead of the two fixed paths: for a client whose
+   *  folder can change while this app runs. */
+  locate?: () => { configPath: string; detectPath: string };
   containerKey: string;
   entry: unknown;
   /** HTTP adapters only: the url the entry must carry to count as connected.
@@ -105,13 +108,17 @@ function jsonAdapter(opts: {
    *  updates — presence stays the whole test for them. */
   expectedUrl?: string;
 }): ClientAdapter {
-  const { containerKey, entry, expectedUrl } = opts;
+  const { containerKey, entry, expectedUrl, locate } = opts;
   return {
     id: opts.id,
     label: opts.label,
     transport: opts.transport,
-    configPath: opts.configPath,
-    detectPath: opts.detectPath,
+    get configPath() {
+      return locate ? locate().configPath : opts.configPath;
+    },
+    get detectPath() {
+      return locate ? locate().detectPath : opts.detectPath;
+    },
     hasEntry(text) {
       try {
         return SERVER_KEY in jsonContainer(parseJsonRoot(text), containerKey);
@@ -226,14 +233,20 @@ function files(dir: string): string[] {
   }
 }
 
+const CLAUDE_CONFIG = 'claude_desktop_config.json';
+
 /** The folder Claude Desktop keeps `claude_desktop_config.json` in. One place
  *  on macOS and Linux. On Windows it depends on the install:
  *   - direct installer: `%APPDATA%\Claude`;
- *   - Microsoft Store build: `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`
- *     (the package's own view of Roaming; the real one is not read);
+ *   - Microsoft Store build: `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`.
+ *     The package reads its own view of Roaming, so this beats a Roaming
+ *     folder, even one with a settings file in it;
  *   - Store build that moved its data out: it leaves a `.user-data-left.<name>`
  *     file in the package folder, and the data is in
- *     `%LOCALAPPDATA%\Claude-Data\<name>`.
+ *     `%LOCALAPPDATA%\Claude-Data\<name>`. The package folder is then never
+ *     the answer: when the new folder is missing, the path returned does not
+ *     exist, and the client reads as not installed rather than being written
+ *     where it does not look.
  *  The Store layouts are known from field reports, not from Anthropic's docs. */
 export function claudeDesktopDir(opts: {
   platform: NodeJS.Platform;
@@ -242,6 +255,15 @@ export function claudeDesktopDir(opts: {
 }): string {
   const plain = path.join(opts.appData, 'Claude');
   if (opts.platform !== 'win32') return plain;
+  const data = path.join(opts.localAppData, 'Claude-Data');
+  const dataDirs = subdirs(data);
+  const inData = (name: string): string | null => {
+    const hit = dataDirs.find((d) => d.toLowerCase() === name.toLowerCase());
+    return hit ? path.join(data, hit) : null;
+  };
+  const hasConfig = (dir: string): boolean =>
+    fs.existsSync(path.join(dir, CLAUDE_CONFIG));
+
   const packages = path.join(opts.localAppData, 'Packages');
   for (const pkg of subdirs(packages)) {
     if (!/^claude_/i.test(pkg)) continue;
@@ -253,23 +275,22 @@ export function claudeDesktopDir(opts: {
       'Claude',
     );
     if (!fs.existsSync(inPackage)) continue;
-    for (const f of files(inPackage)) {
-      if (!f.startsWith(MOVED_MARKER)) continue;
-      const moved = path.join(
-        opts.localAppData,
-        'Claude-Data',
-        f.slice(MOVED_MARKER.length),
-      );
-      if (fs.existsSync(moved)) return moved;
+    const marker = files(inPackage).find((f) => f.startsWith(MOVED_MARKER));
+    if (marker) {
+      const name = marker.slice(MOVED_MARKER.length);
+      return inData(name) ?? path.join(data, name);
     }
+    const moved = inData(pkg);
+    if (moved && hasConfig(moved) && !hasConfig(inPackage)) return moved;
     return inPackage;
   }
+  // No Store package. Moved data may still be all there is.
+  const moved = dataDirs.filter((d) => /^claude_/i.test(d));
+  const only = moved.length === 1 ? path.join(data, moved[0]) : null;
+  if (hasConfig(plain)) return plain;
+  if (only && hasConfig(only)) return only;
   if (fs.existsSync(plain)) return plain;
-  // No package folder and no Roaming one: the moved data may be all there is.
-  const data = path.join(opts.localAppData, 'Claude-Data');
-  const moved = subdirs(data).filter((d) => /^claude_/i.test(d));
-  if (moved.length === 1) return path.join(data, moved[0]);
-  return plain;
+  return only ?? plain;
 }
 
 function localAppDataDir(): string {
@@ -296,14 +317,26 @@ export function buildStdioLaunchDescriptor(opts: {
 export function buildClientRegistry(opts: {
   localUrl: string;
   stdioEntry: StdioLaunchDescriptor;
+  /** Where this machine keeps app data; read from the OS when not given. */
+  machine?: () => {
+    platform: NodeJS.Platform;
+    appData: string;
+    localAppData: string;
+  };
 }): ClientAdapter[] {
   const home = os.homedir();
   const appData = appDataDir();
-  const claudeDir = claudeDesktopDir({
-    platform: process.platform,
-    appData,
-    localAppData: localAppDataDir(),
-  });
+  // Claude Desktop can move its data while this app runs.
+  const claudePaths = () => {
+    const dir = claudeDesktopDir(
+      opts.machine?.() ?? {
+        platform: process.platform,
+        appData: appDataDir(),
+        localAppData: localAppDataDir(),
+      },
+    );
+    return { configPath: path.join(dir, CLAUDE_CONFIG), detectPath: dir };
+  };
   const httpEntry = { type: 'http', url: opts.localUrl }; // no bearer — loopback bind IS the auth
   const cursorEntry = { url: opts.localUrl }; // Cursor wants a bare url
 
@@ -312,8 +345,8 @@ export function buildClientRegistry(opts: {
       id: 'claude-desktop',
       label: 'Claude Desktop',
       transport: 'stdio',
-      configPath: path.join(claudeDir, 'claude_desktop_config.json'),
-      detectPath: claudeDir,
+      ...claudePaths(),
+      locate: claudePaths,
       containerKey: 'mcpServers',
       entry: opts.stdioEntry,
     }),
