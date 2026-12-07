@@ -592,8 +592,12 @@ describe('lookouts service', () => {
   async function makeLive(
     request = 'watch',
     caller: CoreOpCaller = APP,
-    def: LookoutDefinition = definition(),
+    def?: LookoutDefinition,
   ): Promise<string> {
+    // An outside extension may only use its own source.
+    const scoped =
+      caller.ext && !caller.ext.all ? `${caller.ext.id}/t` : undefined;
+    def ??= definition(scoped ? { block: scoped } : {});
     const p = await service.preview({ request, definition: def }, ctx(caller));
     if (!p.draftId) throw new Error(p.problems.join('; '));
     await service.create(p.draftId, ctx(caller));
@@ -850,6 +854,97 @@ describe('lookouts service', () => {
     });
   });
 
+  describe('an outside extension previews only its own sources', () => {
+    const outside: CoreOpCaller = {
+      client: 'Outside Thing',
+      transport: 'local',
+      ext: { id: 'ext', all: false },
+    };
+    const other: CoreOpCaller = {
+      client: 'Other Thing',
+      transport: 'local',
+      ext: { id: 'ext.other', all: false },
+    };
+    const bundled: CoreOpCaller = {
+      client: 'Bundled thing',
+      transport: 'app',
+      ext: { id: 'ext.core-thing', all: true },
+    };
+    const refusal = 'Outside Thing can only use its own lookout sources.';
+
+    beforeEach(() => {
+      registry.setExtension(
+        'ext',
+        { title: 'Example', hasNet: false },
+        [{ ...decl, id: 'ext/own', title: 'Own source' }],
+        [
+          {
+            id: 'ext/watch',
+            title: 'Watch a thing',
+            description: 'Watches a thing',
+            params: {
+              type: 'object',
+              properties: { q: { type: 'string' } },
+              required: ['q'],
+            },
+            definition: {
+              source: { block: 'core/test', params: { q: '{{q}}' } },
+              when: {
+                fire: 'once',
+                baseline: 'include_existing',
+                everyMin: 30,
+              },
+              steps: [],
+              endings: [],
+              tell: { notify: 'quiet', capPerDay: 3 },
+            },
+          },
+        ],
+        async () => ({ status: 'ok', items: [item('own')] }),
+      );
+    });
+
+    it('refuses a core block given in a definition', async () => {
+      const r = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(outside),
+      );
+      expect(r.problems).toEqual([refusal]);
+      expect(polls).toEqual([]);
+    });
+
+    it('refuses a recipe that expands to a core block, and another extension’s block', async () => {
+      const viaRecipe = await service.preview(
+        { request: 'r', recipe: 'ext/watch', params: { q: 'x' } },
+        ctx(outside),
+      );
+      expect(viaRecipe.problems).toEqual([refusal]);
+      const foreign = await service.preview(
+        { request: 'r', definition: definition({ block: 'ext/own' }) },
+        ctx(other),
+      );
+      expect(foreign.problems).toEqual([
+        'Other Thing can only use its own lookout sources.',
+      ]);
+      expect(polls).toEqual([]);
+    });
+
+    it('still previews its own block, and everyone else may use core blocks', async () => {
+      const own = await service.preview(
+        { request: 'r', definition: definition({ block: 'ext/own' }) },
+        ctx(outside),
+      );
+      expect(own.problems).toEqual([]);
+      for (const caller of [APP, AI, bundled]) {
+        const r = await service.preview(
+          { request: 'r', definition: definition() },
+          ctx(caller),
+        );
+        expect(r.problems).toEqual([]);
+      }
+    });
+  });
+
   describe('ownership by extension id', () => {
     const extA: CoreOpCaller = {
       client: 'Same Name',
@@ -871,6 +966,18 @@ describe('lookouts service', () => {
       transport: 'local',
     };
     const notYours = 'This lookout was not set up by Same Name.';
+
+    beforeEach(() => {
+      for (const id of ['ext.a', 'ext.b']) {
+        registry.setExtension(
+          id,
+          { title: id, hasNet: false },
+          [{ ...decl, id: `${id}/t` }],
+          [],
+          async () => ({ status: 'ok', items: [] }),
+        );
+      }
+    });
 
     it('two extensions with the same name cannot see or manage each other’s lookouts', async () => {
       const a = await makeLive('a watches', extA);

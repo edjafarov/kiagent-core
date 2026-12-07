@@ -1969,7 +1969,9 @@ export type Cap =
    *  tells the person about once), through the same operations the AI tools
    *  and the app use (platform 2.26.0). An extension that is not bundled
    *  lists, reads, pauses, resumes, stops and deletes only the lookouts it
-   *  set up itself (ownership is by extension id, not by name); a bundled extension can do all of that for every lookout. */
+   *  set up itself (ownership is by extension id, not by name); a bundled extension can do all of that for every lookout. An extension that is
+   *  not bundled can also preview only sources it provides itself (block ids
+   *  starting with its own id and a slash), also through a recipe. */
   | 'lookouts'
   /** Reads and writes this extension's own settings, which follow the user to
    *  every device (alpha-cent spec 7.9). */
@@ -2253,7 +2255,10 @@ export interface CapSurfaces {
     lookouts: {
       /** The blocks and recipes a lookout can be built from. */
       catalog(): Promise<LookoutCatalog>;
-      /** Checks a lookout and shows a sample; saves a draft, nothing live. */
+      /** Checks a lookout and shows a sample; saves a draft, nothing live. An
+       *  extension that is not bundled is refused a source that is not its own
+       *  (`<its title> can only use its own lookout sources.`), whether it
+       *  comes from a definition or a recipe. */
       preview(input: PreviewInput): Promise<PreviewResult>;
       /** Creates the lookout the person agreed to, from a preview's draft. */
       create(draftId: string): Promise<Lookout>;

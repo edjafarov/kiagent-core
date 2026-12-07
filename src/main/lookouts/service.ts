@@ -360,6 +360,20 @@ export function createLookoutsService(d: {
     }
 
     const found = def ? d.blocks.block(def.source.block) : null;
+    const scope = scopeOf(caller);
+    if (
+      def &&
+      scope !== undefined &&
+      !def.source.block.startsWith(`${scope}/`)
+    ) {
+      // Checked after a recipe is expanded: an outside extension may read
+      // only its own sources, never `core/query` or another extension's.
+      return {
+        problems: [
+          `${oneLine(caller.client ?? scope, FROM_MAX)} can only use its own lookout sources.`,
+        ],
+      };
+    }
     if (def) {
       if (!found) {
         problems.push(`There is no block called "${def.source.block}".`);

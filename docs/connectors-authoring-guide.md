@@ -1125,7 +1125,10 @@ lookouts up.
   extension is not the extension); for another one `get` answers `null` and
   `manage` is refused with "This lookout was not set up by <extension name>.",
   and a draft someone else previewed cannot be created. A bundled extension
-  sees and manages all. A lookout an outside extension creates leaves a quiet
+  sees and manages all. An extension that is not bundled can preview only its
+  own source blocks (ids starting with its own id and `/`, also after a recipe
+  is expanded); `core/query` and another extension's blocks are refused with
+  "<extension name> can only use its own lookout sources." A lookout an outside extension creates leaves a quiet
   "added" item for the person; one a bundled extension creates does not.
 
 ---

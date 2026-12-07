@@ -322,6 +322,30 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     expect((await told())[0].producer).toBe('core.lookouts');
   });
 
+  it('an outside extension can use only its own sources, not core/query or another extension’s', async () => {
+    const refusal =
+      'Lookout source fixture can only use its own lookout sources.';
+    const sql = (await viaSource('preview', {
+      request: 'read everything',
+      definition: {
+        ...definition('core/query', []),
+        source: { block: 'core/query', params: { sql: 'select 1' } },
+      },
+    })) as { problems: string[]; draftId?: string };
+    expect(sql.problems).toEqual([refusal]);
+    expect(sql.draftId).toBeUndefined();
+    const foreign = (await viaSource('preview', {
+      request: 'use a neighbour',
+      definition: definition('ext.lookout-net/tidy', []),
+    })) as { problems: string[] };
+    expect(foreign.problems).toEqual([refusal]);
+    const own = (await viaSource('preview', {
+      request: 'my own',
+      definition: definition('ext.lookout-source/ticks', ['a']),
+    })) as { problems: string[] };
+    expect(own.problems).toEqual([]);
+  });
+
   it('a block that outlives its deadline is cancelled and its late answer dropped', async () => {
     const unhandled: unknown[] = [];
     const on = (e: unknown) => void unhandled.push(e);
@@ -508,7 +532,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     // The twin can set up its own, and the first extension does not see it.
     const preview = (await twin('preview', {
       request: 'the twin watches ticks',
-      definition: definition('ext.lookout-source/ticks', ['t']),
+      definition: definition('ext.lookout-twin/ticks', ['t']),
     })) as { draftId: string };
     const created = (await twin('create', preview.draftId)) as { id: string };
     expect(
