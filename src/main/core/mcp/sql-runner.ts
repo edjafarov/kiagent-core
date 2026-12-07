@@ -311,7 +311,7 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
         try {
           assertBind(bind);
         } catch (e) {
-          reject(e as Error);
+          reject(new Error(msg(e)));
           return;
         }
       }

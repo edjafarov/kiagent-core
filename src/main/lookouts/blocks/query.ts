@@ -76,7 +76,7 @@ const cut = (s: string, n: number): string =>
   s.length > n ? s.slice(0, n) : s;
 
 function mapRow(row: Record<string, unknown>): LookoutItem {
-  const key = row.key;
+  const { key } = row;
   if (
     (typeof key !== 'string' && typeof key !== 'number') ||
     String(key) === ''
