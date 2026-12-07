@@ -6,7 +6,7 @@
  * follower and over stdio. The service checks the payloads; the tools check
  * the outer shape and turn a refusal into a sentence.
  */
-import { LOOKOUT_LIMITS } from '@shared/composition';
+import { LOOKOUT_LIMITS } from '@shared/lookouts';
 import type { McpTool } from '@shared/contracts';
 
 import type { CoreOpName, CoreOps } from '../../ops';

@@ -6,6 +6,9 @@ import type {
 
 export type { LookoutItem };
 
+/** Limits on lookouts (standing requests the app checks and tells once). */
+export const LOOKOUT_LIMITS = { maxLive: 20 } as const;
+
 export type LookoutState =
   | 'active'
   | 'paused'

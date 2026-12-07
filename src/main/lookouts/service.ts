@@ -8,7 +8,7 @@
 import type { AttentionService } from '../attention/service';
 import type { HeadsUp } from '../attention/heads-up';
 import type { CoreOpCaller } from '../core/ops';
-import { LOOKOUT_LIMITS } from '../../shared/composition';
+import { LOOKOUT_LIMITS } from '../../shared/lookouts';
 import type { SourcePollResult } from '../../shared/lookout-blocks';
 import { checkParams } from '../../shared/params-schema';
 import { checkQueryParams, QUERY_BLOCK_ID } from './blocks/query';
