@@ -20,6 +20,9 @@ export const ATTENTION_ACTION_POLICY: {
   readonly paramKeys: readonly string[];
 } = { views: [], paramKeys: [] };
 
+/** Limits on lookouts (standing requests the app checks and tells once). */
+export const LOOKOUT_LIMITS = { maxLive: 20 } as const;
+
 /** What the product decides about the Sources pages: source ids it manages
  *  elsewhere, and whether the list shows the get-started checklist. */
 export const SOURCES_POLICY: {

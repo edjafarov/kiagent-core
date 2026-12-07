@@ -1134,6 +1134,49 @@ describe('store', () => {
     expect(latest?.manifestVersion).toBe('1.0.0');
   });
 
+  it('resetAll clears the lookouts, their ledger and their bookkeeping', async () => {
+    const run = (sql: string) => db.run(sql);
+    await run(
+      `INSERT INTO lookouts(id, name, request, state, created_transport, active_version, created_at)
+       VALUES('lk', 'Watch', 'tell me', 'active', 'app', 1, 1)`,
+    );
+    await run(
+      `INSERT INTO lookout_versions(lookout_id, version, created_at, definition_json, description, blocks_json, egress_json)
+       VALUES('lk', 1, 1, '{}', 'd', '[]', '[]')`,
+    );
+    await run(
+      `INSERT INTO lookout_keys(lookout_id, key, status, first_seen_at) VALUES('lk', 'k', 'baseline', 1)`,
+    );
+    await run(
+      `INSERT INTO lookout_source_state(lookout_id, state_json) VALUES('lk', 'null')`,
+    );
+    await run(
+      `INSERT INTO lookout_firings(id, lookout_id, version, at, status, told, items_json, title)
+       VALUES('f', 'lk', 1, 1, 'told', 'push', '[]', 't')`,
+    );
+    await run(
+      `INSERT INTO lookout_runtime(lookout_id, next_run_at) VALUES('lk', 5)`,
+    );
+    await run(
+      `INSERT INTO lookout_runs(lookout_id, at, line) VALUES('lk', 1, 'x')`,
+    );
+    await store.maintenance.resetAll();
+    for (const table of [
+      'lookouts',
+      'lookout_versions',
+      'lookout_keys',
+      'lookout_source_state',
+      'lookout_firings',
+      'lookout_runtime',
+      'lookout_runs',
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      expect(await db.all(`SELECT count(*) AS n FROM ${table}`)).toEqual([
+        { n: 0 },
+      ]);
+    }
+  });
+
   it('S9 reset clears attention tables and notifies at deletion even when VACUUM fails', async () => {
     const item: AttentionItemWire = {
       id: 'kiagent.test:reset',

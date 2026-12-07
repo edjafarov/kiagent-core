@@ -80,6 +80,18 @@ import {
   type HeadsUpLimits,
 } from './attention/heads-up-limits';
 import { registerHeadsUpOp } from './attention/heads-up-op';
+import { createQueryBlock } from './lookouts/blocks/query';
+import { createEvaluator } from './lookouts/evaluate';
+import { createFreshness } from './lookouts/freshness';
+import { registerLookoutOps } from './lookouts/ops';
+import { createLookoutPassClient } from './lookouts/pass-client';
+import { createBlockRegistry, type BlockRegistry } from './lookouts/registry';
+import { createLookoutRunner, jobsRole } from './lookouts/runner';
+import {
+  createLookoutsService,
+  type LookoutsService,
+} from './lookouts/service';
+import { createLookoutStoreClient } from './lookouts/store-client';
 import { wireAttentionPush } from './attention/push';
 import {
   createAttentionService,
@@ -220,6 +232,11 @@ export interface RuntimeHandles {
   headsUpLimits: HeadsUpLimits;
   /** Named core operations, run on the leader; features register handlers. */
   coreOps: CoreOps;
+  /** Standing requests the app checks and tells once (preview, create,
+   *  manage, list). */
+  lookouts: LookoutsService;
+  /** The blocks a lookout can watch; extensions' blocks are added to it. */
+  lookoutBlocks: BlockRegistry;
   mcp: McpServerHandle;
   activity: ActivityLog;
   refreshWaiting(): Promise<void>;
@@ -285,6 +302,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
   let stopActivityWatch: (() => void) | null = null;
   let stopOutboxScheduler: (() => void) | null = null;
   let stopProcessing: (() => void) | null = null;
+  let stopLookouts: (() => Promise<void>) | null = null;
   let processingTick: ReturnType<typeof setInterval> | undefined;
   // The shared-folders service holds chokidar (fsevents) watchers. Left open at
   // quit they deadlock Node's teardown on macOS (fse_instance_destroy waits on a
@@ -312,6 +330,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       stopActivityWatch,
       stopOutboxScheduler,
       stopProcessing,
+      stopLookouts,
       bundledProviders,
       mcp,
       extensionsPlatform,
@@ -323,6 +342,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
     stopActivityWatch = null;
     stopOutboxScheduler = null;
     stopProcessing = null;
+    stopLookouts = null;
     bundledProviders = null;
     mcp = null;
     extensionsPlatform = null;
@@ -333,6 +353,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
     held.stopActivityWatch?.();
     held.stopOutboxScheduler?.();
     held.stopProcessing?.();
+    // Before attention and the database go: a pass in flight tells through them.
+    await held.stopLookouts?.().catch(() => {});
     await held.bundledProviders?.localLlm.dispose().catch(() => {});
     await held.bundledProviders?.localAsr.dispose().catch(() => {});
     await held.mcp?.stop().catch(() => {});
@@ -880,6 +902,70 @@ export function createRuntime(host: RuntimeHost): Runtime {
       prefs: p.prefs,
       now: Date.now,
     });
+    // Lookouts: standing requests, checked on a schedule and told once. Where
+    // the database lives in the worker every read and write goes through the
+    // two clients; only the leading device evaluates.
+    const lookoutBlocks = createBlockRegistry();
+    const queryBlock = createQueryBlock({
+      exec: sqlRunner.exec,
+      freshness: createFreshness({
+        accounts: () => p.readsFor('other').accounts(),
+      }),
+    });
+    lookoutBlocks.registerCore(queryBlock.decl, (input) =>
+      queryBlock.poll(input),
+    );
+    const lookoutStore = createLookoutStoreClient(p.db, {
+      readOnly: () => p.sync.readOnly(),
+      now: Date.now,
+    });
+    const lookouts = createLookoutsService({
+      store: lookoutStore,
+      blocks: lookoutBlocks,
+      headsUp,
+      attention,
+      now: Date.now,
+      checksOn: () =>
+        p.sync.readOnly()
+          ? (p.sync.masterName() ?? 'the leading device')
+          : null,
+      log: (message) => p.logSink.log('lookouts', 'warn', message),
+    });
+    registerLookoutOps(coreOps, lookouts);
+    const lookoutRunner = createLookoutRunner({
+      store: lookoutStore,
+      evaluator: createEvaluator({
+        pass: createLookoutPassClient(p.db, {
+          readOnly: () => p.sync.readOnly(),
+          now: Date.now,
+        }),
+        blocks: lookoutBlocks,
+        headsUp,
+        emitFired: (fired) =>
+          extensions.emitPlatformEvent('lookouts.fired', fired),
+        now: Date.now,
+        log: (message) => p.logSink.log('lookouts', 'warn', message),
+      }),
+      blocks: lookoutBlocks,
+      service: lookouts,
+      role: jobsRole(p.sync),
+      power: {
+        parked: () => p.scheduler.parked(),
+        onChange: (fn) => p.scheduler.onParked(() => fn()),
+      },
+      onResume: host.onResume,
+      onCommit: (fn) => p.store.onCommit(fn),
+      now: Date.now,
+      log: (level, message) => p.logSink.log('lookouts', level, message),
+    });
+    stopLookouts = async () => {
+      await lookoutRunner.stop();
+      await lookouts.stop();
+    };
+    const startLookouts = (): void => {
+      lookouts.start();
+      lookoutRunner.start();
+    };
     const extensions = createExtensionPlatform({
       sync: p.sync,
       power: {
@@ -1267,6 +1353,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
             },
           ),
       });
+      // The platform is up: lookouts may now check, and tell.
+      startLookouts();
       if (finishedReset) {
         const nameOf = (id: string) =>
           extensions.snapshot().find((e) => e.id === id)?.name ?? id;
@@ -1295,6 +1383,8 @@ export function createRuntime(host: RuntimeHost): Runtime {
       headsUp,
       headsUpLimits,
       coreOps,
+      lookouts,
+      lookoutBlocks,
       mcp: mcpServer,
       activity: act,
       refreshWaiting: () => processingStatus.refreshWaiting(),

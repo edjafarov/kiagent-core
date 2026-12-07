@@ -16,6 +16,8 @@ import { ATTENTION_ACTION_POLICY } from '@main/attention/action-policy';
 import { createAttentionTx } from '@main/attention/attention-tx';
 import { createLookoutPass } from '@main/lookouts/pass';
 import { lookoutPassProcs } from '@main/lookouts/pass-client';
+import { createLookoutStore } from '@main/lookouts/store';
+import { lookoutStoreProcs } from '@main/lookouts/store-client';
 import {
   createWriteTx,
   type AccountWriteOp,
@@ -183,9 +185,20 @@ async function runSyncRole(): Promise<void> {
     // Lookout passes: three transactions that decide and write where the
     // connection is. A read-only copy refuses them (SyncReadOnly travels back
     // as data).
-    const lookoutProcs = lookoutPassProcs(
-      createLookoutPass(db._conn!, { readOnly: copyIsReadOnly, now: Date.now }),
-    );
+    const lookoutProcs = {
+      ...lookoutPassProcs(
+        createLookoutPass(db._conn!, {
+          readOnly: copyIsReadOnly,
+          now: Date.now,
+        }),
+      ),
+      ...lookoutStoreProcs(
+        createLookoutStore(db._conn!, {
+          readOnly: copyIsReadOnly,
+          now: Date.now,
+        }),
+      ),
+    };
     const pluginConnections = new Map<
       string,
       Awaited<ReturnType<typeof openPluginConnection>>

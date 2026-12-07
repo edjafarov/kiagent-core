@@ -39,6 +39,32 @@ export interface KeyChange {
   firedAt?: number | null;
 }
 
+/** A draft that was not activated within this long is gone. */
+export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export type ActivateResult =
+  | { ok: true; lookout: Lookout; activated: boolean }
+  | { ok: false; reason: 'expired' | 'full' };
+
+export type ManageAction = 'pause' | 'resume' | 'stop' | 'delete';
+
+export type ManageResult =
+  | { ok: true; lookout: Lookout; wasBroken: boolean }
+  | { ok: false; reason: string };
+
+export interface LookoutOverviewRow extends Lookout {
+  description: string;
+  lastResult: string | null;
+  lastToldAt: number | null;
+}
+
+export interface LookoutDetailRow {
+  lookout: Lookout;
+  version: LookoutVersion | null;
+  firings: LookoutFiring[];
+  runtime: LookoutRuntime | null;
+}
+
 export interface LookoutStore {
   saveDraft(input: {
     id: string;
@@ -49,6 +75,34 @@ export interface LookoutStore {
     version: Omit<LookoutVersion, 'lookoutId' | 'version' | 'createdAt'>;
   }): Lookout;
   activate(lookoutId: string, version: number): void;
+  /** Activates a draft in ONE transaction: it must exist and be younger than
+   *  `DRAFT_TTL_MS`, fewer than `max` lookouts may be live, and an
+   *  already-active one is returned as it is. */
+  activateDraft(
+    draftId: string,
+    opts: { max: number; now: number },
+  ): ActivateResult;
+  /** pause / resume / stop / delete in ONE transaction, with the rules of each. */
+  manage(id: string, action: ManageAction, now: number): ManageResult;
+  /** Every listed lookout with what the list shows. */
+  overview(): LookoutOverviewRow[];
+  detail(id: string, firingLimit: number): LookoutDetailRow | null;
+  /** Active lookouts whose time has come, earliest first, with their cadence. */
+  due(now: number): { id: string; everyMin: number }[];
+  /** Active lookouts and the block each one's source uses. */
+  activeSources(): { id: string; block: string }[];
+  /** Ends active, paused or broken lookouts whose end time has passed. */
+  expireEnded(now: number): string[];
+  /** The bookkeeping after one pass, in one transaction. */
+  recordRun(
+    id: string,
+    run: {
+      nextRunAt: number;
+      lastCheckAt: number;
+      lastResult: string;
+      line: string;
+    },
+  ): void;
   get(id: string): Lookout | null;
   list(): Lookout[];
   version(lookoutId: string, version: number): LookoutVersion | null;
@@ -204,6 +258,192 @@ export function createLookoutStore(
         version,
         lookoutId,
       );
+    },
+
+    activateDraft(draftId, { max, now }) {
+      writable('activate a lookout');
+      return db.transaction((): ActivateResult => {
+        const row = getRow(draftId);
+        if (!row || row.deleted_at !== null) {
+          return { ok: false, reason: 'expired' };
+        }
+        if (row.active_version !== null) {
+          return { ok: true, lookout: toLookout(row), activated: false };
+        }
+        if (row.created_at < now - DRAFT_TTL_MS) {
+          return { ok: false, reason: 'expired' };
+        }
+        if (store.countLive() >= max) return { ok: false, reason: 'full' };
+        db.prepare(`UPDATE lookouts SET active_version = 1 WHERE id = ?`).run(
+          draftId,
+        );
+        return {
+          ok: true,
+          lookout: toLookout(getRow(draftId) as LookoutRow),
+          activated: true,
+        };
+      })();
+    },
+
+    manage(id, action, now) {
+      writable('change a lookout');
+      return db.transaction((): ManageResult => {
+        const row = getRow(id);
+        const none = {
+          ok: false,
+          reason: 'There is no such lookout.',
+        } as const;
+        if (!row || row.active_version === null) return none;
+        if (row.deleted_at !== null && action !== 'delete') return none;
+        const wasBroken = row.state === 'broken';
+        const done = (): ManageResult => ({
+          ok: true,
+          lookout: toLookout(getRow(id) as LookoutRow),
+          wasBroken,
+        });
+        if (action === 'delete') {
+          if (row.deleted_at === null) {
+            db.prepare(`UPDATE lookouts SET deleted_at = ? WHERE id = ?`).run(
+              now,
+              id,
+            );
+          }
+          return done();
+        }
+        if (action === 'pause') {
+          if (row.state !== 'active') {
+            return {
+              ok: false,
+              reason: `It is ${row.state}, so it cannot be paused.`,
+            };
+          }
+          store.setState(id, 'paused');
+          return done();
+        }
+        if (action === 'resume') {
+          if (row.state !== 'paused' && row.state !== 'broken') {
+            return {
+              ok: false,
+              reason: 'Only a paused or broken lookout can be resumed.',
+            };
+          }
+          store.setState(id, 'active');
+          store.setRuntime(id, { errors: 0, nextRunAt: now });
+          return done();
+        }
+        if (row.state !== 'stopped')
+          store.setState(id, 'stopped', 'Stopped by you');
+        return done();
+      })();
+    },
+
+    overview() {
+      return (
+        db
+          .prepare(
+            `SELECT l.*, COALESCE(v.description, '') AS description,
+                    r.last_result AS last_result,
+                    (SELECT MAX(f.at) FROM lookout_firings f
+                      WHERE f.lookout_id = l.id AND f.status = 'told') AS last_told_at
+               FROM lookouts l
+               LEFT JOIN lookout_versions v
+                 ON v.lookout_id = l.id AND v.version = l.active_version
+               LEFT JOIN lookout_runtime r ON r.lookout_id = l.id
+              WHERE ${LISTED.replace(/\b(active_version|deleted_at)\b/g, 'l.$1')}
+              ORDER BY l.created_at, l.id`,
+          )
+          .all() as (LookoutRow & {
+          description: string;
+          last_result: string | null;
+          last_told_at: number | null;
+        })[]
+      ).map((r) => ({
+        ...toLookout(r),
+        description: r.description,
+        lastResult: r.last_result,
+        lastToldAt: r.last_told_at,
+      }));
+    },
+
+    detail(id, firingLimit) {
+      const lookout = store.get(id);
+      if (!lookout) return null;
+      return {
+        lookout,
+        version: store.version(id, lookout.activeVersion ?? 1),
+        firings: store.firings(id, firingLimit),
+        runtime: store.runtime(id),
+      };
+    },
+
+    due(now) {
+      return (
+        db
+          .prepare(
+            `SELECT l.id, v.definition_json FROM lookouts l
+               JOIN lookout_versions v
+                 ON v.lookout_id = l.id AND v.version = l.active_version
+               LEFT JOIN lookout_runtime r ON r.lookout_id = l.id
+              WHERE l.deleted_at IS NULL AND l.state = 'active'
+                AND COALESCE(r.next_run_at, ?) <= ?
+              ORDER BY COALESCE(r.next_run_at, ?), l.id`,
+          )
+          .all(now, now, now) as { id: string; definition_json: string }[]
+      ).map((r) => ({
+        id: r.id,
+        everyMin: (JSON.parse(r.definition_json) as LookoutDefinition).when
+          .everyMin,
+      }));
+    },
+
+    activeSources() {
+      return (
+        db
+          .prepare(
+            `SELECT l.id, v.definition_json FROM lookouts l
+               JOIN lookout_versions v
+                 ON v.lookout_id = l.id AND v.version = l.active_version
+              WHERE l.deleted_at IS NULL AND l.state = 'active'
+              ORDER BY l.created_at, l.id`,
+          )
+          .all() as { id: string; definition_json: string }[]
+      ).map((r) => ({
+        id: r.id,
+        block: (JSON.parse(r.definition_json) as LookoutDefinition).source
+          .block,
+      }));
+    },
+
+    expireEnded(now) {
+      writable('expire lookouts');
+      return db.transaction(() => {
+        const ids = (
+          db
+            .prepare(
+              `SELECT id FROM lookouts
+                WHERE ${LISTED} AND state IN ('active', 'paused', 'broken')
+                  AND end_at IS NOT NULL AND end_at <= ?
+                ORDER BY created_at, id`,
+            )
+            .all(now) as { id: string }[]
+        ).map((r) => r.id);
+        for (const id of ids) {
+          store.setState(id, 'expired', 'It reached its end date');
+        }
+        return ids;
+      })();
+    },
+
+    recordRun(id, run) {
+      writable('log a lookout run');
+      db.transaction(() => {
+        store.setRuntime(id, {
+          nextRunAt: run.nextRunAt,
+          lastCheckAt: run.lastCheckAt,
+          lastResult: run.lastResult,
+        });
+        store.logRun(id, run.line);
+      })();
     },
 
     get(id) {
@@ -479,9 +719,10 @@ export function createLookoutStore(
     prune({ firingsBefore, runsBefore, draftsBefore }) {
       writable('prune lookouts');
       db.transaction(() => {
-        db.prepare(`DELETE FROM lookout_firings WHERE at < ?`).run(
-          firingsBefore,
-        );
+        // A pending firing is a told-once promise `recover` still has to keep.
+        db.prepare(
+          `DELETE FROM lookout_firings WHERE at < ? AND status != 'pending'`,
+        ).run(firingsBefore);
         db.prepare(`DELETE FROM lookout_runs WHERE at < ?`).run(runsBefore);
         const where = `active_version IS NULL AND created_at < ?`;
         db.prepare(

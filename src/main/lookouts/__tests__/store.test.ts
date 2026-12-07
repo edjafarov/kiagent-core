@@ -272,6 +272,7 @@ describe('lookout store', () => {
       keyChanges: [],
       firing: { ...firing('old'), at: 100 },
     });
+    store.finishFiring('old', { status: 'told' });
     store.commitPass({
       lookoutId: 'lk1',
       keyChanges: [],
@@ -341,5 +342,245 @@ describe('lookout store', () => {
     expect(store.firings('lk1', 5)).toEqual([]);
     expect(store.runtime('lk1')).toBeNull();
     expect(store.version('lk1', 1)?.description).toBe('no reply in five days');
+  });
+  it('prune never removes a pending firing, however old', () => {
+    const { store } = open();
+    draft(store);
+    store.commitPass({
+      lookoutId: 'lk1',
+      keyChanges: [],
+      firing: { ...firing('stuck'), at: 100 },
+    });
+    store.commitPass({
+      lookoutId: 'lk1',
+      keyChanges: [],
+      firing: { ...firing('done'), at: 100 },
+    });
+    store.finishFiring('done', { status: 'told' });
+    store.prune({ firingsBefore: 500, runsBefore: 0, draftsBefore: 0 });
+    expect(store.firings('lk1', 10).map((f) => f.id)).toEqual(['stuck']);
+  });
+
+  describe('activateDraft', () => {
+    it('activates a fresh draft in one step and returns an active one as it is', () => {
+      const { store } = open();
+      draft(store);
+      const first = store.activateDraft('lk1', { max: 20, now });
+      expect(first).toMatchObject({ ok: true, activated: true });
+      expect(store.get('lk1')?.activeVersion).toBe(1);
+      expect(store.activateDraft('lk1', { max: 20, now })).toMatchObject({
+        ok: true,
+        activated: false,
+      });
+    });
+
+    it('refuses an unknown, a deleted or an expired draft', () => {
+      const { store } = open();
+      expect(store.activateDraft('ghost', { max: 20, now })).toEqual({
+        ok: false,
+        reason: 'expired',
+      });
+      draft(store);
+      now = T0 + 24 * HOUR + 1;
+      expect(store.activateDraft('lk1', { max: 20, now })).toEqual({
+        ok: false,
+        reason: 'expired',
+      });
+      expect(store.get('lk1')?.activeVersion).toBeNull();
+    });
+
+    it('refuses when max lookouts are live, counting broken ones and not stopped ones', () => {
+      const { store } = open();
+      for (const id of ['a', 'b', 'c']) draft(store, id);
+      expect(store.activateDraft('a', { max: 2, now }).ok).toBe(true);
+      expect(store.activateDraft('b', { max: 2, now }).ok).toBe(true);
+      expect(store.activateDraft('c', { max: 2, now })).toEqual({
+        ok: false,
+        reason: 'full',
+      });
+      store.setState('a', 'stopped');
+      expect(store.activateDraft('c', { max: 2, now }).ok).toBe(true);
+    });
+
+    it('is refused on a read-only copy', () => {
+      const { store } = open();
+      draft(store);
+      readOnly = true;
+      expect(() => store.activateDraft('lk1', { max: 20, now })).toThrow(
+        SyncReadOnly,
+      );
+    });
+  });
+
+  describe('manage', () => {
+    const live = (store: LookoutStore, id = 'lk1') => {
+      draft(store, id);
+      store.activate(id, 1);
+    };
+
+    it('pause only from active; resume from paused or broken resets errors and marks due', () => {
+      const { store } = open();
+      live(store);
+      expect(store.manage('lk1', 'pause', now)).toMatchObject({
+        ok: true,
+        lookout: { state: 'paused' },
+      });
+      expect(store.manage('lk1', 'pause', now)).toEqual({
+        ok: false,
+        reason: 'It is paused, so it cannot be paused.',
+      });
+      store.setRuntime('lk1', { errors: 3, nextRunAt: T0 + 9 * HOUR });
+      now = T0 + 5;
+      expect(store.manage('lk1', 'resume', now)).toMatchObject({
+        ok: true,
+        wasBroken: false,
+        lookout: { state: 'active', stateReason: null },
+      });
+      expect(store.runtime('lk1')).toMatchObject({
+        errors: 0,
+        nextRunAt: T0 + 5,
+      });
+      store.setState('lk1', 'broken', 'it failed');
+      expect(store.manage('lk1', 'resume', now)).toMatchObject({
+        ok: true,
+        wasBroken: true,
+        lookout: { state: 'active' },
+      });
+      expect(store.manage('lk1', 'resume', now)).toEqual({
+        ok: false,
+        reason: 'Only a paused or broken lookout can be resumed.',
+      });
+    });
+
+    it('stop works from any state, delete hides it, nothing else works on a deleted one', () => {
+      const { store } = open();
+      live(store);
+      store.setState('lk1', 'broken', 'it failed');
+      expect(store.manage('lk1', 'stop', now)).toMatchObject({
+        ok: true,
+        lookout: { state: 'stopped', stateReason: 'Stopped by you' },
+      });
+      expect(store.manage('lk1', 'delete', now)).toMatchObject({
+        ok: true,
+        lookout: { deletedAt: T0 },
+      });
+      expect(store.list()).toEqual([]);
+      expect(store.manage('lk1', 'delete', now).ok).toBe(true);
+      expect(store.manage('lk1', 'resume', now)).toEqual({
+        ok: false,
+        reason: 'There is no such lookout.',
+      });
+      expect(store.manage('ghost', 'stop', now)).toEqual({
+        ok: false,
+        reason: 'There is no such lookout.',
+      });
+    });
+  });
+
+  it('lists the overview with description, last result and when it last told', () => {
+    const { store } = open();
+    draft(store, 'a');
+    store.activate('a', 1);
+    draft(store, 'b');
+    store.activate('b', 1);
+    store.setRuntime('a', { lastResult: 'nothing new' });
+    store.commitPass({
+      lookoutId: 'a',
+      keyChanges: [],
+      firing: { ...firing('f1'), lookoutId: 'a', at: T0 + 10 },
+    });
+    store.finishFiring('f1', { status: 'told' });
+    store.commitPass({
+      lookoutId: 'a',
+      keyChanges: [],
+      firing: { ...firing('f2'), lookoutId: 'a', at: T0 + 20 },
+    });
+    expect(
+      store
+        .overview()
+        .map((o) => [o.id, o.description, o.lastResult, o.lastToldAt]),
+    ).toEqual([
+      ['a', 'no reply in five days', 'nothing new', T0 + 10],
+      ['b', 'no reply in five days', null, null],
+    ]);
+  });
+
+  it('answers the due ones in order, the active sources, and expires ended lookouts', () => {
+    const { store } = open();
+    for (const id of ['a', 'b', 'c']) {
+      draft(store, id);
+      store.activate(id, 1);
+    }
+    store.setRuntime('a', { nextRunAt: T0 + HOUR });
+    store.setRuntime('b', { nextRunAt: T0 - 5 });
+    expect(store.due(T0)).toEqual([
+      { id: 'b', everyMin: 60 },
+      { id: 'c', everyMin: 60 },
+    ]);
+    expect(store.activeSources()).toEqual([
+      { id: 'a', block: 'mail.thread' },
+      { id: 'b', block: 'mail.thread' },
+      { id: 'c', block: 'mail.thread' },
+    ]);
+    store.saveDraft({
+      id: 'ends',
+      name: 'Ends',
+      request: 'r',
+      createdBy: { client: null, transport: 'app' },
+      endAt: T0 + 100,
+      version,
+    });
+    store.activate('ends', 1);
+    expect(store.expireEnded(T0 + 99)).toEqual([]);
+    expect(store.expireEnded(T0 + 100)).toEqual(['ends']);
+    expect(store.get('ends')).toMatchObject({
+      state: 'expired',
+      stateReason: 'It reached its end date',
+    });
+  });
+
+  it('records a run: next time, last check, last result and the log line together', () => {
+    const { store } = open();
+    draft(store);
+    store.activate('lk1', 1);
+    store.recordRun('lk1', {
+      nextRunAt: T0 + 60_000,
+      lastCheckAt: T0,
+      lastResult: 'nothing new',
+      line: 'nothing new',
+    });
+    expect(store.runtime('lk1')).toEqual({
+      nextRunAt: T0 + 60_000,
+      lastCheckAt: T0,
+      lastResult: 'nothing new',
+      errors: 0,
+    });
+    expect(store.runs('lk1', 5)).toEqual([{ at: T0, line: 'nothing new' }]);
+    readOnly = true;
+    expect(() =>
+      store.recordRun('lk1', {
+        nextRunAt: 1,
+        lastCheckAt: 1,
+        lastResult: 'x',
+        line: 'x',
+      }),
+    ).toThrow(SyncReadOnly);
+  });
+
+  it('gives the detail of one lookout, with its active version, firings and bookkeeping', () => {
+    const { store } = open();
+    draft(store);
+    store.activate('lk1', 1);
+    store.commitPass({
+      lookoutId: 'lk1',
+      keyChanges: [],
+      firing: firing('f1'),
+    });
+    const d = store.detail('lk1', 10);
+    expect(d?.lookout.id).toBe('lk1');
+    expect(d?.version?.description).toBe('no reply in five days');
+    expect(d?.firings.map((f) => f.id)).toEqual(['f1']);
+    expect(d?.runtime).toBeNull();
+    expect(store.detail('ghost', 10)).toBeNull();
   });
 });

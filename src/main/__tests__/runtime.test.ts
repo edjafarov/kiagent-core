@@ -217,6 +217,55 @@ describe('createRuntime', () => {
     expect(planeOf.get(extDeps[0].reads as object)).toBe('extension');
   });
 
+  it('hands out the lookouts service with the core query block and its operations, and a created lookout is checked once the platform is up', async () => {
+    sqlRunner.exec.mockResolvedValue({ rows: [], truncated: false });
+    rt = createRuntime(headlessHost(dir).host);
+    const h = await rt.ready;
+    expect(h.lookoutBlocks.block('core/query')?.owner).toBe('core');
+    const app = { client: null, transport: 'app' } as const;
+    await expect(h.coreOps.run('lookouts.list', {}, app)).resolves.toEqual([]);
+    const catalog = (await h.coreOps.run('lookouts.catalog', {}, app)) as {
+      blocks: { id: string }[];
+    };
+    expect(catalog.blocks.map((b) => b.id)).toEqual(['core/query']);
+
+    const previewed = (await h.coreOps.run(
+      'lookouts.preview',
+      {
+        request: 'tell me about new rows',
+        definition: {
+          source: {
+            block: 'core/query',
+            params: { sql: "SELECT 'k' AS key", dependsOn: ['none'] },
+          },
+          when: { fire: 'once', baseline: 'ignore_existing', everyMin: 60 },
+          steps: [],
+          endings: [],
+          tell: { notify: 'quiet', capPerDay: 3 },
+        },
+      },
+      app,
+    )) as { problems: string[]; draftId: string };
+    expect(previewed.problems).toEqual([]);
+    await h.coreOps.run('lookouts.create', { draftId: previewed.draftId }, app);
+
+    await rt.start({ afterInProcessExtensions: async () => {} });
+    const checked = async (): Promise<boolean> =>
+      (await h.lookouts.get(previewed.draftId))?.check !== undefined &&
+      (
+        (await h.lookouts.get(previewed.draftId))?.check as {
+          lastAt: number | null;
+        }
+      ).lastAt !== null;
+    for (let i = 0; i < 200 && !(await checked()); i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => {
+        setTimeout(r, 10);
+      });
+    }
+    expect(await checked()).toBe(true);
+  });
+
   it('stop() while the services are still being built ends construction and shuts down what was acquired', async () => {
     let release = (): void => {};
     gate.hold = new Promise((r) => {

@@ -1,0 +1,839 @@
+/** @jest-environment node */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import Database from 'better-sqlite3';
+
+import { openDb, type AppDb } from '../../db/app-db';
+import { createHeadsUp, type HeadsUp } from '../../attention/heads-up';
+import { createAttentionService } from '../../attention/service';
+import { createCoreOps, type CoreOps } from '../../core/ops';
+import { SyncReadOnly } from '../../core/sync/role';
+import { migrate } from '../../core/store/schema';
+import type {
+  LookoutBlockDecl,
+  SourcePollInput,
+  SourcePollResult,
+} from '../../../shared/lookout-blocks';
+import { registerLookoutOps } from '../ops';
+import { createBlockRegistry } from '../registry';
+import { createLookoutsService, type LookoutsService } from '../service';
+import { createLookoutStore, type LookoutStore } from '../store';
+import {
+  createLookoutStoreClient,
+  type LookoutStoreClient,
+} from '../store-client';
+import type { LookoutDefinition, LookoutItem } from '../types';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const T0 = Date.parse('2026-12-07T08:00:00.000Z');
+
+const decl: LookoutBlockDecl = {
+  id: 'core/test',
+  role: 'source',
+  title: 'Test source',
+  description: 'A source the test controls',
+  params: {
+    type: 'object',
+    properties: { q: { type: 'string' } },
+    required: ['q'],
+  },
+  summary: 'Watches {{q}}',
+  egress: null,
+  cost: 'cheap',
+  minEveryMin: 5,
+};
+
+const item = (key: string): LookoutItem => ({ key, data: {} });
+
+const definition = (
+  over: {
+    when?: Partial<LookoutDefinition['when']>;
+    tell?: Partial<LookoutDefinition['tell']>;
+    params?: Record<string, unknown>;
+    block?: string;
+  } = {},
+): LookoutDefinition => ({
+  source: {
+    block: over.block ?? 'core/test',
+    params: over.params ?? { q: 'x' },
+  },
+  when: {
+    fire: 'once',
+    baseline: 'ignore_existing',
+    everyMin: 15,
+    ...over.when,
+  },
+  steps: [],
+  endings: [],
+  tell: { notify: 'push', capPerDay: 5, ...over.tell },
+});
+
+const AI = { client: 'Claude Desktop', transport: 'remote' } as const;
+const APP = { client: null, transport: 'app' } as const;
+
+describe('lookouts service', () => {
+  let dir: string;
+  let appDb: AppDb;
+  let db: Database.Database;
+  let store: LookoutStore;
+  let client: LookoutStoreClient;
+  let now: number;
+  let opSeq: number;
+  let answer: SourcePollResult | Error | 'never';
+  let polls: SourcePollInput[];
+  let attention: ReturnType<typeof createAttentionService>;
+  let headsUp: HeadsUp;
+  let registry: ReturnType<typeof createBlockRegistry>;
+  let service: LookoutsService;
+  let ops: CoreOps;
+  let timers: (() => void)[];
+  const emitted: unknown[] = [];
+
+  const ok = (...keys: string[]): SourcePollResult => ({
+    status: 'ok',
+    items: keys.map(item),
+  });
+
+  const build = (
+    c: LookoutStoreClient,
+    over: { maxLive?: number; checksOn?: () => string | null } = {},
+  ) =>
+    createLookoutsService({
+      store: c,
+      blocks: registry,
+      headsUp,
+      attention,
+      now: () => now,
+      checksOn: over.checksOn ?? (() => null),
+      limits: { maxLive: over.maxLive ?? 20 },
+      after: (fn) => {
+        timers.push(fn);
+        return () => {
+          const i = timers.indexOf(fn);
+          if (i >= 0) timers.splice(i, 1);
+        };
+      },
+    });
+
+  /** What the op layer does for a call: the same caller, a fresh op id. */
+  const ctx = (caller: {
+    client: string | null;
+    transport: 'app' | 'remote';
+  }) => {
+    opSeq += 1;
+    return { ...caller, opId: `op${opSeq}` };
+  };
+  const ids = async () => (await attention.list()).map((i) => i.id);
+
+  beforeEach(async () => {
+    now = T0;
+    opSeq = 0;
+    answer = ok();
+    polls = [];
+    timers = [];
+    emitted.length = 0;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lookouts-service-'));
+    appDb = await openDb(path.join(dir, 'attention.db'));
+    attention = createAttentionService({
+      db: appDb,
+      onChanged: jest.fn(),
+      policy: { views: ['lookouts'], paramKeys: ['lookoutId', 'firingId'] },
+    });
+    headsUp = createHeadsUp({
+      attention,
+      showDesktop: jest.fn(),
+      emit: (e, p) => emitted.push({ e, p }),
+      now: () => now,
+    });
+    db = new Database(':memory:');
+    migrate(db);
+    store = createLookoutStore(db, { readOnly: () => false, now: () => now });
+    client = createLookoutStoreClient({ _conn: db }, { now: () => now });
+    registry = createBlockRegistry();
+    registry.registerCore(decl, async (input) => {
+      polls.push(input);
+      if (answer === 'never') return new Promise<never>(() => {});
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    registry.setExtension(
+      'ext',
+      { title: 'Example', hasNet: false },
+      [],
+      [
+        {
+          id: 'ext/watch',
+          title: 'Watch a thing',
+          description: 'Watches a thing',
+          params: {
+            type: 'object',
+            properties: { q: { type: 'string' } },
+            required: ['q'],
+          },
+          definition: {
+            source: { block: 'core/test', params: { q: '{{q}}' } },
+            when: { fire: 'once', baseline: 'include_existing', everyMin: 30 },
+            steps: [],
+            endings: [],
+            tell: { notify: 'quiet', capPerDay: 3 },
+          },
+        },
+      ],
+      async () => ({}),
+    );
+    service = build(client);
+    ops = createCoreOps({
+      readOnly: () => false,
+      forward: async () => ({ ok: false, code: 'no-master', message: 'x' }),
+      masterName: () => null,
+    });
+    registerLookoutOps(ops, service);
+  });
+
+  afterEach(async () => {
+    await service.stop();
+    await attention.dispose();
+    await appDb.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('preview', () => {
+    it('a recipe preview returns the rendered description, a sample and a draft id', async () => {
+      answer = ok('a', 'b', 'c', 'd', 'e', 'f', 'g');
+      const r = await service.preview(
+        {
+          request: 'watch my thing',
+          recipe: 'ext/watch',
+          params: { q: 'rent' },
+        },
+        ctx(AI),
+      );
+      expect(r).toEqual({
+        problems: [],
+        draftId: 'op1',
+        name: 'Watch a thing',
+        description:
+          'Watches rent. Checks every 30 minutes. Tells you once, quietly on Home.',
+        egress: [],
+        sample: {
+          count: 7,
+          items: ['a', 'b', 'c', 'd', 'e'].map(item),
+          note: 'these will be told',
+        },
+      });
+      expect(polls).toEqual([
+        {
+          params: { q: 'rent' },
+          everyMin: 30,
+          now: T0,
+          lookoutStartedAt: T0,
+          state: null,
+        },
+      ]);
+      expect(store.get('op1')).toMatchObject({
+        name: 'Watch a thing',
+        request: 'watch my thing',
+        activeVersion: null,
+        createdBy: { client: 'Claude Desktop', transport: 'remote' },
+      });
+      expect(store.list()).toEqual([]);
+    });
+
+    it('an ignore_existing definition says the sample already exists and will not be told, and the name defaults to the request cut to 40', async () => {
+      answer = ok('a');
+      const request =
+        'tell me when the landlord answers about the broken heating';
+      const r = await service.preview(
+        { request, definition: definition() },
+        ctx(AI),
+      );
+      expect(r.name).toBe('tell me when the landlord answers about');
+      expect(r.sample).toEqual({
+        count: 1,
+        items: [item('a')],
+        note: 'these already exist and will not be told',
+      });
+    });
+
+    it('a sample touches nothing: no ledger, no keys, no source state, no heads-up', async () => {
+      answer = ok('a');
+      await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      expect(store.keys('op1')).toEqual([]);
+      expect(store.sourceState('op1')).toBeNull();
+      expect(store.runtime('op1')).toBeNull();
+      expect(await ids()).toEqual([]);
+    });
+
+    it('problems come back as sentences, in order, and no draft is saved', async () => {
+      const bad = definition({
+        when: { everyMin: 2 },
+        tell: { capPerDay: 25 },
+      });
+      const r = await service.preview(
+        { request: '', definition: bad },
+        ctx(AI),
+      );
+      expect(r).toEqual({
+        problems: [
+          'The request must be 1 to 500 characters.',
+          'everyMin must be at least 5 minutes for Test source.',
+          'capPerDay must be 1 to 20.',
+        ],
+      });
+      expect(store.get('op1')).toBeNull();
+      expect(polls).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a definition that is not an object',
+        'nope',
+        ['The definition must be an object.'],
+      ],
+      [
+        'fire other than once',
+        { ...definition(), when: { ...definition().when, fire: 'always' } },
+        ['when.fire must be "once".'],
+      ],
+      [
+        'steps',
+        { ...definition(), steps: [{ block: 'x' }] },
+        ['steps must be empty: this version has no steps.'],
+      ],
+      [
+        'endings',
+        { ...definition(), endings: [{ block: 'x' }] },
+        ['endings must be empty: this version has no endings.'],
+      ],
+      [
+        'an unknown block',
+        definition({ block: 'ext/nothing' }),
+        ['There is no block called "ext/nothing".'],
+      ],
+      ['bad source parameters', definition({ params: {} }), ['q is required']],
+      [
+        'everyMin over a day',
+        definition({ when: { everyMin: 1441 } }),
+        ['everyMin must be at most 1440 minutes (once a day).'],
+      ],
+      [
+        'an unknown key',
+        { ...definition(), extra: 1 },
+        ['The definition has a part it does not know: "extra".'],
+      ],
+      [
+        'a baseline that is neither choice',
+        definition({ when: { baseline: 'x' as never } }),
+        ['when.baseline must be "ignore_existing" or "include_existing".'],
+      ],
+    ])('refuses %s', async (_name, def, problems) => {
+      const r = await service.preview(
+        { request: 'r', definition: def },
+        ctx(AI),
+      );
+      expect(r).toEqual({ problems });
+    });
+
+    it('refuses an unknown recipe, recipe parameters that do not fit, and both or neither being given', async () => {
+      expect(
+        await service.preview(
+          { request: 'r', recipe: 'ext/none', params: {} },
+          ctx(AI),
+        ),
+      ).toEqual({ problems: ['There is no recipe called "ext/none".'] });
+      expect(
+        await service.preview(
+          { request: 'r', recipe: 'ext/watch', params: {} },
+          ctx(AI),
+        ),
+      ).toEqual({ problems: ['q is required'] });
+      expect(
+        await service.preview(
+          {
+            request: 'r',
+            recipe: 'ext/watch',
+            params: { q: 'x' },
+            definition: definition(),
+          } as never,
+          ctx(AI),
+        ),
+      ).toEqual({
+        problems: ['Give either a recipe or a definition, not both.'],
+      });
+      expect(await service.preview({ request: 'r' } as never, ctx(AI))).toEqual(
+        {
+          problems: ['Give a recipe with params, or a definition.'],
+        },
+      );
+    });
+
+    it('a core/query source without dependsOn is refused', async () => {
+      registry.registerCore(
+        {
+          ...decl,
+          id: 'core/query',
+          params: {
+            type: 'object',
+            properties: {
+              sql: { type: 'string' },
+              dependsOn: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['sql', 'dependsOn'],
+          },
+        },
+        async () => ok(),
+      );
+      const r = await service.preview(
+        {
+          request: 'r',
+          definition: definition({
+            block: 'core/query',
+            params: { sql: 'SELECT 1 AS key', dependsOn: [] },
+          }),
+        },
+        ctx(AI),
+      );
+      expect(r.problems).toEqual([
+        'core/query needs dependsOn: the accounts the answer depends on, or ["none"]',
+      ]);
+      expect(r.draftId).toBeUndefined();
+    });
+
+    it('polls with the 10 second limit; on time-out the sample is unavailable and the draft is still saved', async () => {
+      answer = 'never';
+      const pending = service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      await waitFor(() => timers.length === 1);
+      timers[0]();
+      const r = await pending;
+      expect(r.sample).toEqual({ unavailable: 'could not check in time' });
+      expect(r.draftId).toBe('op1');
+      expect(store.get('op1')?.activeVersion).toBeNull();
+    });
+
+    it('asks the timer for 10 seconds', async () => {
+      const asked: number[] = [];
+      const s = createLookoutsService({
+        store: client,
+        blocks: registry,
+        headsUp,
+        attention,
+        now: () => now,
+        checksOn: () => null,
+        after: (fn, ms) => {
+          asked.push(ms);
+          return () => undefined;
+        },
+      });
+      await s.preview({ request: 'r', definition: definition() }, ctx(AI));
+      expect(asked).toEqual([10_000]);
+    });
+
+    it('an unavailable source gives the note as the sample, and the draft is saved', async () => {
+      answer = { status: 'unavailable', reason: 'Gmail is still syncing' };
+      const r = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      expect(r.sample).toEqual({ unavailable: 'Gmail is still syncing' });
+      expect(r.draftId).toBe('op1');
+    });
+
+    it('a source that fails reports the failure as a problem and saves nothing', async () => {
+      answer = new Error('near "SELEC": syntax error');
+      const r = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      expect(r).toEqual({
+        problems: ['The check failed: near "SELEC": syntax error'],
+      });
+      expect(store.get('op1')).toBeNull();
+    });
+
+    it('a read-only device cannot save a draft', async () => {
+      const ro = createLookoutStoreClient(
+        { _conn: db },
+        { readOnly: () => true },
+      );
+      await expect(
+        build(ro).preview({ request: 'r', definition: definition() }, ctx(AI)),
+      ).rejects.toBeInstanceOf(SyncReadOnly);
+    });
+  });
+
+  describe('a preview made on a follower', () => {
+    it('can be activated at once: the lookout exists on the leader', async () => {
+      answer = ok('a');
+      const followerDb = new Database(':memory:');
+      migrate(followerDb);
+      const followerService = createLookoutsService({
+        store: createLookoutStoreClient(
+          { _conn: followerDb },
+          { readOnly: () => true },
+        ),
+        blocks: registry,
+        headsUp,
+        attention,
+        now: () => now,
+        checksOn: () => 'Desktop',
+      });
+      const followerOps = createCoreOps({
+        readOnly: () => true,
+        forward: async (req) => {
+          try {
+            return {
+              ok: true,
+              value: await ops.runForwarded(req.payload),
+            };
+          } catch (e) {
+            return {
+              ok: false,
+              code: 'handler',
+              message: e instanceof Error ? e.message : String(e),
+            };
+          }
+        },
+        masterName: () => 'Desktop',
+      });
+      registerLookoutOps(followerOps, followerService);
+
+      const previewed = (await followerOps.run(
+        'lookouts.preview',
+        { request: 'watch', definition: definition() },
+        AI,
+      )) as { draftId: string; problems: string[] };
+      expect(previewed.problems).toEqual([]);
+      const created = (await followerOps.run(
+        'lookouts.create',
+        { draftId: previewed.draftId },
+        AI,
+      )) as { id: string; state: string };
+      expect(created).toMatchObject({ id: previewed.draftId, state: 'active' });
+      expect(store.list().map((l) => l.id)).toEqual([previewed.draftId]);
+      expect(
+        followerDb.prepare('SELECT count(*) n FROM lookouts').get(),
+      ).toEqual({
+        n: 0,
+      });
+      followerDb.close();
+    });
+
+    it('lists and gets from its own copy and says where the checks run; a here op is never forwarded', async () => {
+      const forward = jest.fn(async () => ({
+        ok: false as const,
+        code: 'no-master' as const,
+        message: 'x',
+      }));
+      const followerOps = createCoreOps({
+        readOnly: () => true,
+        forward,
+        masterName: () => 'Desktop',
+      });
+      registerLookoutOps(
+        followerOps,
+        createLookoutsService({
+          store: client,
+          blocks: registry,
+          headsUp,
+          attention,
+          now: () => now,
+          checksOn: () => 'Desktop',
+        }),
+      );
+      const id = await makeLive();
+      await expect(followerOps.run('lookouts.list', {}, APP)).resolves.toEqual([
+        expect.objectContaining({ id }),
+      ]);
+      await expect(
+        followerOps.run('lookouts.get', { id }, APP),
+      ).resolves.toMatchObject({ check: { onDevice: 'Desktop' } });
+      expect(forward).not.toHaveBeenCalled();
+      await expect(
+        followerOps.run('lookouts.catalog', {}, APP),
+      ).rejects.toThrow('Desktop');
+      expect(forward).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  async function makeLive(
+    request = 'watch',
+    caller: { client: string | null; transport: 'app' | 'remote' } = APP,
+    def: LookoutDefinition = definition(),
+  ): Promise<string> {
+    const p = await service.preview({ request, definition: def }, ctx(caller));
+    if (!p.draftId) throw new Error(p.problems.join('; '));
+    await service.create(p.draftId, ctx(caller));
+    return p.draftId;
+  }
+
+  describe('create', () => {
+    it('activates the draft and returns the lookout; asking again returns it as it is', async () => {
+      const p = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(APP),
+      );
+      const l = await service.create(p.draftId as string, ctx(APP));
+      expect(l).toMatchObject({ id: 'op1', state: 'active', activeVersion: 1 });
+      await expect(service.create('op1', ctx(APP))).resolves.toEqual(l);
+    });
+
+    it('refuses an unknown or expired draft in words', async () => {
+      await expect(service.create('nope', ctx(AI))).rejects.toThrow(
+        'This preview has expired. Preview it again.',
+      );
+      const p = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      now = T0 + 24 * HOUR + 1;
+      await expect(
+        service.create(p.draftId as string, ctx(AI)),
+      ).rejects.toThrow('This preview has expired. Preview it again.');
+    });
+
+    it('the 21st live lookout is refused', async () => {
+      for (let i = 0; i < 20; i += 1) await makeLive(`r${i}`);
+      const p = await service.preview(
+        { request: 'one too many', definition: definition() },
+        ctx(APP),
+      );
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).rejects.toThrow('You have 20 lookouts. Stop one first.');
+      expect(store.countLive()).toBe(20);
+      // a stopped one makes room
+      await service.manage('op1', 'stop', ctx(APP));
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).resolves.toMatchObject({ state: 'active' });
+    });
+
+    it('create by an AI client adds one quiet item that opens it; create from the app adds none', async () => {
+      const long = `${'x'.repeat(200)}`;
+      const ai = await makeLive(long, AI);
+      const app = await makeLive('mine', APP);
+      const items = await attention.list();
+      expect(items.map((i) => i.id)).toEqual([`core.lookouts:added:${ai}`]);
+      const [added] = items;
+      expect(added).toMatchObject({
+        producer: 'core.lookouts',
+        title: `Claude Desktop added a lookout · ${'x'.repeat(40)}`,
+        detail: `"${'x'.repeat(158)}"`,
+        from: 'Claude Desktop',
+        actions: [
+          {
+            id: 'open',
+            label: 'Open',
+            target: { view: 'lookouts', params: { lookoutId: ai } },
+          },
+        ],
+      });
+      expect(emitted).toEqual([]);
+      expect(app).not.toBe(ai);
+    });
+
+    it('an AI client with no name is "An AI app" and a name with control characters is cleaned', async () => {
+      const a = await makeLive('r', { client: null, transport: 'remote' });
+      const b = await makeLive('r', {
+        client: 'Evil\nApp\u0007',
+        transport: 'remote',
+      });
+      const titles = (await attention.list()).map((i) => i.title).sort();
+      expect(titles).toEqual(
+        [
+          'Evil App added a lookout · r',
+          'An AI app added a lookout · r',
+        ].sort(),
+      );
+      expect(a).not.toBe(b);
+    });
+
+    it('asking again for an active lookout adds no second item', async () => {
+      const id = await makeLive('r', AI);
+      await service.create(id, ctx(AI));
+      expect(await ids()).toEqual([`core.lookouts:added:${id}`]);
+    });
+  });
+
+  describe('manage', () => {
+    it('pause stops checking, resume checks at once', async () => {
+      const id = await makeLive();
+      await service.manage(id, 'pause', ctx(APP));
+      expect(store.get(id)?.state).toBe('paused');
+      expect(store.earliestDue()).toBeNull();
+      now = T0 + 3 * HOUR;
+      const resumed = await service.manage(id, 'resume', ctx(APP));
+      expect(resumed.state).toBe('active');
+      expect(store.runtime(id)?.nextRunAt).toBe(now);
+      expect(store.earliestDue()).toBe(now);
+    });
+
+    it('resuming a broken lookout resolves its broken heads-up so a second break can tell again', async () => {
+      const id = await makeLive();
+      store.setState(id, 'broken', 'it failed');
+      await headsUp.add({
+        id: `core.lookouts:broken:${id}`,
+        producer: 'core.lookouts',
+        title: 'Lookout "x" stopped working',
+        detail: null,
+        from: 'Lookout: x',
+        notify: false,
+        expiresAt: null,
+      });
+      expect(await ids()).toEqual([`core.lookouts:broken:${id}`]);
+      await service.manage(id, 'resume', ctx(APP));
+      expect(await ids()).toEqual([]);
+      expect(store.runtime(id)?.errors).toBe(0);
+    });
+
+    it('delete removes it from the list and its open heads-ups stay', async () => {
+      const id = await makeLive();
+      await headsUp.add({
+        id: 'core.lookouts:f1',
+        producer: 'core.lookouts',
+        title: 'Something happened',
+        detail: null,
+        from: 'Lookout: x',
+        notify: false,
+        expiresAt: null,
+      });
+      await service.manage(id, 'delete', ctx(APP));
+      expect(await service.list()).toEqual([]);
+      expect(await service.get(id)).toBeNull();
+      expect(await ids()).toEqual(['core.lookouts:f1']);
+    });
+
+    it('says why it cannot, in words', async () => {
+      const id = await makeLive();
+      await expect(service.manage(id, 'resume', ctx(APP))).rejects.toThrow(
+        'Only a paused or broken lookout can be resumed.',
+      );
+      await expect(service.manage('ghost', 'stop', ctx(APP))).rejects.toThrow(
+        'There is no such lookout.',
+      );
+    });
+
+    it('tells listeners that something changed after a create and after a manage, not after a preview', async () => {
+      const seen = jest.fn();
+      const off = service.onChanged(seen);
+      const p = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(APP),
+      );
+      expect(seen).not.toHaveBeenCalled();
+      await service.create(p.draftId as string, ctx(APP));
+      expect(seen).toHaveBeenCalledTimes(1);
+      await service.manage('op1', 'pause', ctx(APP));
+      expect(seen).toHaveBeenCalledTimes(2);
+      off();
+      await service.manage('op1', 'resume', ctx(APP));
+      expect(seen).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('list and get', () => {
+    it('lists live lookouts with description, last result and when it last told', async () => {
+      const id = await makeLive('watch the rent', APP);
+      store.setRuntime(id, { lastResult: 'nothing new' });
+      expect(await service.list()).toEqual([
+        expect.objectContaining({
+          id,
+          name: 'watch the rent',
+          state: 'active',
+          description:
+            'Watches x. Checks every 15 minutes. Tells you once, on your phone and computer.',
+          lastResult: 'nothing new',
+          lastToldAt: null,
+        }),
+      ]);
+    });
+
+    it('gets the detail with version, firings and the check bookkeeping', async () => {
+      const id = await makeLive();
+      store.recordRun(id, {
+        nextRunAt: T0 + 15 * MIN,
+        lastCheckAt: T0,
+        lastResult: 'nothing new',
+        line: 'nothing new',
+      });
+      const d = await service.get(id);
+      expect(d?.lookout.id).toBe(id);
+      expect(d?.version?.version).toBe(1);
+      expect(d?.firings).toEqual([]);
+      expect(d?.check).toEqual({
+        lastAt: T0,
+        result: 'nothing new',
+        nextAt: T0 + 15 * MIN,
+      });
+      expect(await service.get('ghost')).toBeNull();
+    });
+
+    it('a draft is neither listed nor gettable', async () => {
+      await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(APP),
+      );
+      expect(await service.list()).toEqual([]);
+      expect(await service.get('op1')).toBeNull();
+    });
+  });
+
+  describe('the ops', () => {
+    it('lists the catalog with blocks and recipes', async () => {
+      const c = (await ops.run('lookouts.catalog', {}, APP)) as ReturnType<
+        LookoutsService['catalog']
+      >;
+      expect(c.blocks.map((b) => b.id)).toEqual(['core/test']);
+      expect(c.recipes.map((r) => r.id)).toEqual(['ext/watch']);
+    });
+
+    it('answers a repeated delivery of a preview once: one poll, one draft, the same answer', async () => {
+      answer = ok('a');
+      const delivery = {
+        op: 'lookouts.preview',
+        args: { request: 'r', definition: definition() },
+        opId: 'same-op',
+        client: 'Claude Desktop',
+        transport: 'remote',
+      };
+      const first = await ops.runForwarded(delivery);
+      const second = await ops.runForwarded(delivery);
+      expect(second).toEqual(first);
+      expect(polls).toHaveLength(1);
+      expect(store.get('same-op')).not.toBeNull();
+    });
+
+    it('refuses malformed op arguments with a sentence', async () => {
+      await expect(ops.run('lookouts.create', {}, AI)).rejects.toThrow(
+        'lookouts.create needs { draftId }.',
+      );
+      await expect(ops.run('lookouts.manage', { id: 'a' }, AI)).rejects.toThrow(
+        'lookouts.manage needs { id, action }, with action pause, resume, stop or delete.',
+      );
+      await expect(ops.run('lookouts.get', null, AI)).rejects.toThrow(
+        'lookouts.get needs { id }.',
+      );
+    });
+  });
+});
+
+/** Waits until `ok()`, by yielding to the event loop (no fixed delay). */
+async function waitFor(ok: () => boolean): Promise<void> {
+  for (let i = 0; i < 1000 && !ok(); i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise<void>((r) => {
+      setImmediate(r);
+    });
+  }
+  if (!ok()) throw new Error('condition never held');
+}

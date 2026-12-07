@@ -1,0 +1,565 @@
+/**
+ * The lookouts service: preview a standing request, make it live, manage it,
+ * list it. It runs on every device, but `preview`, `create` and `manage` are
+ * core operations that run on the leading device (see `ops.ts`); `list` and
+ * `get` read this device's own copy. All database work goes through the store
+ * client, so it works where the connection lives in the DB worker.
+ */
+import type { AttentionService } from '../attention/service';
+import type { HeadsUp } from '../attention/heads-up';
+import type { CoreOpCaller } from '../core/ops';
+import { LOOKOUT_LIMITS } from '../../shared/composition';
+import type { SourcePollResult } from '../../shared/lookout-blocks';
+import { checkParams } from '../../shared/params-schema';
+import { checkQueryParams, QUERY_BLOCK_ID } from './blocks/query';
+import { describeLookout, expandRecipe } from './describe';
+import { oneLine, TITLE_MAX, DETAIL_MAX, FROM_MAX } from './heads-up-text';
+import type { BlockRegistry } from './registry';
+import type { ManageAction } from './store';
+import type { LookoutStoreClient } from './store-client';
+import type {
+  Lookout,
+  LookoutDefinition,
+  LookoutFiring,
+  LookoutItem,
+  LookoutVersion,
+} from './types';
+
+export type PreviewInput = { request: string; name?: string } & (
+  | { recipe: string; params: Record<string, unknown> }
+  | { definition: unknown }
+);
+
+export interface PreviewResult {
+  problems: string[];
+  draftId?: string;
+  name?: string;
+  description?: string;
+  egress?: string[];
+  sample?:
+    | {
+        count: number;
+        items: LookoutItem[];
+        note: 'these already exist and will not be told' | 'these will be told';
+      }
+    | { unavailable: string };
+}
+
+export interface LookoutDetail {
+  lookout: Lookout;
+  version: LookoutVersion | null;
+  firings: LookoutFiring[];
+  check:
+    | { lastAt: number | null; result: string | null; nextAt: number | null }
+    | { onDevice: string };
+}
+
+export interface LookoutsService {
+  catalog(): ReturnType<BlockRegistry['catalog']>;
+  preview(
+    input: PreviewInput,
+    caller: CoreOpCaller & { opId: string },
+  ): Promise<PreviewResult>;
+  create(draftId: string, caller: CoreOpCaller): Promise<Lookout>;
+  manage(
+    id: string,
+    action: ManageAction,
+    caller: CoreOpCaller,
+  ): Promise<Lookout>;
+  list(): Promise<
+    (Lookout & {
+      description: string;
+      lastResult: string | null;
+      lastToldAt: number | null;
+    })[]
+  >;
+  get(id: string): Promise<LookoutDetail | null>;
+  onChanged(fn: () => void): () => void;
+  start(): void;
+  stop(): Promise<void>;
+}
+
+const REQUEST_MAX = 500;
+const NAME_MAX = 80;
+const DEFAULT_NAME_MAX = 40;
+const SAMPLE_ITEMS = 5;
+const MAX_EVERY_MIN = 1440;
+const CAP_MAX = 20;
+const PREVIEW_LIMIT_MS = 10_000;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const FIRING_LIMIT = 20;
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const isWhole = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v);
+
+const characters = (s: string): number => Array.from(s).length;
+
+/** Sentences for every way the definition's shape is wrong, in order; an empty
+ *  list means `raw` is a definition. Unknown keys are refused so nothing the
+ *  checks never looked at is stored. */
+function shapeProblems(raw: unknown): string[] {
+  if (!isObj(raw)) return ['The definition must be an object.'];
+  const out: string[] = [];
+  const unknown = (o: Record<string, unknown>, known: string[], at: string) => {
+    for (const k of Object.keys(o)) {
+      if (!known.includes(k)) {
+        out.push(`The ${at} has a part it does not know: "${k}".`);
+      }
+    }
+  };
+  unknown(raw, ['source', 'when', 'steps', 'endings', 'tell'], 'definition');
+
+  const { source, when, tell } = raw;
+  if (!isObj(source)) out.push('source must be an object.');
+  else {
+    unknown(source, ['block', 'params'], 'source');
+    if (typeof source.block !== 'string' || source.block === '') {
+      out.push('source.block must be the id of a block.');
+    }
+    if (source.params !== undefined && !isObj(source.params)) {
+      out.push('source.params must be an object.');
+    }
+  }
+  if (!isObj(when)) out.push('when must be an object.');
+  else {
+    unknown(
+      when,
+      ['fire', 'baseline', 'waitMin', 'everyMin', 'stopAfterFirstFiring'],
+      'when',
+    );
+    if (when.fire !== 'once') out.push('when.fire must be "once".');
+    if (
+      when.baseline !== 'ignore_existing' &&
+      when.baseline !== 'include_existing'
+    ) {
+      out.push(
+        'when.baseline must be "ignore_existing" or "include_existing".',
+      );
+    }
+    if (!isWhole(when.everyMin)) {
+      out.push('when.everyMin must be a whole number of minutes.');
+    }
+    if (
+      when.waitMin !== undefined &&
+      (!isWhole(when.waitMin) || when.waitMin < 0)
+    ) {
+      out.push('when.waitMin must be a whole number of minutes, or left out.');
+    }
+    if (
+      when.stopAfterFirstFiring !== undefined &&
+      typeof when.stopAfterFirstFiring !== 'boolean'
+    ) {
+      out.push('when.stopAfterFirstFiring must be true or false.');
+    }
+  }
+  for (const part of ['steps', 'endings'] as const) {
+    const v = raw[part];
+    if (v === undefined) continue;
+    if (!Array.isArray(v) || v.length > 0) {
+      out.push(`${part} must be empty: this version has no ${part}.`);
+    }
+  }
+  if (!isObj(tell)) out.push('tell must be an object.');
+  else {
+    unknown(tell, ['notify', 'cooldownMin', 'capPerDay'], 'tell');
+    if (tell.notify !== 'push' && tell.notify !== 'quiet') {
+      out.push('tell.notify must be "push" or "quiet".');
+    }
+    if (
+      tell.cooldownMin !== undefined &&
+      (!isWhole(tell.cooldownMin) || tell.cooldownMin < 0)
+    ) {
+      out.push(
+        'tell.cooldownMin must be a whole number of minutes, or left out.',
+      );
+    }
+    if (!isWhole(tell.capPerDay)) {
+      out.push('tell.capPerDay must be a whole number.');
+    }
+  }
+  return out;
+}
+
+/** `raw` has passed `shapeProblems`: the definition with every default filled. */
+function toDefinition(raw: Record<string, unknown>): LookoutDefinition {
+  const source = raw.source as Record<string, unknown>;
+  const when = raw.when as LookoutDefinition['when'];
+  const tell = raw.tell as LookoutDefinition['tell'];
+  return {
+    source: {
+      block: source.block as string,
+      params: (source.params as Record<string, unknown> | undefined) ?? {},
+    },
+    when: {
+      fire: 'once',
+      baseline: when.baseline,
+      everyMin: when.everyMin,
+      ...(when.waitMin !== undefined ? { waitMin: when.waitMin } : {}),
+      ...(when.stopAfterFirstFiring !== undefined
+        ? { stopAfterFirstFiring: when.stopAfterFirstFiring }
+        : {}),
+    },
+    steps: [],
+    endings: [],
+    tell: {
+      notify: tell.notify,
+      capPerDay: tell.capPerDay,
+      ...(tell.cooldownMin !== undefined
+        ? { cooldownMin: tell.cooldownMin }
+        : {}),
+    },
+  };
+}
+
+export function createLookoutsService(d: {
+  store: LookoutStoreClient;
+  blocks: BlockRegistry;
+  headsUp: HeadsUp;
+  attention: Pick<AttentionService, 'resolve'>;
+  now(): number;
+  /** Null on the device that runs the checks; else the name of the one that does. */
+  checksOn(): string | null;
+  limits?: { maxLive: number };
+  /** One-shot timer, returning its cancel (a test seam). */
+  after?: (fn: () => void, ms: number) => () => void;
+  log?: (message: string) => void;
+}): LookoutsService {
+  const maxLive = d.limits?.maxLive ?? LOOKOUT_LIMITS.maxLive;
+  const after =
+    d.after ??
+    ((fn: () => void, ms: number) => {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return () => clearTimeout(t);
+    });
+  const listeners = new Set<() => void>();
+  const inFlight = new Set<Promise<unknown>>();
+
+  const changed = (): void => {
+    for (const fn of [...listeners]) {
+      try {
+        fn();
+      } catch (e) {
+        d.log?.(`lookouts: a listener failed: ${String(e)}`);
+      }
+    }
+  };
+
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    inFlight.add(work);
+    const done = () => void inFlight.delete(work);
+    work.then(done, done);
+    return work;
+  };
+
+  /** The source asked once, without touching the ledger, for at most the
+   *  preview limit. */
+  async function sample(
+    def: LookoutDefinition,
+  ): Promise<
+    | { kind: 'answer'; result: SourcePollResult }
+    | { kind: 'late' }
+    | { kind: 'missing' }
+    | { kind: 'failed'; message: string }
+  > {
+    const at = d.now();
+    return new Promise((resolve) => {
+      const cancel = after(() => resolve({ kind: 'late' }), PREVIEW_LIMIT_MS);
+      d.blocks
+        .poll(def.source.block, {
+          params: def.source.params,
+          everyMin: def.when.everyMin,
+          now: at,
+          lookoutStartedAt: at,
+          state: null,
+        })
+        .then(
+          (result) => {
+            cancel();
+            resolve({ kind: 'answer', result });
+          },
+          (e: unknown) => {
+            cancel();
+            if ((e as Error)?.name === 'BlockMissing') {
+              resolve({ kind: 'missing' });
+            } else {
+              resolve({
+                kind: 'failed',
+                message: e instanceof Error ? e.message : String(e),
+              });
+            }
+          },
+        );
+    });
+  }
+
+  async function preview(
+    input: PreviewInput,
+    caller: CoreOpCaller & { opId: string },
+  ): Promise<PreviewResult> {
+    const raw: unknown = input;
+    const given = isObj(raw) ? raw : {};
+    const problems: string[] = [];
+
+    const { request } = given;
+    if (
+      typeof request !== 'string' ||
+      characters(request) < 1 ||
+      characters(request) > REQUEST_MAX ||
+      request.trim() === ''
+    ) {
+      problems.push(`The request must be 1 to ${REQUEST_MAX} characters.`);
+    }
+    if (given.name !== undefined && typeof given.name !== 'string') {
+      problems.push('The name must be text.');
+    }
+
+    // The definition: from a recipe, or as given.
+    let rawDefinition: unknown;
+    let recipeTitle: string | null = null;
+    const hasRecipe = given.recipe !== undefined;
+    const hasDefinition = given.definition !== undefined;
+    if (hasRecipe && hasDefinition) {
+      problems.push('Give either a recipe or a definition, not both.');
+    } else if (!hasRecipe && !hasDefinition) {
+      problems.push('Give a recipe with params, or a definition.');
+    } else if (hasRecipe) {
+      const recipe =
+        typeof given.recipe === 'string' ? d.blocks.recipe(given.recipe) : null;
+      if (!recipe) {
+        problems.push(`There is no recipe called "${String(given.recipe)}".`);
+      } else {
+        const params = given.params ?? {};
+        const bad = checkParams(recipe.params, params);
+        if (bad.length > 0) problems.push(...bad);
+        else {
+          try {
+            rawDefinition = expandRecipe(
+              recipe,
+              params as Record<string, unknown>,
+            );
+            recipeTitle = recipe.title;
+          } catch (e) {
+            problems.push(e instanceof Error ? e.message : String(e));
+          }
+        }
+      }
+    } else {
+      rawDefinition = given.definition;
+    }
+
+    let def: LookoutDefinition | null = null;
+    if (rawDefinition !== undefined) {
+      const shape = shapeProblems(rawDefinition);
+      if (shape.length > 0) problems.push(...shape);
+      else def = toDefinition(rawDefinition as Record<string, unknown>);
+    }
+
+    const found = def ? d.blocks.block(def.source.block) : null;
+    if (def) {
+      if (!found) {
+        problems.push(`There is no block called "${def.source.block}".`);
+      } else if (found.decl.role !== 'source') {
+        problems.push(`"${def.source.block}" is not a source block.`);
+      } else {
+        problems.push(
+          ...(def.source.block === QUERY_BLOCK_ID
+            ? checkQueryParams(def.source.params)
+            : checkParams(found.decl.params, def.source.params)),
+        );
+        const min = found.decl.minEveryMin ?? 1;
+        if (def.when.everyMin < min) {
+          problems.push(
+            `everyMin must be at least ${min} minutes for ${found.decl.title}.`,
+          );
+        } else if (def.when.everyMin > MAX_EVERY_MIN) {
+          problems.push(
+            `everyMin must be at most ${MAX_EVERY_MIN} minutes (once a day).`,
+          );
+        }
+      }
+      if (def.tell.capPerDay < 1 || def.tell.capPerDay > CAP_MAX) {
+        problems.push(`capPerDay must be 1 to ${CAP_MAX}.`);
+      }
+    }
+    if (problems.length > 0 || !def || !found) return { problems };
+
+    const polled = await sample(def);
+    let sampled: PreviewResult['sample'];
+    if (polled.kind === 'failed') {
+      return { problems: [`The check failed: ${polled.message}`] };
+    }
+    if (polled.kind === 'late') {
+      sampled = { unavailable: 'could not check in time' };
+    } else if (polled.kind === 'missing') {
+      sampled = { unavailable: `needs ${def.source.block}` };
+    } else if (polled.result.status === 'unavailable') {
+      sampled = { unavailable: polled.result.reason };
+    } else {
+      const { items } = polled.result;
+      sampled = {
+        count: items.length,
+        items: items.slice(0, SAMPLE_ITEMS),
+        note:
+          def.when.baseline === 'ignore_existing'
+            ? 'these already exist and will not be told'
+            : 'these will be told',
+      };
+    }
+
+    const asked =
+      typeof given.name === 'string' ? oneLine(given.name, NAME_MAX) : '';
+    const name =
+      asked !== ''
+        ? asked
+        : (recipeTitle ?? oneLine(request as string, DEFAULT_NAME_MAX));
+    const description = describeLookout(def, d.blocks);
+    const egress = found.decl.egress === null ? [] : [found.decl.egress];
+    await d.store.saveDraft({
+      id: caller.opId,
+      name,
+      request: request as string,
+      createdBy: { client: caller.client, transport: caller.transport },
+      endAt: null,
+      version: {
+        definition: def,
+        description,
+        blocks: [
+          { id: def.source.block, owner: found.owner, title: found.decl.title },
+        ],
+        egress,
+      },
+    });
+    return {
+      problems: [],
+      draftId: caller.opId,
+      name,
+      description,
+      egress,
+      sample: sampled,
+    };
+  }
+
+  /** The quiet "an AI app added a lookout" item. It never fails the create. */
+  async function announce(lookout: Lookout): Promise<void> {
+    const who =
+      oneLine(lookout.createdBy.client ?? '', FROM_MAX) || 'An AI app';
+    try {
+      await d.headsUp.add({
+        id: `core.lookouts:added:${lookout.id}`,
+        producer: 'core.lookouts',
+        title: oneLine(`${who} added a lookout · ${lookout.name}`, TITLE_MAX),
+        detail: `"${oneLine(lookout.request, DETAIL_MAX - 2)}"`,
+        from: who,
+        notify: false,
+        expiresAt: d.now() + WEEK_MS,
+        action: {
+          id: 'open',
+          label: 'Open',
+          target: { view: 'lookouts', params: { lookoutId: lookout.id } },
+        },
+      });
+    } catch (e) {
+      d.log?.(`lookouts: could not add the "added" item: ${String(e)}`);
+    }
+  }
+
+  const service: LookoutsService = {
+    catalog: () => d.blocks.catalog(),
+
+    preview: (input, caller) => track(preview(input, caller)),
+
+    create: (draftId, caller) =>
+      track(
+        (async () => {
+          const r = await d.store.activateDraft(draftId, {
+            max: maxLive,
+            now: d.now(),
+          });
+          if (!r.ok) {
+            throw new Error(
+              r.reason === 'full'
+                ? `You have ${maxLive} lookouts. Stop one first.`
+                : 'This preview has expired. Preview it again.',
+            );
+          }
+          if (r.activated) {
+            if (caller.transport !== 'app') await announce(r.lookout);
+            changed();
+          }
+          return r.lookout;
+        })(),
+      ),
+
+    manage: (id, action, _caller) =>
+      track(
+        (async () => {
+          const r = await d.store.manage(id, action, d.now());
+          if (!r.ok) throw new Error(r.reason);
+          if (action === 'resume' && r.wasBroken) {
+            // Otherwise a second break could not tell again.
+            try {
+              await d.attention.resolve(
+                'core.lookouts',
+                `core.lookouts:broken:${id}`,
+              );
+            } catch (e) {
+              d.log?.(
+                `lookouts: could not clear the broken item: ${String(e)}`,
+              );
+            }
+          }
+          changed();
+          return r.lookout;
+        })(),
+      ),
+
+    list: () => d.store.overview(),
+
+    async get(id) {
+      const found = await d.store.detail(id, FIRING_LIMIT);
+      if (
+        !found ||
+        found.lookout.deletedAt !== null ||
+        found.lookout.activeVersion === null
+      ) {
+        return null;
+      }
+      const elsewhere = d.checksOn();
+      return {
+        lookout: found.lookout,
+        version: found.version,
+        firings: found.firings,
+        check:
+          elsewhere !== null
+            ? { onDevice: elsewhere }
+            : {
+                lastAt: found.runtime?.lastCheckAt ?? null,
+                result: found.runtime?.lastResult ?? null,
+                nextAt:
+                  found.lookout.state === 'active'
+                    ? (found.runtime?.nextRunAt ?? null)
+                    : null,
+              },
+      };
+    },
+
+    onChanged(fn) {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
+
+    start() {
+      // Nothing runs on its own: calls arrive as core operations.
+    },
+
+    async stop() {
+      listeners.clear();
+      await Promise.allSettled([...inFlight]);
+    },
+  };
+  return service;
+}
