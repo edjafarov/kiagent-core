@@ -29,6 +29,9 @@ const GENERATED_SHARED = [
   'plugin-sql.ts',
   'attention.ts',
   'source-options.ts',
+  'lookout-blocks.ts',
+  'params-schema.ts',
+  'extension-jobs.ts',
 ];
 
 for (const f of GENERATED_SHARED) {
