@@ -2,7 +2,11 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { buildClientRegistry, reconcileHttpClientConfigs } from '../clients';
+import {
+  buildClientRegistry,
+  claudeDesktopDir,
+  reconcileHttpClientConfigs,
+} from '../clients';
 
 const stdioEntry = {
   command: '/x/app',
@@ -154,5 +158,88 @@ describe('reconcileHttpClientConfigs', () => {
 
     expect(logs).toEqual([]);
     expect(fs.existsSync(missing.configPath)).toBe(false);
+  });
+});
+
+describe('where Claude Desktop keeps its settings on Windows', () => {
+  let root: string;
+  let appData: string;
+  let localAppData: string;
+  const find = () =>
+    claudeDesktopDir({ platform: 'win32', appData, localAppData });
+  const packaged = () =>
+    path.join(
+      localAppData,
+      'Packages',
+      'Claude_pzs8sxrjxfjjc',
+      'LocalCache',
+      'Roaming',
+      'Claude',
+    );
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-dir-'));
+    appData = path.join(root, 'Roaming');
+    localAppData = path.join(root, 'Local');
+    fs.mkdirSync(appData, { recursive: true });
+    fs.mkdirSync(localAppData, { recursive: true });
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('the direct installer: the Roaming folder', () => {
+    fs.mkdirSync(path.join(appData, 'Claude'));
+    expect(find()).toBe(path.join(appData, 'Claude'));
+  });
+
+  it('the Store build: the folder inside its package, even beside a Roaming one', () => {
+    fs.mkdirSync(path.join(appData, 'Claude'));
+    fs.mkdirSync(packaged(), { recursive: true });
+    expect(find()).toBe(packaged());
+  });
+
+  it('the Store build after it moved its data: the Claude-Data folder its marker names', () => {
+    fs.mkdirSync(packaged(), { recursive: true });
+    fs.writeFileSync(
+      path.join(packaged(), '.user-data-left.claude_pzs8sxrjxfjjc'),
+      '',
+    );
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    expect(find()).toBe(moved);
+  });
+
+  it('a marker whose folder is not there is not followed', () => {
+    fs.mkdirSync(packaged(), { recursive: true });
+    fs.writeFileSync(
+      path.join(packaged(), '.user-data-left.claude_pzs8sxrjxfjjc'),
+      '',
+    );
+    expect(find()).toBe(packaged());
+  });
+
+  it('only the moved data is there: that folder', () => {
+    const moved = path.join(
+      localAppData,
+      'Claude-Data',
+      'claude_pzs8sxrjxfjjc',
+    );
+    fs.mkdirSync(moved, { recursive: true });
+    expect(find()).toBe(moved);
+  });
+
+  it('nothing installed: the Roaming folder, which does not exist', () => {
+    expect(find()).toBe(path.join(appData, 'Claude'));
+    expect(fs.existsSync(find())).toBe(false);
+  });
+
+  it('macOS and Linux keep the one folder under the app-data folder', () => {
+    fs.mkdirSync(packaged(), { recursive: true });
+    expect(
+      claudeDesktopDir({ platform: 'darwin', appData, localAppData }),
+    ).toBe(path.join(appData, 'Claude'));
   });
 });

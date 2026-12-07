@@ -202,8 +202,80 @@ function tomlAdapter(opts: {
   };
 }
 
-export function claudeDesktopConfigPath(appData: string): string {
-  return path.join(appData, 'Claude', 'claude_desktop_config.json');
+const MOVED_MARKER = '.user-data-left.';
+
+function subdirs(dir: string): string[] {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
+function files(dir: string): string[] {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile())
+      .map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
+/** The folder Claude Desktop keeps `claude_desktop_config.json` in. One place
+ *  on macOS and Linux. On Windows it depends on the install:
+ *   - direct installer: `%APPDATA%\Claude`;
+ *   - Microsoft Store build: `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude`
+ *     (the package's own view of Roaming; the real one is not read);
+ *   - Store build that moved its data out: it leaves a `.user-data-left.<name>`
+ *     file in the package folder, and the data is in
+ *     `%LOCALAPPDATA%\Claude-Data\<name>`.
+ *  The Store layouts are known from field reports, not from Anthropic's docs. */
+export function claudeDesktopDir(opts: {
+  platform: NodeJS.Platform;
+  appData: string;
+  localAppData: string;
+}): string {
+  const plain = path.join(opts.appData, 'Claude');
+  if (opts.platform !== 'win32') return plain;
+  const packages = path.join(opts.localAppData, 'Packages');
+  for (const pkg of subdirs(packages)) {
+    if (!/^claude_/i.test(pkg)) continue;
+    const inPackage = path.join(
+      packages,
+      pkg,
+      'LocalCache',
+      'Roaming',
+      'Claude',
+    );
+    if (!fs.existsSync(inPackage)) continue;
+    for (const f of files(inPackage)) {
+      if (!f.startsWith(MOVED_MARKER)) continue;
+      const moved = path.join(
+        opts.localAppData,
+        'Claude-Data',
+        f.slice(MOVED_MARKER.length),
+      );
+      if (fs.existsSync(moved)) return moved;
+    }
+    return inPackage;
+  }
+  if (fs.existsSync(plain)) return plain;
+  // No package folder and no Roaming one: the moved data may be all there is.
+  const data = path.join(opts.localAppData, 'Claude-Data');
+  const moved = subdirs(data).filter((d) => /^claude_/i.test(d));
+  if (moved.length === 1) return path.join(data, moved[0]);
+  return plain;
+}
+
+function localAppDataDir(): string {
+  return (
+    process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local')
+  );
 }
 
 /** Build the launch descriptor for stdio clients (Claude Desktop, Codex): the
@@ -227,6 +299,11 @@ export function buildClientRegistry(opts: {
 }): ClientAdapter[] {
   const home = os.homedir();
   const appData = appDataDir();
+  const claudeDir = claudeDesktopDir({
+    platform: process.platform,
+    appData,
+    localAppData: localAppDataDir(),
+  });
   const httpEntry = { type: 'http', url: opts.localUrl }; // no bearer — loopback bind IS the auth
   const cursorEntry = { url: opts.localUrl }; // Cursor wants a bare url
 
@@ -235,8 +312,8 @@ export function buildClientRegistry(opts: {
       id: 'claude-desktop',
       label: 'Claude Desktop',
       transport: 'stdio',
-      configPath: claudeDesktopConfigPath(appData),
-      detectPath: path.join(appData, 'Claude'),
+      configPath: path.join(claudeDir, 'claude_desktop_config.json'),
+      detectPath: claudeDir,
       containerKey: 'mcpServers',
       entry: opts.stdioEntry,
     }),
