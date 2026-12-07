@@ -3,12 +3,21 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { LONE_ROLE, type Cap, type Query } from '@shared/contracts';
+import {
+  LONE_ROLE,
+  type Cap,
+  type HostFor,
+  type Query,
+} from '@shared/contracts';
 
 import { createHostRouter } from '../host-router';
 import { buildSurfaces, createEventBus } from '../host-surfaces';
 
 const noop = async () => '';
+
+type Api = HostFor<'lookouts'>['lookouts'];
+type Row = Awaited<ReturnType<Api['list']>>[number];
+type Detail = NonNullable<Awaited<ReturnType<Api['get']>>>;
 
 describe('host.lookouts through the real surface and router', () => {
   let dir: string;
@@ -99,5 +108,21 @@ describe('host.lookouts through the real surface and router', () => {
       /needs an object/,
     );
     expect(runs).toEqual([]);
+  });
+
+  it('is typed with the shared lookout types, not unknown', () => {
+    // These assignments only compile when the answers are the real shapes.
+    const row: Pick<Row, 'lastResult' | 'description' | 'state'> = {
+      lastResult: null,
+      description: 'd',
+      state: 'active',
+    };
+    const detail: Pick<Detail, 'firings'> = { firings: [] };
+    const manage: Parameters<Api['manage']>[1] = 'pause';
+    expect([row.state, detail.firings, manage]).toEqual([
+      'active',
+      [],
+      'pause',
+    ]);
   });
 });

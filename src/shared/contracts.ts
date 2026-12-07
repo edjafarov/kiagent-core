@@ -22,6 +22,14 @@ import type {
   SourcePollInput,
   SourcePollResult,
 } from './lookout-blocks';
+import type {
+  Lookout,
+  LookoutCatalog,
+  LookoutDetail,
+  LookoutListEntry,
+  PreviewInput,
+  PreviewResult,
+} from './lookouts';
 
 export type {
   PluginDb,
@@ -2243,31 +2251,18 @@ export interface CapSurfaces {
   };
   lookouts: {
     lookouts: {
-      /** The blocks and recipes a lookout can be built from, and the limits. */
-      catalog(): Promise<unknown>;
+      /** The blocks and recipes a lookout can be built from. */
+      catalog(): Promise<LookoutCatalog>;
       /** Checks a lookout and shows a sample; saves a draft, nothing live. */
-      preview(input: {
-        request: string;
-        name?: string;
-        recipe?: string;
-        params?: Record<string, unknown>;
-        definition?: unknown;
-      }): Promise<{
-        problems: string[];
-        draftId?: string;
-        name?: string;
-        description?: string;
-        egress?: string[];
-        sample?: unknown;
-      }>;
+      preview(input: PreviewInput): Promise<PreviewResult>;
       /** Creates the lookout the person agreed to, from a preview's draft. */
-      create(draftId: string): Promise<unknown>;
-      list(): Promise<unknown[]>;
-      get(id: string): Promise<unknown | null>;
+      create(draftId: string): Promise<Lookout>;
+      list(): Promise<LookoutListEntry[]>;
+      get(id: string): Promise<LookoutDetail | null>;
       manage(
         id: string,
         action: 'pause' | 'resume' | 'stop' | 'delete',
-      ): Promise<unknown>;
+      ): Promise<Lookout>;
     };
   };
   attention: {

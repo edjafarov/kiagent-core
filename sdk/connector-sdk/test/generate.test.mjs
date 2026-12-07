@@ -30,6 +30,7 @@ const GENERATED_SHARED = [
   'attention.ts',
   'source-options.ts',
   'lookout-blocks.ts',
+  'lookouts.ts',
   'params-schema.ts',
   'extension-jobs.ts',
 ];
