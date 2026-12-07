@@ -1092,12 +1092,18 @@ lookouts up.
   (`contributes.lookoutBlocks`, `contributes.lookoutRecipes`) and return them
   from `activate()` as `lookoutBlocks: { name: { decl, poll } }` and
   `lookoutRecipes: { name: decl }`. A name that is not in the manifest is
-  skipped. The ids are `<extension id>/<name>`. Contributing blocks needs no
-  cap. At most 20 blocks and 20 recipes per extension count; the rest are
-  skipped. A block or recipe that is malformed, or fails the checks (a name of
-  1 to 40 characters of a-z, 0-9 and `-`, a valid parameters schema), is
-  skipped with a warning that names it and the reason; the others still
-  register.
+  skipped, and so is a declared name `activate()` does not return. The ids are
+  `<extension id>/<name>`. Contributing blocks needs no cap. Extensions
+  contribute **sources only** in this version: a block whose `role` is not
+  `source`, or a recipe whose definition uses `steps` or `endings`, is skipped.
+  At most 20 blocks and 20 recipes per extension count; the rest are skipped.
+- **Checks at registration.** A block needs a `title` (1 to 80 characters), a
+  `description` (1 to 1000), a `summary` (1 to 200), a `cost` of `cheap` or
+  `model`, and valid parameters; a recipe needs a `title` and `description` and
+  may only fill (`"{{name}}"`) parameters that are `required` in its own
+  parameters. Anything that fails is skipped with a warning that names it and
+  the reason, and the other blocks still register. At most 20 such warnings
+  are logged per activation, followed by one line counting the rest.
 - **Egress.** An extension with the `net` cap must give every block an
   `egress` sentence saying what leaves the device; a block without one is
   refused. A block that sends nothing says `egress: null` (allowed only
@@ -1105,16 +1111,22 @@ lookouts up.
 - **`poll(input)`** gets `{ params, everyMin, now, lookoutStartedAt, state }`
   as plain JSON and answers `{ status: 'ok', items, state? }` or
   `{ status: 'unavailable', reason }`. It has a time limit; a late answer is
-  dropped. If the extension is switched off or its process dies in the middle
-  of a poll, the lookout waits ("needs <extension name>") and nothing is
-  counted against it.
-- **`host.lookouts`** (cap `lookouts`): `catalog()`, `preview(input)`,
-  `create(draftId)`, `list()`, `get(id)` and `manage(id, action)`, the same
-  operations the AI tools and the app use. An extension that is not bundled
-  can list, read and manage only the lookouts it set up itself; for another
-  one `get` answers `null` and `manage` is refused with "This lookout was not
-  set up by <extension name>." A lookout an outside extension creates leaves a
-  quiet "added" item for the person; one a bundled extension creates does not.
+  dropped. If the extension is switched off, stopped by the platform, or its
+  process dies in the middle of a poll, the lookout waits ("needs <extension
+  name>") and nothing is counted against it. An error the extension throws
+  (whatever `code` it carries), an invalid answer, or a time-out is counted;
+  three in a row break the lookout.
+- **`host.lookouts`** (cap `lookouts`), typed with the shared lookout types:
+  `catalog()`, `preview(input)`, `create(draftId)`, `list()`, `get(id)` and
+  `manage(id, action)`, the same operations the AI tools and the app use. An
+  extension that is not bundled can list, read and manage only the lookouts
+  **it** set up (ownership is by extension id, not by name: two extensions
+  with the same name do not share lookouts, and an AI client named like the
+  extension is not the extension); for another one `get` answers `null` and
+  `manage` is refused with "This lookout was not set up by <extension name>.",
+  and a draft someone else previewed cannot be created. A bundled extension
+  sees and manages all. A lookout an outside extension creates leaves a quiet
+  "added" item for the person; one a bundled extension creates does not.
 
 ---
 

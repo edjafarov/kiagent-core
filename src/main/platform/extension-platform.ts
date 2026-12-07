@@ -962,6 +962,8 @@ export function createExtensionPlatform(
 
   /** At most this many lookout blocks, and as many recipes, per extension. */
   const MAX_LOOKOUT_DECLS = 20;
+  /** Skip warnings per extension activation, before one line counts the rest. */
+  const MAX_SKIP_WARNINGS = 20;
 
   /** Adds the extension's lookout blocks and recipes to the registry and
    *  returns what takes them out again. The manifest's lists are the filter;
@@ -972,15 +974,32 @@ export function createExtensionPlatform(
     const registry = deps.lookouts?.blocks;
     if (!registry) return () => {};
     const extId = e.manifest.id;
-    const skipped = (kind: 'block' | 'recipe', name: string, why: string) =>
+    // At most this many warnings per activation, then one line counting the
+    // rest; names and reasons are cut so a hostile extension cannot flood the
+    // log.
+    let warned = 0;
+    let unwarned = 0;
+    const cut = (text: string, max: number): string => {
+      const chars = Array.from(String(text));
+      return chars.length <= max ? text : chars.slice(0, max).join('');
+    };
+    const skipped = (kind: 'block' | 'recipe', name: string, why: string) => {
+      if (warned >= MAX_SKIP_WARNINGS) {
+        unwarned += 1;
+        return;
+      }
+      warned += 1;
       deps.logSink.log(
         `extension:${extId}`,
         'warn',
-        `${extId}: lookout ${kind} "${name}" skipped: ${why}`,
+        `${extId}: lookout ${kind} "${cut(name, 60)}" skipped: ${cut(why, 200)}`,
       );
+    };
     const isObject = (v: unknown): v is Record<string, unknown> =>
       typeof v === 'object' && v !== null && !Array.isArray(v);
-    for (const m of c.lookoutSkipped ?? []) skipped(m.kind, m.name, m.reason);
+    unwarned += Math.max(0, Number(c.lookoutSkippedMore) || 0);
+    for (const m of (c.lookoutSkipped ?? []).slice(0, 100))
+      skipped(m.kind, m.name, m.reason);
     const declaredBlocks = new Set(lookoutBlockContributions(e.manifest));
     const declaredRecipes = new Set(lookoutRecipeContributions(e.manifest));
     const blocks: LookoutBlockDecl[] = [];
@@ -1033,6 +1052,22 @@ export function createExtensionPlatform(
         id: `${extId}/${r.name}`,
       });
     }
+    // Declared in the manifest but not returned from activate(). When the
+    // child could not name every skip, the names are not all known, so this
+    // cannot be exact and is left out.
+    if (!c.lookoutSkippedMore) {
+      const accounted = new Set([
+        ...(c.lookoutBlocks ?? []).map((b) => `block:${b.name}`),
+        ...(c.lookoutRecipes ?? []).map((r) => `recipe:${r.name}`),
+        ...(c.lookoutSkipped ?? []).map((m) => `${m.kind}:${m.name}`),
+      ]);
+      for (const name of declaredBlocks)
+        if (!accounted.has(`block:${name}`))
+          skipped('block', name, 'declared but not returned');
+      for (const name of declaredRecipes)
+        if (!accounted.has(`recipe:${name}`))
+          skipped('recipe', name, 'declared but not returned');
+    }
     try {
       const { refused } = registry.setExtension(
         extId,
@@ -1066,6 +1101,13 @@ export function createExtensionPlatform(
         `extension:${extId}`,
         'warn',
         `${extId}: lookouts refused: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (unwarned > 0) {
+      deps.logSink.log(
+        `extension:${extId}`,
+        'warn',
+        `${extId}: ${unwarned} more lookout contributions skipped`,
       );
     }
     return () => {

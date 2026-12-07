@@ -38,6 +38,7 @@ const SOURCE = path.join(__dirname, 'fixtures', 'ext-lookout-source');
 const NET = path.join(__dirname, 'fixtures', 'ext-lookout-net');
 const BAD = path.join(__dirname, 'fixtures', 'ext-lookout-bad');
 const TWIN = path.join(__dirname, 'fixtures', 'ext-lookout-twin');
+const NOISY = path.join(__dirname, 'fixtures', 'ext-lookout-noisy');
 const MANY = path.join(__dirname, 'fixtures', 'ext-lookout-many');
 const BUNDLED = path.join(__dirname, 'fixtures', 'ext-lookout-bundled');
 const MIN = 60_000;
@@ -226,6 +227,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     await install(NET);
     await install(BAD);
     await install(MANY);
+    await install(NOISY);
     await install(TWIN);
     await waitFor(() => status('ext.lookout-bundled') === 'activated');
   });
@@ -413,6 +415,30 @@ describe('extensions contribute lookout blocks through a real forked host', () =
       expect(logs).toContain(line);
     }
     expect(status('ext.lookout-bad')).toBe('activated');
+  });
+
+  it('a block or recipe the manifest declares but activate() does not return is warned', () => {
+    expect(logs).toContain(
+      'ext.lookout-bad: lookout block "absent" skipped: declared but not returned',
+    );
+    expect(logs).toContain(
+      'ext.lookout-bad: lookout recipe "absent-recipe" skipped: declared but not returned',
+    );
+  });
+
+  it('skip warnings are bounded: 20 per activation, then one line counting the rest', () => {
+    const own = logs.filter((l) => l.startsWith('ext.lookout-noisy:'));
+    const skipLines = own.filter((l) => l.includes(' skipped: '));
+    expect(skipLines).toHaveLength(20);
+    // The first name is 100 characters long and is cut to 60.
+    expect(skipLines[0]).toBe(
+      `ext.lookout-noisy: lookout block "${'L'.repeat(60)}" skipped: its description is missing`,
+    );
+    // The child names 100 of its 150 skips and counts the other 50; 130 are not warned singly.
+    expect(own).toContain(
+      'ext.lookout-noisy: 130 more lookout contributions skipped',
+    );
+    expect(own).toHaveLength(21);
   });
 
   it('the first 20 blocks of an extension register and the 21st is skipped with a warning', () => {

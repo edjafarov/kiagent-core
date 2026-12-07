@@ -1969,7 +1969,7 @@ export type Cap =
    *  tells the person about once), through the same operations the AI tools
    *  and the app use (platform 2.26.0). An extension that is not bundled
    *  lists, reads, pauses, resumes, stops and deletes only the lookouts it
-   *  set up itself; a bundled extension can do all of that for every lookout. */
+   *  set up itself (ownership is by extension id, not by name); a bundled extension can do all of that for every lookout. */
   | 'lookouts'
   /** Reads and writes this extension's own settings, which follow the user to
    *  every device (alpha-cent spec 7.9). */
@@ -2560,7 +2560,9 @@ export interface ExtensionModule<G extends Cap = Cap> {
      *  extension (platform 2.16.0). */
     calendarWriters?: Record<string, CalendarWriter>;
     /** Lookout source blocks by name, each declared in
-     *  `contributes.lookoutBlocks` (platform 2.26.0). `decl` is the block's
+     *  `contributes.lookoutBlocks` (platform 2.26.0). Extensions contribute
+     *  SOURCE blocks only in this version (and recipes without steps or
+     *  endings); anything else is skipped with a warning. `decl` is the block's
      *  description (the id is `<extension id>/<name>`); `poll` is asked on the
      *  lookout's schedule and answers plain JSON. */
     lookoutBlocks?: Record<

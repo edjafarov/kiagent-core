@@ -327,6 +327,9 @@ function buildRemoteHost(
   return host;
 }
 
+/** The most skipped lookout contributions the child names to main. */
+const MAX_SKIPPED_NAMED = 100;
+
 export function runExtensionHost(
   channel: WireChannel,
   deps: ChildDeps = {},
@@ -436,6 +439,13 @@ export function runExtensionHost(
       const lookoutBlocks: NonNullable<Contributions['lookoutBlocks']> = [];
       const lookoutRecipes: NonNullable<Contributions['lookoutRecipes']> = [];
       const lookoutSkipped: NonNullable<Contributions['lookoutSkipped']> = [];
+      let lookoutSkippedMore = 0;
+      const skip = (kind: 'block' | 'recipe', name: string, reason: string) => {
+        // At most 100 are named; the rest are only counted.
+        if (lookoutSkipped.length < MAX_SKIPPED_NAMED)
+          lookoutSkipped.push({ kind, name, reason });
+        else lookoutSkippedMore += 1;
+      };
       for (const [name, block] of Object.entries(contrib.lookoutBlocks ?? {})) {
         // A malformed entry is left out here and named to main, never thrown:
         // one bad block must not fail the activation.
@@ -448,7 +458,7 @@ export function runExtensionHost(
               ? 'it has no poll function'
               : null;
         if (reason) {
-          lookoutSkipped.push({ kind: 'block', name, reason });
+          skip('block', name, reason);
           continue;
         }
         lookoutPolls.set(name, (input) => block.poll(input));
@@ -457,12 +467,7 @@ export function runExtensionHost(
       for (const [name, decl] of Object.entries(contrib.lookoutRecipes ?? {})) {
         if (typeof decl === 'object' && decl !== null && !Array.isArray(decl))
           lookoutRecipes.push({ name, decl });
-        else
-          lookoutSkipped.push({
-            kind: 'recipe',
-            name,
-            reason: 'it is not an object',
-          });
+        else skip('recipe', name, 'it is not an object');
       }
       const contributions: Contributions = {
         sources: [...sources.values()].map((s) => ({
@@ -491,6 +496,7 @@ export function runExtensionHost(
         lookoutBlocks,
         lookoutRecipes,
         lookoutSkipped,
+        lookoutSkippedMore,
       };
       endpoint.post({ kind: 'activated', contributions } satisfies ChildToMain);
     } catch (e) {

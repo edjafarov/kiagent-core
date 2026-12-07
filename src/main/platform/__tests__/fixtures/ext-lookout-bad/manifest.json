@@ -13,10 +13,12 @@
       "nopoll",
       "a/b",
       "..",
-      "fine"
+      "fine",
+      "absent"
     ],
     "lookoutRecipes": [
-      "notobject"
+      "notobject",
+      "absent-recipe"
     ]
   }
 }

@@ -115,6 +115,8 @@ export interface Contributions {
     name: string;
     reason: string;
   }>;
+  /** How many more were skipped beyond the 100 listed in `lookoutSkipped`. */
+  lookoutSkippedMore?: number;
 }
 
 export interface ExtensionBootstrap {
