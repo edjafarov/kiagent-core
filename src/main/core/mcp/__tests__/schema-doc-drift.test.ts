@@ -78,6 +78,13 @@ describe('schema-doc drift detector', () => {
       'shared_capture_files',
       'shared_mirror',
       'shared_pending',
+      'lookouts',
+      'lookout_versions',
+      'lookout_keys',
+      'lookout_source_state',
+      'lookout_firings',
+      'lookout_runtime',
+      'lookout_runs',
     ]);
     const isInternal = (name: string): boolean => {
       if (name.startsWith('sqlite_')) return true;

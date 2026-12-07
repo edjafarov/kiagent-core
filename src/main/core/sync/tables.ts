@@ -20,12 +20,19 @@ export const COPIED_CORE_TABLES: readonly string[] = [
   'user_prefs',
   'shared_files',
   'shared_capture_files',
+  'lookouts',
+  'lookout_versions',
+  'lookout_keys',
+  'lookout_source_state',
+  'lookout_firings',
 ];
 
 export const LOCAL_CORE_TABLES: readonly string[] = [
   'changes',
   'consents',
   'consumers',
+  'lookout_runs',
+  'lookout_runtime',
   'meta',
   'schedule',
   'shared_mirror',

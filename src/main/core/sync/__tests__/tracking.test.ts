@@ -97,6 +97,11 @@ it('every core table is classified as copied, local or derived', () => {
     'user_prefs',
     'shared_files',
     'shared_capture_files',
+    'lookouts',
+    'lookout_versions',
+    'lookout_keys',
+    'lookout_source_state',
+    'lookout_firings',
   ]);
 });
 

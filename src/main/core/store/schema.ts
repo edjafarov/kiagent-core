@@ -11,6 +11,7 @@ import {
   isUnder,
   normalizePathSeparators,
 } from '@shared/folder-paths';
+import { LOOKOUTS_DDL } from '../../lookouts/ddl';
 import {
   SHARED_FOLDERS_DDL,
   SHARED_PENDING_DDL,
@@ -1487,6 +1488,9 @@ const MIGRATIONS: Migration[] = [
   // next scan must still account for (a move not yet seen, a capture note not
   // yet attached). Local, not synced.
   SHARED_PENDING_DDL,
+  // v26: lookouts. Definitions, ledger and firings are copied; the runtime
+  // schedule and run log are this device's own.
+  LOOKOUTS_DDL,
 ];
 
 /**
