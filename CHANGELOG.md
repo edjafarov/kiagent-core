@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.145.2](https://github.com/edjafarov/kiagent-core/compare/v0.145.1...v0.145.2) (2026-12-07)
+
+### Bug Fixes
+
+* Claude Desktop from the Microsoft Store is found on Windows: its settings are looked for in the package folder and in the Claude-Data folder it moves them to ([2e6a1a8](https://github.com/edjafarov/kiagent-core/commit/2e6a1a89c351a54723297082362729ab9d34ba77))
+* Claude Desktop's folder is looked up on each read, a moved install is never written into its old package folder, and a settings file decides between folders with no Store package ([9852c1c](https://github.com/edjafarov/kiagent-core/commit/9852c1cec838fff0265d1d97c4c49fa1d717a9f4))
+
 ## [0.145.1](https://github.com/edjafarov/kiagent-core/compare/v0.145.0...v0.145.1) (2026-12-05)
 
 ## [0.145.0](https://github.com/edjafarov/kiagent-core/compare/v0.144.0...v0.145.0) (2026-12-05)
