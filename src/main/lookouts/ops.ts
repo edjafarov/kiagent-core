@@ -43,17 +43,17 @@ export function registerLookoutOps(
     return service.manage(id, action as ManageAction, ctx);
   });
   coreOps.handle('lookouts.catalog', async () => service.catalog());
-  coreOps.handle('lookouts.list', async () => service.list(), {
+  coreOps.handle('lookouts.list', async (_args, ctx) => service.list(ctx), {
     where: 'here',
   });
   coreOps.handle(
     'lookouts.get',
-    async (args) => {
+    async (args, ctx) => {
       const { id } = asObject(args);
       if (typeof id !== 'string' || id === '') {
         throw new Error('lookouts.get needs { id }.');
       }
-      return service.get(id);
+      return service.get(id, ctx);
     },
     { where: 'here' },
   );

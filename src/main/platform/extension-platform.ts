@@ -939,49 +939,24 @@ export function createExtensionPlatform(
     }
   }
 
-  /** One `host.lookouts` call, as the extension. An extension that ships with
-   *  the app is the app and sees and manages every lookout; any other sees
-   *  only the lookouts it set up itself (made by its name, as a local client).
-   *  The scoping is done here, around the same core operations the AI tools
-   *  and the app use, so the service stays unaware of extensions. */
-  async function runLookoutsOp(
+  /** One `host.lookouts` call, as the extension: the same core operations the
+   *  AI tools and the app use, with a caller that carries the extension's id.
+   *  The service decides what that extension may see and change: one that is
+   *  not bundled only its own lookouts, a bundled one all of them. */
+  function runLookoutsOp(
     e: Entry,
     op: string,
     payload: unknown,
   ): Promise<unknown> {
-    const ops = deps.lookouts!.coreOps;
     const bundled = e.origin === 'bundled';
-    const caller = {
+    return deps.lookouts!.coreOps.run(op as CoreOpName, payload, {
       client: e.manifest.name,
       // An extension that ships with the app is the app; an outside one is a
       // client, so what it sets up leaves the quiet "added" item the person
       // can see.
-      transport: bundled ? ('app' as const) : ('local' as const),
-    };
-    const run = (name: string, args: unknown) =>
-      ops.run(name as CoreOpName, args, caller);
-    if (bundled) return run(op, payload);
-    const mine = (l: unknown): boolean => {
-      const by = (
-        l as { createdBy?: { client?: unknown; transport?: unknown } }
-      )?.createdBy;
-      return by?.client === e.manifest.name && by?.transport === 'local';
-    };
-    if (op === 'lookouts.list') {
-      const all = (await run(op, payload)) as unknown[];
-      return all.filter(mine);
-    }
-    if (op === 'lookouts.get' || op === 'lookouts.manage') {
-      const id = (payload as { id?: unknown } | null)?.id;
-      const found = (await run('lookouts.get', { id })) as {
-        lookout?: unknown;
-      } | null;
-      if (found && !mine(found.lookout)) {
-        if (op === 'lookouts.get') return null;
-        throw new Error(`This lookout was not set up by ${e.manifest.name}.`);
-      }
-    }
-    return run(op, payload);
+      transport: bundled ? 'app' : 'local',
+      ext: { id: e.manifest.id, all: bundled },
+    });
   }
 
   /** At most this many lookout blocks, and as many recipes, per extension. */

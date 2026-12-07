@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 import { openDb, type AppDb } from '../../db/app-db';
 import { createHeadsUp, type HeadsUp } from '../../attention/heads-up';
 import { createAttentionService } from '../../attention/service';
-import { createCoreOps, type CoreOps } from '../../core/ops';
+import { createCoreOps, type CoreOpCaller, type CoreOps } from '../../core/ops';
 import { SyncReadOnly } from '../../core/sync/role';
 import { migrate } from '../../core/store/schema';
 import type {
@@ -119,10 +119,7 @@ describe('lookouts service', () => {
     });
 
   /** What the op layer does for a call: the same caller, a fresh op id. */
-  const ctx = (caller: {
-    client: string | null;
-    transport: 'app' | 'remote';
-  }) => {
+  const ctx = (caller: CoreOpCaller) => {
     opSeq += 1;
     return { ...caller, opId: `op${opSeq}` };
   };
@@ -567,7 +564,7 @@ describe('lookouts service', () => {
 
   async function makeLive(
     request = 'watch',
-    caller: { client: string | null; transport: 'app' | 'remote' } = APP,
+    caller: CoreOpCaller = APP,
     def: LookoutDefinition = definition(),
   ): Promise<string> {
     const p = await service.preview({ request, definition: def }, ctx(caller));
@@ -785,6 +782,134 @@ describe('lookouts service', () => {
       );
       expect(await service.list()).toEqual([]);
       expect(await service.get('op1')).toBeNull();
+    });
+  });
+
+  describe('ownership by extension id', () => {
+    const extA: CoreOpCaller = {
+      client: 'Same Name',
+      transport: 'local',
+      ext: { id: 'ext.a', all: false },
+    };
+    const extB: CoreOpCaller = {
+      client: 'Same Name',
+      transport: 'local',
+      ext: { id: 'ext.b', all: false },
+    };
+    const bundled: CoreOpCaller = {
+      client: 'Bundled thing',
+      transport: 'app',
+      ext: { id: 'ext.core-thing', all: true },
+    };
+    const McpSameName: CoreOpCaller = {
+      client: 'Same Name',
+      transport: 'local',
+    };
+    const notYours = 'This lookout was not set up by Same Name.';
+
+    it('two extensions with the same name cannot see or manage each other’s lookouts', async () => {
+      const a = await makeLive('a watches', extA);
+      expect((await service.list(ctx(extB))).map((l) => l.id)).toEqual([]);
+      expect(await service.get(a, ctx(extB))).toBeNull();
+      await expect(service.manage(a, 'pause', ctx(extB))).rejects.toThrow(
+        notYours,
+      );
+      expect(store.get(a)?.state).toBe('active');
+      expect((await service.list(ctx(extA))).map((l) => l.id)).toEqual([a]);
+      expect(await service.get(a, ctx(extA))).toMatchObject({
+        lookout: { id: a, createdBy: { ext: 'ext.a', client: 'Same Name' } },
+      });
+      await expect(
+        service.manage(a, 'pause', ctx(extA)),
+      ).resolves.toMatchObject({
+        state: 'paused',
+      });
+    });
+
+    it('an MCP client named like the extension is not the extension’s', async () => {
+      const mcp = await makeLive('the client watches', McpSameName);
+      expect((await service.list(ctx(extA))).map((l) => l.id)).toEqual([]);
+      expect(await service.get(mcp, ctx(extA))).toBeNull();
+      await expect(service.manage(mcp, 'stop', ctx(extA))).rejects.toThrow(
+        notYours,
+      );
+    });
+
+    it('a missing id is refused with the same sentence', async () => {
+      await expect(service.manage('nope', 'pause', ctx(extA))).rejects.toThrow(
+        notYours,
+      );
+    });
+
+    it('a draft previewed by the app cannot be activated by an extension that is not bundled', async () => {
+      const p = await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(APP),
+      );
+      await expect(
+        service.create(p.draftId as string, ctx(extA)),
+      ).rejects.toThrow('This preview has expired. Preview it again.');
+      expect(store.get(p.draftId as string)?.activeVersion).toBeNull();
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).resolves.toMatchObject({ state: 'active' });
+    });
+
+    it('a bundled extension and a caller without ext see and manage everything', async () => {
+      const a = await makeLive('a watches', extA);
+      const app = await makeLive('the app watches', APP);
+      for (const caller of [bundled, APP, AI]) {
+        expect(
+          (await service.list(ctx(caller))).map((l) => l.id).sort(),
+        ).toEqual([a, app].sort());
+        expect(await service.get(a, ctx(caller))).not.toBeNull();
+      }
+      await expect(
+        service.manage(a, 'pause', ctx(bundled)),
+      ).resolves.toMatchObject({ state: 'paused' });
+    });
+
+    it('holds when manage is forwarded from a follower to the leader', async () => {
+      const a = await makeLive('a watches', extA);
+      const followerDb = new Database(':memory:');
+      migrate(followerDb);
+      const followerOps = createCoreOps({
+        readOnly: () => true,
+        forward: async (req) => {
+          try {
+            return { ok: true, value: await ops.runForwarded(req.payload) };
+          } catch (e) {
+            return {
+              ok: false,
+              code: 'handler',
+              message: e instanceof Error ? e.message : String(e),
+            };
+          }
+        },
+        masterName: () => 'Desktop',
+      });
+      registerLookoutOps(
+        followerOps,
+        createLookoutsService({
+          store: createLookoutStoreClient(
+            { _conn: followerDb },
+            { readOnly: () => true },
+          ),
+          blocks: registry,
+          headsUp,
+          attention,
+          now: () => now,
+          checksOn: () => 'Desktop',
+        }),
+      );
+      await expect(
+        followerOps.run('lookouts.manage', { id: a, action: 'stop' }, extB),
+      ).rejects.toThrow(notYours);
+      expect(store.get(a)?.state).toBe('active');
+      await expect(
+        followerOps.run('lookouts.manage', { id: a, action: 'pause' }, extA),
+      ).resolves.toMatchObject({ state: 'paused' });
+      followerDb.close();
     });
   });
 

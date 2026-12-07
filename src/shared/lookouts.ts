@@ -37,7 +37,9 @@ export interface Lookout {
   state: LookoutState;
   stateReason: string | null;
   endAt: number | null;
-  createdBy: { client: string | null; transport: string };
+  /** `client` is the display name; `ext` is the id of the extension that set
+   *  it up, when one did (ownership is by this id, never by name). */
+  createdBy: { client: string | null; transport: string; ext?: string };
   activeVersion: number | null;
   createdAt: number;
   deletedAt: number | null;

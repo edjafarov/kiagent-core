@@ -11,6 +11,7 @@ export const LOOKOUTS_DDL = `
     end_at INTEGER,
     created_client TEXT,
     created_transport TEXT NOT NULL,
+    created_ext TEXT,
     active_version INTEGER,
     created_at INTEGER NOT NULL,
     deleted_at INTEGER

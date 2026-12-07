@@ -24,6 +24,7 @@ import type {
   PreviewInput,
   PreviewResult,
 } from './types';
+import { NOT_YOURS } from './types';
 
 export type { LookoutDetail, PreviewInput, PreviewResult };
 
@@ -39,14 +40,14 @@ export interface LookoutsService {
     action: ManageAction,
     caller: CoreOpCaller,
   ): Promise<Lookout>;
-  list(): Promise<
+  list(caller?: CoreOpCaller): Promise<
     (Lookout & {
       description: string;
       lastResult: string | null;
       lastToldAt: number | null;
     })[]
   >;
-  get(id: string): Promise<LookoutDetail | null>;
+  get(id: string, caller?: CoreOpCaller): Promise<LookoutDetail | null>;
   onChanged(fn: () => void): () => void;
   start(): void;
   stop(): Promise<void>;
@@ -220,6 +221,12 @@ export function createLookoutsService(d: {
       }
     }
   };
+
+  /** The extension id a caller is limited to: set for an extension that is
+   *  not bundled, undefined for everyone else (the app, an AI client, a
+   *  bundled extension), who see and manage every lookout. */
+  const scopeOf = (caller: CoreOpCaller): string | undefined =>
+    caller.ext && !caller.ext.all ? caller.ext.id : undefined;
 
   const track = <T>(work: Promise<T>): Promise<T> => {
     inFlight.add(work);
@@ -395,7 +402,11 @@ export function createLookoutsService(d: {
       id: caller.opId,
       name,
       request: request as string,
-      createdBy: { client: caller.client, transport: caller.transport },
+      createdBy: {
+        client: caller.client,
+        transport: caller.transport,
+        ...(caller.ext ? { ext: caller.ext.id } : {}),
+      },
       endAt: null,
       version: {
         definition: def,
@@ -451,6 +462,9 @@ export function createLookoutsService(d: {
           const r = await d.store.activateDraft(draftId, {
             max: maxLive,
             now: d.now(),
+            ...(scopeOf(caller) !== undefined
+              ? { onlyExt: scopeOf(caller) }
+              : {}),
           });
           if (!r.ok) {
             throw new Error(
@@ -467,11 +481,25 @@ export function createLookoutsService(d: {
         })(),
       ),
 
-    manage: (id, action, _caller) =>
+    manage: (id, action, caller) =>
       track(
         (async () => {
-          const r = await d.store.manage(id, action, d.now());
-          if (!r.ok) throw new Error(r.reason);
+          const only = scopeOf(caller);
+          const r = await d.store.manage(id, action, d.now(), only);
+          if (!r.ok) {
+            // For an extension that is not bundled, a lookout that is not its
+            // own and one that does not exist look the same.
+            if (
+              only !== undefined &&
+              (r.reason === NOT_YOURS ||
+                r.reason === 'There is no such lookout.')
+            ) {
+              throw new Error(
+                `This lookout was not set up by ${caller.client ?? 'this extension'}.`,
+              );
+            }
+            throw new Error(r.reason);
+          }
           if (action === 'resume' && r.wasBroken) {
             // Otherwise a second break could not tell again.
             try {
@@ -490,12 +518,20 @@ export function createLookoutsService(d: {
         })(),
       ),
 
-    list: () => d.store.overview(),
+    async list(caller) {
+      const all = await d.store.overview();
+      const only = caller ? scopeOf(caller) : undefined;
+      return only === undefined
+        ? all
+        : all.filter((l) => l.createdBy.ext === only);
+    },
 
-    async get(id) {
+    async get(id, caller) {
       const found = await d.store.detail(id, FIRING_LIMIT);
+      const only = caller ? scopeOf(caller) : undefined;
       if (
         !found ||
+        (only !== undefined && found.lookout.createdBy.ext !== only) ||
         found.lookout.deletedAt !== null ||
         found.lookout.activeVersion === null
       ) {

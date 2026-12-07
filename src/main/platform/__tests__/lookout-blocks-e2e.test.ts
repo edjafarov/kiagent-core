@@ -37,6 +37,7 @@ const CHILD_ENTRY = path.resolve(__dirname, '../extension-host-entry.ts');
 const SOURCE = path.join(__dirname, 'fixtures', 'ext-lookout-source');
 const NET = path.join(__dirname, 'fixtures', 'ext-lookout-net');
 const BAD = path.join(__dirname, 'fixtures', 'ext-lookout-bad');
+const TWIN = path.join(__dirname, 'fixtures', 'ext-lookout-twin');
 const MANY = path.join(__dirname, 'fixtures', 'ext-lookout-many');
 const BUNDLED = path.join(__dirname, 'fixtures', 'ext-lookout-bundled');
 const MIN = 60_000;
@@ -222,6 +223,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     await install(NET);
     await install(BAD);
     await install(MANY);
+    await install(TWIN);
     await waitFor(() => status('ext.lookout-bundled') === 'activated');
   });
 
@@ -449,7 +451,9 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     );
 
     // Its own: it can list, get and pause it.
-    const mine = listed[0];
+    const mine = (listed as unknown as { id: string; state: string }[]).find(
+      (l) => l.state === 'active',
+    )!;
     expect(await viaSource('get', mine.id)).toMatchObject({
       lookout: { id: mine.id },
     });
@@ -458,6 +462,36 @@ describe('extensions contribute lookout blocks through a real forked host', () =
       state: 'paused',
     });
     await viaSource('manage', mine.id, 'resume');
+  });
+
+  it('two extensions with the same name cannot see or manage each other’s lookouts', async () => {
+    const twin = (method: string, ...args: unknown[]) =>
+      call('twin.call', { method, args });
+    const mine = ((await viaSource('list')) as unknown as { id: string }[])[0];
+    expect(mine).toBeDefined();
+    const sameName = 'This lookout was not set up by Lookout source fixture.';
+    expect(await twin('list')).toEqual([]);
+    expect(await twin('get', mine.id)).toBeNull();
+    expect(await twin('manage', mine.id, 'stop')).toMatchObject({
+      message: sameName,
+    });
+    // The twin can set up its own, and the first extension does not see it.
+    const preview = (await twin('preview', {
+      request: 'the twin watches ticks',
+      definition: definition('ext.lookout-source/ticks', ['t']),
+    })) as { draftId: string };
+    const created = (await twin('create', preview.draftId)) as { id: string };
+    expect(
+      ((await twin('list')) as unknown as { id: string }[]).map((l) => l.id),
+    ).toEqual([created.id]);
+    expect(
+      ((await viaSource('list')) as unknown as { id: string }[]).map(
+        (l) => l.id,
+      ),
+    ).not.toContain(created.id);
+    expect(await viaSource('manage', created.id, 'stop')).toMatchObject({
+      message: sameName,
+    });
   });
 
   it('a bundled extension creates a lookout without the quiet added item and lists one the app made', async () => {

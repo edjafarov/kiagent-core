@@ -10,6 +10,7 @@ import type {
   LookoutState,
   LookoutVersion,
 } from './types';
+import { NOT_YOURS } from './types';
 
 export interface LookoutStoreOptions {
   readOnly(): boolean;
@@ -70,7 +71,7 @@ export interface LookoutStore {
     id: string;
     name: string;
     request: string;
-    createdBy: { client: string | null; transport: string };
+    createdBy: { client: string | null; transport: string; ext?: string };
     endAt: number | null;
     version: Omit<LookoutVersion, 'lookoutId' | 'version' | 'createdAt'>;
   }): Lookout;
@@ -80,10 +81,16 @@ export interface LookoutStore {
    *  already-active one is returned as it is. */
   activateDraft(
     draftId: string,
-    opts: { max: number; now: number },
+    opts: { max: number; now: number; onlyExt?: string },
   ): ActivateResult;
   /** pause / resume / stop / delete in ONE transaction, with the rules of each. */
-  manage(id: string, action: ManageAction, now: number): ManageResult;
+  manage(
+    id: string,
+    action: ManageAction,
+    now: number,
+    /** Only a lookout that extension set up may be changed. */
+    onlyExt?: string,
+  ): ManageResult;
   /** Every listed lookout with what the list shows. */
   overview(): LookoutOverviewRow[];
   detail(id: string, firingLimit: number): LookoutDetailRow | null;
@@ -152,6 +159,7 @@ interface LookoutRow {
   end_at: number | null;
   created_client: string | null;
   created_transport: string;
+  created_ext: string | null;
   active_version: number | null;
   created_at: number;
   deleted_at: number | null;
@@ -180,7 +188,11 @@ const toLookout = (r: LookoutRow): Lookout => ({
   state: r.state,
   stateReason: r.state_reason,
   endAt: r.end_at,
-  createdBy: { client: r.created_client, transport: r.created_transport },
+  createdBy: {
+    client: r.created_client,
+    transport: r.created_transport,
+    ...(r.created_ext ? { ext: r.created_ext } : {}),
+  },
   activeVersion: r.active_version,
   createdAt: r.created_at,
   deletedAt: r.deleted_at,
@@ -225,8 +237,8 @@ export function createLookoutStore(
         const at = opts.now();
         db.prepare(
           `INSERT INTO lookouts(id, name, request, state, end_at, created_client,
-             created_transport, active_version, created_at)
-           VALUES(?, ?, ?, 'active', ?, ?, ?, NULL, ?)`,
+             created_transport, created_ext, active_version, created_at)
+           VALUES(?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?)`,
         ).run(
           input.id,
           input.name,
@@ -234,6 +246,7 @@ export function createLookoutStore(
           input.endAt,
           input.createdBy.client,
           input.createdBy.transport,
+          input.createdBy.ext ?? null,
           at,
         );
         db.prepare(
@@ -260,11 +273,15 @@ export function createLookoutStore(
       );
     },
 
-    activateDraft(draftId, { max, now }) {
+    activateDraft(draftId, { max, now, onlyExt }) {
       writable('activate a lookout');
       return db.transaction((): ActivateResult => {
         const row = getRow(draftId);
         if (!row || row.deleted_at !== null) {
+          return { ok: false, reason: 'expired' };
+        }
+        // A draft someone else previewed is as good as gone to this caller.
+        if (onlyExt !== undefined && row.created_ext !== onlyExt) {
           return { ok: false, reason: 'expired' };
         }
         if (row.active_version !== null) {
@@ -285,7 +302,7 @@ export function createLookoutStore(
       })();
     },
 
-    manage(id, action, now) {
+    manage(id, action, now, onlyExt) {
       writable('change a lookout');
       return db.transaction((): ManageResult => {
         const row = getRow(id);
@@ -294,6 +311,9 @@ export function createLookoutStore(
           reason: 'There is no such lookout.',
         } as const;
         if (!row || row.active_version === null) return none;
+        if (onlyExt !== undefined && row.created_ext !== onlyExt) {
+          return { ok: false, reason: NOT_YOURS };
+        }
         if (row.deleted_at !== null && action !== 'delete') return none;
         const wasBroken = row.state === 'broken';
         const done = (): ManageResult => ({

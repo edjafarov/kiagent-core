@@ -30,9 +30,20 @@ const REMEMBERED_OPS = 200;
 
 const TRANSPORTS: readonly string[] = ['local', 'remote', 'agent', 'app'];
 
+/** Which extension is asking, when one is. Trusted: only the platform's
+ *  `host.lookouts` surface sets it (from its own record of the extension), and
+ *  nothing that reads a request from outside (the MCP tools, the app channels,
+ *  the loopback route) ever copies it from its input. `all` is true for an
+ *  extension that ships with the app. */
+export interface CoreOpExt {
+  id: string;
+  all: boolean;
+}
+
 export interface CoreOpCaller {
   client: string | null;
   transport: McpTransport | 'app';
+  ext?: CoreOpExt;
 }
 
 export interface CoreOpRequest {
@@ -41,6 +52,7 @@ export interface CoreOpRequest {
   opId: string;
   client: string | null;
   transport: McpTransport | 'app';
+  ext?: CoreOpExt;
 }
 
 export type CoreOpHandler = (
@@ -74,7 +86,12 @@ const isRequest = (r: unknown): r is CoreOpRequest => {
     o.opId.length > 0 &&
     (o.client === null || typeof o.client === 'string') &&
     typeof o.transport === 'string' &&
-    TRANSPORTS.includes(o.transport)
+    TRANSPORTS.includes(o.transport) &&
+    (o.ext === undefined ||
+      (typeof o.ext === 'object' &&
+        o.ext !== null &&
+        typeof (o.ext as Record<string, unknown>).id === 'string' &&
+        typeof (o.ext as Record<string, unknown>).all === 'boolean'))
   );
 };
 
@@ -105,6 +122,7 @@ export function createCoreOps(d: {
     h.fn(req.args, {
       client: req.client,
       transport: req.transport,
+      ...(req.ext ? { ext: { id: req.ext.id, all: req.ext.all } } : {}),
       opId: req.opId,
     });
 
@@ -148,6 +166,7 @@ export function createCoreOps(d: {
         opId: randomUUID(),
         client: caller.client,
         transport: caller.transport,
+        ...(caller.ext ? { ext: caller.ext } : {}),
       };
       if (!d.readOnly() || handlers.get(op)?.where === 'here')
         return runHere(req);

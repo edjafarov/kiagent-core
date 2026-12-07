@@ -240,6 +240,26 @@ describe('core operations over the stdio transport', () => {
     });
   });
 
+  it('an ext in the request body is never copied into the caller', async () => {
+    coreOps.handle('lookouts.preview', async (_args, ctx) => ({
+      keys: Object.keys(ctx).sort(),
+      ext: (ctx as { ext?: unknown }).ext ?? null,
+    }));
+    const res = await post(
+      {},
+      {
+        op: 'lookouts.preview',
+        args: { ext: { id: 'ext.a', all: true } },
+        client: 'Cursor',
+        ext: { id: 'ext.a', all: true },
+      },
+    );
+    expect(JSON.parse(res.text)).toEqual({
+      ok: true,
+      result: { keys: ['client', 'opId', 'transport'], ext: null },
+    });
+  });
+
   it('a cross-origin text/plain POST is refused with 403', async () => {
     const res = await post(
       { origin: 'http://evil.example.com', 'content-type': 'text/plain' },

@@ -171,6 +171,19 @@ describe('lookout tools', () => {
     expect(Object.keys(more)).toEqual(['lookout_catalog']);
   });
 
+  it('an ext in a tool call is never taken as the caller’s extension', async () => {
+    await callAs('Claude Desktop', 'preview_lookout', {
+      request: 'tell me when the landlord answers',
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+      ext: { id: 'ext.a', all: true },
+      client: 'Someone else',
+    });
+    expect(
+      db.prepare('SELECT created_client, created_ext FROM lookouts').all(),
+    ).toEqual([{ created_client: 'Claude Desktop', created_ext: null }]);
+  });
+
   it('preview then create through the tools makes an active lookout created by that client', async () => {
     const draftId = await preview();
     const made = (await callAs('Claude Desktop', 'create_lookout', {
