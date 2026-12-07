@@ -15,7 +15,7 @@ import {
   type AttentionService,
 } from '../../attention/service';
 import { openDb, type AppDb } from '../../db/app-db';
-import { createCoreOps } from '../../core/ops';
+import { createCoreOps, type CoreOps } from '../../core/ops';
 import { createDbUserPrefsStore, createPrefs } from '../../core/prefs';
 import { startMcp, type McpServerHandle } from '../../core/mcp/server';
 import { buildBuiltinTools } from '../../core/mcp/tools';
@@ -32,6 +32,7 @@ describe('core operations over the stdio transport', () => {
   let db: AppDb;
   let attention: AttentionService;
   let handle: McpServerHandle;
+  let coreOps: CoreOps;
   const shown: Array<{ title: string; body: string }> = [];
 
   beforeEach(async () => {
@@ -49,7 +50,7 @@ describe('core operations over the stdio transport', () => {
     );
     await prefs.ready;
     await prefs.attachUser(createDbUserPrefsStore(db, () => true));
-    const coreOps = createCoreOps({
+    coreOps = createCoreOps({
       readOnly: () => false,
       forward: async () => {
         throw new Error('the leader never forwards');
@@ -210,19 +211,32 @@ describe('core operations over the stdio transport', () => {
   });
 
   it('the caller transport is always local, whatever the body claims', async () => {
+    coreOps.handle('lookouts.preview', async (_args, ctx) => ({
+      client: ctx.client,
+      transport: ctx.transport,
+    }));
     const res = await post(
       {},
       {
-        op: 'headsup.add',
-        args: { title: 'Hi' },
+        op: 'lookouts.preview',
+        args: {},
         client: 'Cursor',
         transport: 'remote',
       },
     );
     expect(JSON.parse(res.text)).toEqual({
       ok: true,
-      result: { delivered: 'notified' },
+      result: { client: 'Cursor', transport: 'local' },
     });
+  });
+
+  it('a cross-origin text/plain POST is refused with 403', async () => {
+    const res = await post(
+      { origin: 'http://evil.example.com', 'content-type': 'text/plain' },
+      { op: 'headsup.add', args: { title: 'Nope' }, client: 'evil' },
+    );
+    expect(res.status).toBe(403);
+    expect(await attention.list()).toHaveLength(0);
   });
 
   it('a server given no core operations does not serve /core/op', async () => {
