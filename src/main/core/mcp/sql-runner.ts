@@ -10,7 +10,12 @@
  * The child is injected as a `RunnerChild` so the same machine runs over
  * Electron's utilityProcess in the app and child_process.fork in jest.
  */
-import type { QuerySqlExecutor, QuerySqlResult } from './tools/query-sql';
+import {
+  assertBind,
+  type QuerySqlBind,
+  type QuerySqlExecutor,
+  type QuerySqlResult,
+} from './tools/query-sql';
 
 export interface RunnerChild {
   readonly pid: number | undefined;
@@ -77,6 +82,7 @@ export interface SqlRunnerOptions {
 
 interface Job {
   sql: string;
+  bind?: QuerySqlBind;
   resolve(r: QuerySqlResult): void;
   reject(e: Error): void;
   enqueuedAt: number;
@@ -205,7 +211,9 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
     const startedAt = now();
     const timer = setTimeout(() => onTimeout(id), opts.timeoutMs);
     current = { id, job, startedAt, timer };
-    child!.send({ id, sql: job.sql });
+    child!.send(
+      job.bind ? { id, sql: job.sql, bind: job.bind } : { id, sql: job.sql },
+    );
   }
 
   function onTimeout(id: number): void {
@@ -297,8 +305,16 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
     else if (state === 'ready' && !current) startNext();
   }
 
-  const exec: QuerySqlExecutor = (sql) =>
+  const exec: QuerySqlExecutor = (sql, bind) =>
     new Promise<QuerySqlResult>((resolve, reject) => {
+      if (bind !== undefined) {
+        try {
+          assertBind(bind);
+        } catch (e) {
+          reject(e as Error);
+          return;
+        }
+      }
       if (closed || state === 'stuck') {
         reject(new Error(SQL_UNAVAILABLE));
         return;
@@ -307,7 +323,7 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
         reject(new Error(SQL_STILL_STOPPING));
         return;
       }
-      queue.push({ sql, resolve, reject, enqueuedAt: now() });
+      queue.push({ sql, bind, resolve, reject, enqueuedAt: now() });
       pump();
     });
 

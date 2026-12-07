@@ -31,7 +31,7 @@ export function createInProcessSqlExecutor(
   conn: BetterSqlite3.Database,
 ): SqlExecutorHandle {
   return {
-    exec: async (sql) => runQuerySql(conn, sql),
+    exec: async (sql, bind) => runQuerySql(conn, sql, bind),
     stop: async () => {},
   };
 }

@@ -55,10 +55,14 @@ process.on('disconnect', () => process.exit(0));
     });
     const conn = db._conn!;
     onMessage((m) => {
-      const req = m as { id: number; sql: string };
+      const req = m as {
+        id: number;
+        sql: string;
+        bind?: Record<string, string | number | null>;
+      };
       const started = performance.now();
       try {
-        const { result, bytes } = runQuerySqlBounded(conn, req.sql);
+        const { result, bytes } = runQuerySqlBounded(conn, req.sql, req.bind);
         send({
           id: req.id,
           ok: true,

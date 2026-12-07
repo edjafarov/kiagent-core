@@ -126,4 +126,67 @@ describe('createRawSqlTools', () => {
       await sqlh.stop();
     }
   });
+
+  describe('bound parameters', () => {
+    it('a named parameter is bound', async () => {
+      const dbPath = path.join(dir, 'test.db');
+      await seedCorpus(dbPath);
+      const sqlh = createTestSqlExecutor(dbPath);
+      try {
+        const r = await sqlh.exec('SELECT :a AS v, :n AS n, :z AS z', {
+          a: "x'; --",
+          n: 7,
+          z: null,
+        });
+        expect(r.rows).toEqual([{ v: "x'; --", n: 7, z: null }]);
+      } finally {
+        await sqlh.stop();
+      }
+    });
+
+    it('a statement with no bind still works', async () => {
+      const dbPath = path.join(dir, 'test.db');
+      await seedCorpus(dbPath);
+      const sqlh = createTestSqlExecutor(dbPath);
+      try {
+        const r = await sqlh.exec('SELECT 1 AS one');
+        expect(r.rows).toEqual([{ one: 1 }]);
+      } finally {
+        await sqlh.stop();
+      }
+    });
+
+    it('a parameter missing from bind fails with the database message', async () => {
+      const dbPath = path.join(dir, 'test.db');
+      await seedCorpus(dbPath);
+      const sqlh = createTestSqlExecutor(dbPath);
+      try {
+        await expect(sqlh.exec('SELECT :a AS v', {})).rejects.toThrow(
+          /Missing named parameter "a"/,
+        );
+      } finally {
+        await sqlh.stop();
+      }
+    });
+
+    it.each([
+      ['a name with a colon', { ':a': 1 }, /bind name/],
+      ['a name starting with a capital', { A: 1 }, /bind name/],
+      ['a non-finite number', { a: Infinity }, /bind value a/],
+      ['an object value', { a: {} }, /bind value a/],
+      ['a boolean value', { a: true }, /bind value a/],
+      ['a text over 10000 characters', { a: 'x'.repeat(10_001) }, /10000/],
+    ])('refuses %s before anything runs', async (_n, bind, re) => {
+      const dbPath = path.join(dir, 'test.db');
+      await seedCorpus(dbPath);
+      const sqlh = createTestSqlExecutor(dbPath);
+      try {
+        await expect(
+          sqlh.exec('SELECT 1 AS one', bind as never),
+        ).rejects.toThrow(re);
+      } finally {
+        await sqlh.stop();
+      }
+    });
+  });
 });

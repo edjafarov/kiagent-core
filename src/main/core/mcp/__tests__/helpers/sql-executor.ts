@@ -14,7 +14,7 @@ export function createTestSqlExecutor(dbPath: string): SqlExecutorHandle {
     return opened;
   };
   return {
-    exec: async (sql) => (await open()).inner.exec(sql),
+    exec: async (sql, bind) => (await open()).inner.exec(sql, bind),
     stop: async () => {
       if (!opened) return;
       const { db } = await opened;

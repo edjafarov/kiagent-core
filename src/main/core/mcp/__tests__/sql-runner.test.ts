@@ -92,6 +92,21 @@ describe('createSqlRunner', () => {
     expect(runner.diagnostics().state).toBe('ready');
   });
 
+  it('sends the bind with the statement, and refuses a bad bind before spawning', async () => {
+    const { runner, children, spawn } = harness();
+    await expect(runner.exec('SELECT :a', { Bad: 1 })).rejects.toThrow(
+      /bind name/,
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    const p = runner.exec('SELECT :a', { a: 'x' });
+    children[0].say({ t: 'ready' });
+    expect(children[0].sent).toEqual([
+      { id: 1, sql: 'SELECT :a', bind: { a: 'x' } },
+    ]);
+    children[0].say(reply(1));
+    await p;
+  });
+
   it('passes a SQL error message through unchanged', async () => {
     const { runner, children } = harness();
     const p = runner.exec('SELECT * FROM nope');

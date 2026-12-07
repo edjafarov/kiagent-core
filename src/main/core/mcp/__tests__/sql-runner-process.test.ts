@@ -109,6 +109,14 @@ describe('SQL runner over real child processes', () => {
     expect(runner.diagnostics().timeouts).toBe(1);
   });
 
+  it('a bound parameter reaches the child and comes back as data', async () => {
+    runner = real(5_000);
+    const r = await runner.exec('SELECT :a AS v', {
+      a: "x'; DROP TABLE t; --",
+    });
+    expect(r.rows).toEqual([{ v: "x'; DROP TABLE t; --" }]);
+  });
+
   it('real read worker keeps answering search + document while a runaway statement runs in the runner', async () => {
     const writerDb = await openDb(dbPath);
     const store = openStore(writerDb, {

@@ -45,6 +45,7 @@ import type { BootDeps, CorePlatform } from './core/boot';
 import { installCrashRecovery } from './core/crash-recovery';
 import { createActivityLog, type ActivityLog } from './core/mcp/activity';
 import { createSqlRunner } from './core/mcp/sql-runner';
+import type { QuerySqlExecutor } from './core/mcp/tools/query-sql';
 import { utilityRunnerChild } from './core/mcp/sql-runner-spawn';
 import { demoteHost } from './core/child-priority';
 import { startMcp } from './core/mcp/server';
@@ -197,6 +198,9 @@ export interface RuntimeHost {
 /** What the host needs to answer the renderer and drive the tray. */
 export interface RuntimeHandles {
   platform: CorePlatform;
+  /** The read-only SQL runner (one killable process) the MCP tools and the
+   *  lookouts service share; startMcp owns its stop. */
+  sqlExec: QuerySqlExecutor;
   lastPush(): AppStatePush;
   patchState(partial: Partial<AppState>): void;
   bundled: {
@@ -579,20 +583,21 @@ export function createRuntime(host: RuntimeHost): Runtime {
       forward: (req) => p.sync.forward(req),
       masterName: () => p.sync.masterName(),
     });
+    const sqlRunner = createSqlRunner({
+      spawn: () =>
+        utilityRunnerChild(
+          sqlRunnerFile,
+          { KIA_SQL_RUNNER_DB: path.join(dataDir, 'kiagent.db') },
+          (line) => p.logSink.log('sql-runner', 'warn', line),
+        ),
+      timeoutMs: 10_000,
+      idleMs: 300_000,
+      log: (level, msg) => p.logSink.log('sql-runner', level, msg),
+    });
     const mcpServer = await startMcp({
       core: { coreOps },
       query: p.readsFor('mcp'),
-      sqlExecutor: createSqlRunner({
-        spawn: () =>
-          utilityRunnerChild(
-            sqlRunnerFile,
-            { KIA_SQL_RUNNER_DB: path.join(dataDir, 'kiagent.db') },
-            (line) => p.logSink.log('sql-runner', 'warn', line),
-          ),
-        timeoutMs: 10_000,
-        idleMs: 300_000,
-        log: (level, msg) => p.logSink.log('sql-runner', level, msg),
-      }),
+      sqlExecutor: sqlRunner,
       logSink: p.logSink,
       dataDir,
       onActivity: (rec) => act.append(rec),
@@ -1277,6 +1282,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
 
     return {
       platform: p,
+      sqlExec: sqlRunner.exec,
       lastPush: () => lastPush,
       patchState,
       bundled,

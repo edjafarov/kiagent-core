@@ -32,8 +32,49 @@ export interface QuerySqlResult {
   hint?: string;
 }
 
+/** Named parameters for a statement: `:name` in the SQL, never pasted in. */
+export type QuerySqlBind = Record<string, string | number | null>;
+
 /** What the MCP tool (and the runner process) executes SQL with. */
-export type QuerySqlExecutor = (sql: string) => Promise<QuerySqlResult>;
+export type QuerySqlExecutor = (
+  sql: string,
+  bind?: QuerySqlBind,
+) => Promise<QuerySqlResult>;
+
+const BIND_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;
+export const MAX_BIND_TEXT = 10_000;
+
+/** Problems with a bind object; empty = usable. */
+export function checkBind(bind: unknown): string[] {
+  if (typeof bind !== 'object' || bind === null || Array.isArray(bind)) {
+    return ['bind must be an object'];
+  }
+  const out: string[] = [];
+  for (const [name, v] of Object.entries(bind)) {
+    if (!BIND_NAME.test(name)) {
+      out.push(
+        `bind name ${name} is not allowed (use letters, digits and _, starting with a lowercase letter)`,
+      );
+      continue;
+    }
+    if (typeof v === 'string') {
+      if (v.length > MAX_BIND_TEXT) {
+        out.push(
+          `bind value ${name} must be at most ${MAX_BIND_TEXT} characters`,
+        );
+      }
+    } else if (v !== null && !(typeof v === 'number' && Number.isFinite(v))) {
+      out.push(`bind value ${name} must be text, a number or null`);
+    }
+  }
+  return out;
+}
+
+/** Throws the first problem as a sentence; nothing runs before this. */
+export function assertBind(bind: unknown): void {
+  const [first] = checkBind(bind);
+  if (first) throw new Error(`query_sql: ${first}`);
+}
 
 export const MAX_ROWS = 500;
 /** One string value is cut at this many UTF-8 BYTES (never inside a code
@@ -72,7 +113,9 @@ function cutValue(v: unknown): { value: unknown; cut: boolean } {
 export function runQuerySqlBounded(
   conn: BetterSqlite3.Database,
   sql: string,
+  bind?: QuerySqlBind,
 ): { result: QuerySqlResult; bytes: number } {
+  if (bind !== undefined) assertBind(bind);
   const stripped = sql
     .replace(/^\s+/, '')
     .replace(/^(--[^\n]*\n)+/, '') // drop ALL leading -- comment lines
@@ -90,9 +133,9 @@ export function runQuerySqlBounded(
   let rowCut = false;
   let byteCut = false;
   let valueCut = false;
-  for (const raw of stmt.iterate() as IterableIterator<
-    Record<string, unknown>
-  >) {
+  for (const raw of (bind
+    ? stmt.iterate(bind)
+    : stmt.iterate()) as IterableIterator<Record<string, unknown>>) {
     if (rows.length >= MAX_ROWS) {
       rowCut = true;
       break;
@@ -154,6 +197,7 @@ export function runQuerySqlBounded(
 export function runQuerySql(
   conn: BetterSqlite3.Database,
   sql: string,
+  bind?: QuerySqlBind,
 ): QuerySqlResult {
-  return runQuerySqlBounded(conn, sql).result;
+  return runQuerySqlBounded(conn, sql, bind).result;
 }
