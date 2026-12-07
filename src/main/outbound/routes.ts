@@ -42,7 +42,11 @@ function sendHtml(
   res.end(html);
 }
 
-function sendJson(res: http.ServerResponse, body: unknown, status = 200): void {
+export function sendJson(
+  res: http.ServerResponse,
+  body: unknown,
+  status = 200,
+): void {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'X-Content-Type-Options': 'nosniff',
@@ -56,14 +60,14 @@ function sendJson(res: http.ServerResponse, body: unknown, status = 200): void {
 // memory per request — reject it instead of accumulating chunks forever.
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 
-class BodyTooLargeError extends Error {
+export class BodyTooLargeError extends Error {
   constructor(max = MAX_JSON_BODY_BYTES) {
     super(`request body exceeds ${max} bytes`);
     this.name = 'BodyTooLargeError';
   }
 }
 
-function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+export function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return readBody(req, MAX_JSON_BODY_BYTES).then((text) =>
     text ? JSON.parse(text) : null,
   );

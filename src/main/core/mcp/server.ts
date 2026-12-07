@@ -26,6 +26,7 @@ import type { McpActivityRecord, McpTool, Query } from '@shared/contracts';
 import type { CalendarOutService } from '@main/calendar-out/service';
 import type { OutboundService } from '@main/outbound/service';
 import { createOutboundRoutes } from '@main/outbound/routes';
+import { createCoreOpRoute } from './core-op-route';
 
 import { inForeground, type Admission } from '../admission';
 import type { LogSink } from '../engine/engine';
@@ -334,6 +335,8 @@ export async function startMcp(deps: McpDeps): Promise<McpServerHandle> {
     ? createOutboundRoutes(deps.outbound, deps.calendar)
     : null;
 
+  const coreOpRoute = deps.core ? createCoreOpRoute(deps.core.coreOps) : null;
+
   // A reusable session dispatcher: owns ONE `mcp-session-id`-keyed pool and its
   // own idle-sweep timer, but closes over the SAME live registry/query/logSink/
   // onActivity as every other dispatcher — so loopback and the product remote
@@ -504,6 +507,13 @@ export async function startMcp(deps: McpDeps): Promise<McpServerHandle> {
         if (outboundRoutes && (await outboundRoutes.handle(req, res, url))) {
           return;
         }
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+
+      if (url.pathname === '/core/op') {
+        if (coreOpRoute && (await coreOpRoute.handle(req, res))) return;
         res.writeHead(404);
         res.end();
         return;

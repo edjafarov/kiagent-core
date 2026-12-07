@@ -7,21 +7,18 @@
  * there).
  */
 import { withLogMessage } from '../core/mcp/log-safe';
-import { PORT_CANDIDATES } from '../core/mcp/server';
+import {
+  PORT_CANDIDATES,
+  probeAppPort,
+  timedOut,
+  type ApiResponse,
+} from './app-port';
 import type { OutboundToolOp } from '../outbound/ops';
 import type { CalendarToolApi } from '../calendar-out/service';
 import type { OutboundToolApi } from '../outbound/service';
 
-type ApiResponse =
-  | { ok: true; result: unknown }
-  | { ok: false; error: string; logMessage?: string };
-
 /** An op may wait on Gmail/Outlook (a send's deadline is 60 s). */
 const OP_TIMEOUT_MS = 90_000;
-
-// A DOMException, not always an Error in this realm: match by name.
-const timedOut = (e: unknown) =>
-  ['TimeoutError', 'AbortError'].includes((e as { name?: string })?.name ?? '');
 
 export function createOutboundProxy(
   fetchFn: typeof fetch = fetch,
@@ -40,31 +37,14 @@ export function createOutboundProxy(
     return (await res.json()) as ApiResponse;
   };
 
-  const probe = async (): Promise<number> => {
-    for (const port of ports) {
-      try {
-        const res = await fetchFn(`http://127.0.0.1:${port}/outbox/api`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ op: 'ping' satisfies OutboundToolOp }),
-          signal: AbortSignal.timeout(1000),
-        });
-        const parsed = (await res.json()) as ApiResponse;
-        if (
-          parsed.ok &&
-          (parsed.result as { pong?: string })?.pong === 'kiagent-outbox'
-        ) {
-          return port;
-        }
-      } catch {
-        /* next candidate */
-      }
-    }
-    throw new Error(
-      'The KIAgent app is not running — outbound drafting needs the app ' +
+  const probe = (): Promise<number> =>
+    probeAppPort(fetchFn, ports, {
+      path: '/outbox/api',
+      pong: 'kiagent-outbox',
+      notRunning:
+        'The KIAgent app is not running — outbound drafting needs the app ' +
         'open. Start KIAgent and try again.',
-    );
-  };
+    });
 
   // `op: OutboundToolOp` (not `string`) is what keeps this client's
   // forwards below spelled the way the route dispatcher reads them — the

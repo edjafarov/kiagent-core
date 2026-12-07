@@ -33,6 +33,7 @@ import {
 import { openCorpusReadConnection } from '../db/app-db';
 import { createCorpusQuery } from '../core/store/corpus-query';
 import type { AppDb } from '../db/app-db';
+import { createCoreOpsProxy } from './core-ops-proxy';
 import { createOutboundProxy } from './outbound-proxy';
 
 function parseDbArg(argv: string[]): string | null {
@@ -120,7 +121,15 @@ async function main(): Promise<void> {
   const registry = createToolRegistry([
     ...(() => {
       const proxy = createOutboundProxy();
-      return buildBuiltinTools(query, proxy, proxy);
+      return buildBuiltinTools(
+        query,
+        proxy,
+        proxy,
+        undefined,
+        undefined,
+        undefined,
+        { coreOps: createCoreOpsProxy() },
+      );
     })(),
     ...rawSql.tools,
   ]);

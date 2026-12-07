@@ -19,6 +19,9 @@ const OP_NAMES = [
 
 export type CoreOpName = (typeof OP_NAMES)[number];
 
+export const isCoreOpName = (op: unknown): op is CoreOpName =>
+  typeof op === 'string' && (OP_NAMES as readonly string[]).includes(op);
+
 const TRANSPORTS: readonly string[] = ['local', 'remote', 'agent', 'app'];
 
 export interface CoreOpCaller {
