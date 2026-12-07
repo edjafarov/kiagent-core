@@ -779,8 +779,6 @@ describe('attention validation', () => {
 });
 
 describe('from', () => {
-  const policy = ATTENTION_ACTION_POLICY;
-
   it('accepts an item without from and serialises it without the key', () => {
     expect(Object.keys(validateAttentionItem(item(), policy)).sort()).toEqual([
       'actions',
