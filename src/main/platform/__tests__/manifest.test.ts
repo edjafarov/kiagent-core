@@ -34,6 +34,12 @@ describe('parseManifest', () => {
     expect(m.contributes.sources).toEqual(['basicsrc']);
   });
 
+  it('a manifest whose id starts core. is refused', () => {
+    expect(() => parseManifest({ ...GOOD, id: 'core.heads-up' })).toThrow(
+      /extension ids starting "core\." are reserved/,
+    );
+  });
+
   it('rejects a manifest without contributes (required since 2.0.0)', () => {
     const { contributes: _drop, ...rest } = GOOD;
     expect(() => parseManifest(rest)).toThrow(ManifestError);

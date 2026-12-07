@@ -951,4 +951,109 @@ describe('createAttentionService', () => {
       }
     }
   }, 20000);
+
+  describe('add (core producers)', () => {
+    const core = 'core.heads-up';
+    const coreItem = (
+      name: string,
+      overrides: Partial<AttentionItemWire> = {},
+    ): AttentionItemWire => ({
+      ...item(`${core}:${name}`),
+      producer: core,
+      ...overrides,
+    });
+
+    it('add leaves the producer earlier items open', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      await service.add(core, coreItem('a'));
+      await service.add(core, coreItem('b'));
+      const listed = await service.list();
+      expect(listed.map((i) => i.id).sort()).toEqual([
+        'core.heads-up:a',
+        'core.heads-up:b',
+      ]);
+      await service.dispose();
+    });
+
+    it('core producers are listed with no extension activated', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      service.setExtensions([]);
+      await service.add(core, coreItem('a'));
+      await expect(service.list()).resolves.toHaveLength(1);
+      await service.dispose();
+    });
+
+    it('add of the same id twice reports added once', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      await expect(service.add(core, coreItem('a'))).resolves.toEqual({
+        added: true,
+      });
+      await expect(service.add(core, coreItem('a'))).resolves.toEqual({
+        added: false,
+      });
+      await service.dispose();
+    });
+
+    it('add reports added:false for an id whose row was pruned', async () => {
+      let now = 1_000;
+      const service = createAttentionService({
+        db,
+        onChanged: jest.fn(),
+        clock: () => now,
+      });
+      await service.add(core, coreItem('a'));
+      await service.dismiss('core.heads-up:a');
+      now += 8 * 24 * 60 * 60 * 1000;
+      await service.list();
+      const rows = db._conn!.prepare('SELECT * FROM attention_items').all();
+      expect(rows).toEqual([]);
+      await expect(service.add(core, coreItem('a'))).resolves.toEqual({
+        added: false,
+      });
+      await service.dispose();
+    });
+
+    it('add refuses an extension producer', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      service.setExtensions([extension()]);
+      const result = await service.add(producer, item());
+      expect(result.added).toBe(false);
+      expect(typeof result.rejected).toBe('string');
+      expect(db._conn!.prepare('SELECT * FROM attention_items').all()).toEqual(
+        [],
+      );
+      await service.dispose();
+    });
+
+    it('add rejects an invalid item with the validator reason', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      const result = await service.add(core, {
+        ...coreItem('a'),
+        from: 'x'.repeat(61),
+      });
+      expect(result).toEqual({
+        added: false,
+        rejected: 'invalid attention item',
+      });
+      await service.dispose();
+    });
+
+    it('add stores from and returns it on list', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      await service.add(core, coreItem('a', { from: 'Anna' }));
+      const [listed] = await service.list();
+      expect(listed.from).toBe('Anna');
+      await service.dispose();
+    });
+
+    it('publish for an extension producer still resolves that producer missing items', async () => {
+      const service = createAttentionService({ db, onChanged: jest.fn() });
+      service.setExtensions([extension()]);
+      await service.publish(producer, [item(`${producer}:one`)]);
+      await service.publish(producer, [item(`${producer}:two`)]);
+      const listed = await service.list();
+      expect(listed.map((i) => i.id)).toEqual(['kiagent.test:two']);
+      await service.dispose();
+    });
+  });
 });

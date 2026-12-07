@@ -1,5 +1,8 @@
 import type { ExtensionSnapshot } from '@shared/contracts';
-import type { AttentionItemWire } from '@shared/attention';
+import {
+  CORE_ATTENTION_PRODUCERS,
+  type AttentionItemWire,
+} from '@shared/attention';
 
 import type { AppDb } from '../db/app-db';
 import {
@@ -11,7 +14,7 @@ import {
   type AttentionTx,
   type AttentionTxResult,
 } from './attention-tx';
-import { validateBatch } from './validate';
+import { validateAttentionItem, validateBatch } from './validate';
 
 const TICK_MS = 60_000;
 
@@ -33,7 +36,15 @@ export interface AttentionPublishResult {
   rejected: Array<{ id: string; reason: string }>;
 }
 
+export interface AttentionAddResult {
+  /** True only when the revision ledger had no row for the id before this call. */
+  added: boolean;
+  rejected?: string;
+}
+
 export interface AttentionService {
+  /** Writes one item for a core producer and leaves the producer's other items alone. */
+  add(producer: string, rawItem: unknown): Promise<AttentionAddResult>;
   publish(producer: string, rawItems: unknown): Promise<AttentionPublishResult>;
   resolve(
     producer: string,
@@ -103,7 +114,8 @@ export function createAttentionService(
     ? createAttentionTx(deps.db._conn, { policy, now: clock })
     : null;
 
-  let available = new Set<string>();
+  // Core producers are not extensions: they are always available.
+  let available = new Set<string>(CORE_ATTENTION_PRODUCERS);
   let disposed = false;
   let disposal: Promise<void> | undefined;
   const admitted = new Set<Promise<unknown>>();
@@ -278,6 +290,40 @@ export function createAttentionService(
       );
     },
 
+    add(producer, rawItem) {
+      if (disposed) return disposedMutation();
+      if (!(CORE_ATTENTION_PRODUCERS as readonly string[]).includes(producer)) {
+        return Promise.resolve({
+          added: false,
+          rejected: 'not a core attention producer',
+        });
+      }
+      let item: AttentionItemWire;
+      try {
+        item = validateAttentionItem(rawItem, policy);
+        if (item.producer !== producer) {
+          throw new Error('producer or duplicate id mismatch');
+        }
+      } catch (error) {
+        return Promise.resolve({
+          added: false,
+          rejected: errorMessage(error),
+        });
+      }
+      const captured = availableAtDispatch();
+      return dispatch(
+        () =>
+          tx
+            ? tx.add({ producer, item, availableProducers: captured })
+            : deps.db.proc!('attention.add', {
+                producer,
+                item,
+                availableProducers: captured,
+              }),
+        (result) => ({ added: result.added === true }),
+      );
+    },
+
     resolve(producer, id, revision) {
       if (disposed) return disposedMutation();
       if (
@@ -346,9 +392,10 @@ export function createAttentionService(
 
     setExtensions(snapshot) {
       if (disposed) return;
-      const next = new Set(
-        snapshot.filter(isAvailable).map((extension) => extension.id),
-      );
+      const next = new Set<string>(CORE_ATTENTION_PRODUCERS);
+      for (const extension of snapshot) {
+        if (isAvailable(extension)) next.add(extension.id);
+      }
       if (
         next.size === available.size &&
         [...next].every((id) => available.has(id))

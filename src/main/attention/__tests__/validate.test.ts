@@ -777,3 +777,41 @@ describe('attention validation', () => {
     ).toThrow();
   });
 });
+
+describe('from', () => {
+  const policy = ATTENTION_ACTION_POLICY;
+
+  it('accepts an item without from and serialises it without the key', () => {
+    expect(Object.keys(validateAttentionItem(item(), policy)).sort()).toEqual([
+      'actions',
+      'createdAt',
+      'detail',
+      'dueAt',
+      'expiresAt',
+      'id',
+      'kind',
+      'priority',
+      'producer',
+      'resolvedBy',
+      'revision',
+      'state',
+      'title',
+      'updatedAt',
+    ]);
+  });
+
+  it('keeps a from of 60 characters and rejects 61', () => {
+    expect(
+      validateAttentionItem(item({ from: 'x'.repeat(60) }), policy).from,
+    ).toBe('x'.repeat(60));
+    expect(() =>
+      validateAttentionItem(item({ from: 'x'.repeat(61) }), policy),
+    ).toThrow('invalid attention item');
+  });
+
+  it('rejects a from with a control character', () => {
+    expect(() => validateAttentionItem(item({ from: 'a\nb' }), policy)).toThrow(
+      'invalid attention item',
+    );
+  });
+});

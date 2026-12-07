@@ -28,6 +28,7 @@ const ITEM_KEYS = new Set([
   'resolvedBy',
   'actions',
   'people',
+  'from',
 ]);
 const ACTION_KEYS = new Set(['id', 'label', 'target']);
 const TARGET_KEYS = new Set(['view', 'params']);
@@ -265,6 +266,8 @@ export function validateAttentionItem(
   const { actions } = input;
   const hasPeople = Object.prototype.hasOwnProperty.call(input, 'people');
   const people = hasPeople ? input.people : undefined;
+  const hasFrom = Object.prototype.hasOwnProperty.call(input, 'from');
+  const from = hasFrom ? input.from : undefined;
   if (
     typeof input.id !== 'string' ||
     typeof input.producer !== 'string' ||
@@ -296,7 +299,10 @@ export function validateAttentionItem(
     (input.state === 'expired' && input.resolvedBy !== null) ||
     !hasSafeArrayShape(actions) ||
     actions.length > 3 ||
-    (people !== undefined && (!hasSafeArrayShape(people) || people.length > 8))
+    (people !== undefined &&
+      (!hasSafeArrayShape(people) || people.length > 8)) ||
+    (hasFrom &&
+      (typeof from !== 'string' || from.length === 0 || !safeText(from, 60)))
   ) {
     throw new Error('invalid attention item');
   }
@@ -333,6 +339,7 @@ export function validateAttentionItem(
     resolvedBy: input.resolvedBy,
     actions: copiedActions,
     ...(copiedPeople ? { people: copiedPeople } : {}),
+    ...(typeof from === 'string' ? { from } : {}),
   } as AttentionItemWire;
 }
 

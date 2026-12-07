@@ -36,6 +36,8 @@ export interface AttentionTxSuccess {
   changed: boolean;
   rowFailures: AttentionRowFailure[];
   items?: AttentionItemWire[];
+  /** Set by `add`: the revision ledger had no row for the id before the call. */
+  added?: boolean;
 }
 
 export interface AttentionTxFailure {
@@ -50,6 +52,11 @@ export interface AttentionTx {
   publish(args: {
     producer: string;
     items: AttentionItemWire[];
+    availableProducers: string[];
+  }): AttentionTxResult;
+  add(args: {
+    producer: string;
+    item: AttentionItemWire;
     availableProducers: string[];
   }): AttentionTxResult;
   resolve(args: {
@@ -287,6 +294,71 @@ export function createAttentionTx(
     return true;
   };
 
+  /** Upserts one item unless the ledger already holds this revision or a newer
+   *  one. Returns whether a visible change happened. */
+  const storeItem = (
+    item: AttentionItemWire,
+    now: number,
+    available: Set<string>,
+    failures: AttentionRowFailure[],
+  ): boolean => {
+    const { producer } = item;
+    let changed = false;
+    const existing = getRow(item.id);
+    const ledger = getRevision(item.id);
+    let stored: AttentionItemWire | undefined;
+    let storedInvalid = false;
+    if (existing) {
+      stored = parseRow(existing, failures);
+      storedInvalid = stored === undefined;
+    }
+    const equalRevisionRepair = Boolean(
+      existing &&
+        ledger &&
+        storedInvalid &&
+        item.revision === ledger.revision &&
+        item.state === 'open' &&
+        existing.state === 'open' &&
+        existing.producer === producer &&
+        ledger.state === 'open' &&
+        ledger.producer === producer,
+    );
+    if (ledger && item.revision <= ledger.revision && !equalRevisionRepair) {
+      return false;
+    }
+    const toStore =
+      item.state === 'open' && isPastExpiry(item, now)
+        ? {
+            ...item,
+            state: 'expired' as const,
+            resolvedBy: null,
+            updatedAt: now,
+          }
+        : item;
+    const transitionAt = toStore.state === 'open' ? 0 : now;
+    upsertItemStatement.run(
+      item.id,
+      producer,
+      JSON.stringify(toStore),
+      toStore.state,
+      toStore.revision,
+      transitionAt,
+    );
+    upsertRevision(toStore, toStore.state, toStore.resolvedBy, transitionAt);
+    if (available.has(producer) && toStore.state === 'open') {
+      const differs = !existing || storedInvalid || !jsonEqual(stored, toStore);
+      if (differs) changed = true;
+    }
+    if (
+      available.has(producer) &&
+      existing?.state === 'open' &&
+      toStore.state !== 'open'
+    ) {
+      changed = true;
+    }
+    return changed;
+  };
+
   const run = (
     body: (
       now: number,
@@ -343,68 +415,7 @@ export function createAttentionTx(
         const present = new Set<string>();
         for (const item of items) {
           present.add(item.id);
-          const existing = getRow(item.id);
-          const ledger = getRevision(item.id);
-          let stored: AttentionItemWire | undefined;
-          let storedInvalid = false;
-          if (existing) {
-            stored = parseRow(existing, failures);
-            storedInvalid = stored === undefined;
-          }
-          const equalRevisionRepair = Boolean(
-            existing &&
-              ledger &&
-              storedInvalid &&
-              item.revision === ledger.revision &&
-              item.state === 'open' &&
-              existing.state === 'open' &&
-              existing.producer === producer &&
-              ledger.state === 'open' &&
-              ledger.producer === producer,
-          );
-          if (
-            ledger &&
-            item.revision <= ledger.revision &&
-            !equalRevisionRepair
-          ) {
-            continue;
-          }
-          const toStore =
-            item.state === 'open' && isPastExpiry(item, now)
-              ? {
-                  ...item,
-                  state: 'expired' as const,
-                  resolvedBy: null,
-                  updatedAt: now,
-                }
-              : item;
-          const transitionAt = toStore.state === 'open' ? 0 : now;
-          upsertItemStatement.run(
-            item.id,
-            producer,
-            JSON.stringify(toStore),
-            toStore.state,
-            toStore.revision,
-            transitionAt,
-          );
-          upsertRevision(
-            toStore,
-            toStore.state,
-            toStore.resolvedBy,
-            transitionAt,
-          );
-          if (available.has(producer) && toStore.state === 'open') {
-            const differs =
-              !existing || storedInvalid || !jsonEqual(stored, toStore);
-            if (differs) changed = true;
-          }
-          if (
-            available.has(producer) &&
-            existing?.state === 'open' &&
-            toStore.state !== 'open'
-          ) {
-            changed = true;
-          }
+          if (storeItem(item, now, available, failures)) changed = true;
         }
         const currentRows = selectProducerOpenRowsStatement.all(
           producer,
@@ -419,6 +430,26 @@ export function createAttentionTx(
         }
         return { changed };
       });
+    },
+
+    add(args) {
+      const no = denied();
+      if (no) return no;
+      let added = false;
+      const result = run((now, failures) => {
+        const { producer, item, availableProducers } = args;
+        if (item.producer !== producer || !item.id.startsWith(`${producer}:`)) {
+          throw new Error('attention item producer or id prefix mismatch');
+        }
+        const available = new Set(availableProducers);
+        // The ledger outlives pruned rows, so it alone says whether this id
+        // was ever added.
+        added = getRevision(item.id) === undefined;
+        let changed = expireAndPrune(now, available, failures);
+        if (storeItem(item, now, available, failures)) changed = true;
+        return { changed };
+      });
+      return result.ok ? { ...result, added } : result;
     },
 
     resolve(args) {

@@ -1977,3 +1977,46 @@ describe('attention transaction module', () => {
     expect(listed).toMatchObject({ items: [z, a, b] });
   });
 });
+
+describe('attention tx add', () => {
+  it('does not resolve the producer other open items', () => {
+    const h = openTx();
+    const a = makeItem('a', 'core.heads-up');
+    const b = makeItem('b', 'core.heads-up');
+    h.tx.add({
+      producer: 'core.heads-up',
+      item: a,
+      availableProducers: ['core.heads-up'],
+    });
+    h.tx.add({
+      producer: 'core.heads-up',
+      item: b,
+      availableProducers: ['core.heads-up'],
+    });
+    const listed = h.tx.list({ availableProducers: ['core.heads-up'] });
+    expect(listed.ok && listed.items?.map((i) => i.id).sort()).toEqual([
+      'core.heads-up:a',
+      'core.heads-up:b',
+    ]);
+  });
+
+  it('is refused on a read-only device', () => {
+    const db = new Database(':memory:');
+    openDatabases.add(db);
+    migrate(db);
+    const tx = createAttentionTx(db, {
+      policy: ATTENTION_ACTION_POLICY,
+      now: () => 1_000,
+      readOnly: () => true,
+    });
+    const result = tx.add({
+      producer: 'core.heads-up',
+      item: makeItem('a', 'core.heads-up'),
+      availableProducers: ['core.heads-up'],
+    });
+    expect(result.ok).toBe(false);
+    expect(db.prepare('SELECT count(*) n FROM attention_items').get()).toEqual({
+      n: 0,
+    });
+  });
+});

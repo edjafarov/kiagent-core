@@ -281,6 +281,8 @@ async function runSyncRole(): Promise<void> {
           attentionTx.publish(
             args as Parameters<typeof attentionTx.publish>[0],
           ),
+        'attention.add': (args) =>
+          attentionTx.add(args as Parameters<typeof attentionTx.add>[0]),
         'attention.resolve': (args) =>
           attentionTx.resolve(
             args as Parameters<typeof attentionTx.resolve>[0],

@@ -257,6 +257,11 @@ export function parseManifest(
     throw new ManifestError(`invalid manifest: ${where} — ${first.message}`);
   }
   const m = parsed.data;
+  if (m.id.startsWith('core.')) {
+    throw new ManifestError(
+      'extension ids starting "core." are reserved for the app itself',
+    );
+  }
   if (m.sync && !m.caps.includes('ui')) {
     throw new ManifestError(
       'sync.forward and sync.deliver name ui.handle handlers, so the extension needs the ui capability',
