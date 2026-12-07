@@ -99,6 +99,7 @@ export function createEvaluator(d: {
           ? { kind: 'answer', items: answer.items, state: answer.state }
           : { kind: 'unavailable', note: answer.reason };
     } catch (e) {
+      if (isReadOnly(e)) throw e;
       if ((e as Error)?.name === 'BlockMissing') {
         const entry = version.blocks.find((b) => b.id === def.source.block);
         result = {
@@ -117,8 +118,9 @@ export function createEvaluator(d: {
       version: version.version,
       result,
       now,
-      firingId:
-        result.kind === 'answer' && result.items.length > 0 ? newId() : '',
+      ...(result.kind === 'answer' && result.items.length > 0
+        ? { firingId: newId() }
+        : {}),
     });
 
     if (settled.broke) {

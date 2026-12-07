@@ -318,6 +318,10 @@ export function createPull(ctx: EngineContext) {
           await prev?.stop().catch(() => {});
           if (abort.signal.aborted) return;
           let retries = 0;
+          // A first sync (any backfill batch) or a run that dropped an item is
+          // not a complete picture of the mail: not stamped. Run-scoped, so a
+          // retry that resumes after such an attempt cannot stamp either.
+          let sawBackfill = false;
           for (;;) {
             // Settled before every exit from this iteration (all three
             // returns below, and the catch) so a cycle's reconcile pass never
@@ -336,10 +340,6 @@ export function createPull(ctx: EngineContext) {
               // When this attempt began: recorded by its clean-end commit as
               // the account's `full_pass_at`.
               const passStartedAt = new Date().toISOString();
-              // A first sync (any backfill batch) or a pass that dropped an
-              // item is not a complete picture of the mail: not stamped.
-              let sawBackfill = false;
-              const skippedBefore = skippedItems;
               const fresh = (await store.account(account.id)) ?? account;
               // Paused accounts never start pulling, no matter who called
               // run(). A cadence tick (or sync-now) can read a stale
@@ -624,7 +624,7 @@ export function createPull(ctx: EngineContext) {
                 status,
                 error: null,
                 errorScope,
-                ...(sawBackfill || skippedItems > skippedBefore
+                ...(sawBackfill || skippedItems > 0
                   ? {}
                   : { fullPassStartedAt: passStartedAt }),
               });

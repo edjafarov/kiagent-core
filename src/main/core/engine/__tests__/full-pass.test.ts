@@ -216,4 +216,60 @@ describe('full_pass_at', () => {
     expect(after?.status).toBe('live');
     expect(after?.fullPassAt).toBeUndefined();
   });
+
+  it('a retry that ends cleanly after an attempt that skipped an item does not record a full pass', async () => {
+    let attempts = 0;
+    const src: Source<number, DocumentInput> = {
+      ...source(async function* pull(_session, cursor) {
+        attempts += 1;
+        if (attempts === 1) {
+          yield {
+            phase: 'live',
+            items: [note('a'), note('bad')],
+            cursor: 1,
+          } as Batch<number, DocumentInput>;
+          throw new Error('connection reset');
+        }
+        expect(cursor).toBe(1); // the retry resumes after the committed batch
+      }),
+      toDocument: (item) => {
+        if (item.externalId === 'bad') throw new Error('cannot convert');
+        return item;
+      },
+    };
+    const engine = engineFor(src);
+    const account = await accountFor();
+    const handle = engine.run(account) as ReturnType<typeof engine.run> & {
+      active(): boolean;
+    };
+    await waitUntil(() => !handle.active());
+    expect(attempts).toBe(2);
+    const after = await store.account(account.id);
+    expect(after?.status).toBe('live');
+    expect(after?.fullPassAt).toBeUndefined();
+  });
+
+  it('a retry that ends cleanly after an attempt that committed a backfill batch does not record a full pass', async () => {
+    let attempts = 0;
+    const src = source(async function* pull() {
+      attempts += 1;
+      if (attempts === 1) {
+        yield { phase: 'backfill', items: [note('a')], cursor: 1 } as Batch<
+          number,
+          DocumentInput
+        >;
+        throw new Error('connection reset');
+      }
+    });
+    const engine = engineFor(src);
+    const account = await accountFor();
+    const handle = engine.run(account) as ReturnType<typeof engine.run> & {
+      active(): boolean;
+    };
+    await waitUntil(() => !handle.active());
+    expect(attempts).toBe(2);
+    const after = await store.account(account.id);
+    expect(after?.status).toBe('live');
+    expect(after?.fullPassAt).toBeUndefined();
+  });
 });

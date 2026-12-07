@@ -8,6 +8,7 @@ import Database from 'better-sqlite3';
 import { openDb, type AppDb } from '../../db/app-db';
 import { createHeadsUp, type HeadsUp } from '../../attention/heads-up';
 import { createAttentionService } from '../../attention/service';
+import { SyncReadOnly } from '../../core/sync/role';
 import { migrate } from '../../core/store/schema';
 import type {
   LookoutBlockDecl,
@@ -881,6 +882,19 @@ describe('evaluator', () => {
       await expect(ev.recover(live)).resolves.toBeUndefined();
       expect(polls).toEqual([]);
     });
+  });
+
+  it('a read-only error from a block is never counted toward broken', async () => {
+    const id = create();
+    answer = new SyncReadOnly('a block write');
+    for (let i = 0; i < 4; i += 1) {
+      await expect(evaluator.pass(id, live)).resolves.toEqual({
+        outcome: 'nothing',
+        note: 'not the leading device',
+      });
+    }
+    expect(store.runtime(id)?.errors ?? 0).toBe(0);
+    expect(store.get(id)?.state).toBe('active');
   });
 
   it('a lookout that is not active is not polled', async () => {

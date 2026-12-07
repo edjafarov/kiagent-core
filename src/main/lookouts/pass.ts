@@ -33,8 +33,8 @@ export interface SettleInput {
   version: number;
   result: SettleResult;
   now: number;
-  /** Used only if something fires. */
-  firingId: string;
+  /** Given whenever the answer has items; used only if something fires. */
+  firingId?: string;
 }
 
 export interface SettleOutput {
@@ -191,6 +191,9 @@ export function createLookoutPass(
           };
         }
 
+        if (input.firingId === undefined) {
+          throw new Error('settle: something fires but no firingId was given');
+        }
         const told = decideTold(lookoutId, def.tell, now);
         const title =
           d.fire.length === 1
