@@ -41,8 +41,12 @@ const ALLOWED: Record<string, string[]> = {
   array: [...COMMON, 'items', 'maxItems'],
 };
 
+const has = (o: object, k: string): boolean =>
+  Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+const isCount = (v: unknown): boolean =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isNum = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v);
 
@@ -52,7 +56,7 @@ const unsupportedKeyword = (k: string): string =>
 function checkProperty(name: string, p: unknown): string | null {
   if (!isObj(p)) return `parameter ${name} must be an object`;
   const { type } = p;
-  if (typeof type !== 'string' || !(type in ALLOWED)) {
+  if (typeof type !== 'string' || !has(ALLOWED, type)) {
     const known = new Set(Object.values(ALLOWED).flat());
     const stray = Object.keys(p).find((k) => !known.has(k));
     if (stray) return unsupportedKeyword(stray);
@@ -66,11 +70,20 @@ function checkProperty(name: string, p: unknown): string | null {
       return `${k} of ${name} must be a string`;
     }
   }
-  for (const k of ['maxLength', 'minimum', 'maximum', 'maxItems']) {
+  for (const k of ['minimum', 'maximum']) {
     if (k in p && !isNum(p[k])) return `${k} of ${name} must be a number`;
+  }
+  for (const k of ['maxLength', 'maxItems']) {
+    if (k in p && !isCount(p[k]))
+      return `${k} of ${name} must be a whole number of at least 0`;
+  }
+  if (isNum(p.minimum) && isNum(p.maximum) && p.minimum > p.maximum) {
+    return `minimum of ${name} is larger than its maximum`;
   }
   if ('enum' in p) {
     const e = p.enum;
+    if (Array.isArray(e) && e.length === 0)
+      return `enum of ${name} must not be empty`;
     const ok =
       Array.isArray(e) &&
       e.every((x) => (type === 'string' ? typeof x === 'string' : isNum(x)));
@@ -86,8 +99,8 @@ function checkProperty(name: string, p: unknown): string | null {
     for (const k of Object.keys(items)) {
       if (k !== 'type' && k !== 'maxLength') return unsupportedKeyword(k);
     }
-    if ('maxLength' in items && !isNum(items.maxLength)) {
-      return `maxLength of ${name} items must be a number`;
+    if ('maxLength' in items && !isCount(items.maxLength)) {
+      return `maxLength of ${name} items must be a whole number of at least 0`;
     }
   }
   return null;
@@ -130,7 +143,7 @@ export function checkSchema(schema: unknown): string | null {
       return '"required" must be a list of names';
     }
     for (const n of r as string[]) {
-      if (!(n in schema.properties))
+      if (!has(schema.properties, n))
         return `required parameter ${n} is not declared`;
     }
   }

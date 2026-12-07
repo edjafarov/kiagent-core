@@ -19,11 +19,16 @@ function duration(min: number): string {
   return plural(min, 'minute');
 }
 
+const isScalar = (v: unknown): boolean =>
+  typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+
 function fill(summary: string, params: Record<string, unknown>): string {
   return summary.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (whole, name: string) => {
     if (!Object.prototype.hasOwnProperty.call(params, name)) return whole;
     const v = params[name];
-    return Array.isArray(v) ? v.join(', ') : String(v);
+    if (Array.isArray(v))
+      return v.map((x) => (isScalar(x) ? String(x) : '')).join(', ');
+    return isScalar(v) ? String(v) : '';
   });
 }
 
@@ -50,6 +55,7 @@ export function describeLookout(
   return `${parts.join('. ')}.`;
 }
 
+const DANGEROUS = ['__proto__', 'constructor', 'prototype'];
 const REF = /^\{\{([A-Za-z0-9_]+)\}\}$/;
 
 export function expandRecipe(
@@ -65,12 +71,15 @@ export function expandRecipe(
           `recipe ${recipe.id} refers to unknown parameter ${m[1]}`,
         );
       }
-      return params[m[1]];
+      const val = params[m[1]];
+      return Array.isArray(val) ? [...val] : val;
     }
     if (Array.isArray(v)) return v.map(walk);
     if (typeof v === 'object' && v !== null) {
       return Object.fromEntries(
-        Object.entries(v).map(([k, x]) => [k, walk(x)]),
+        Object.entries(v)
+          .filter(([k]) => !DANGEROUS.includes(k))
+          .map(([k, x]) => [k, walk(x)]),
       );
     }
     return v;

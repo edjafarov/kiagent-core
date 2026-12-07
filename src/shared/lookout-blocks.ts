@@ -1,5 +1,12 @@
-import type { LookoutItem } from '../main/lookouts/types';
 import type { ParamsSchema } from './params-schema';
+
+export interface LookoutItem {
+  key: string;
+  at?: number;
+  value?: string;
+  docIds?: string[];
+  data: Record<string, string | number | boolean | null>;
+}
 
 export interface LookoutBlockDecl {
   id: string;

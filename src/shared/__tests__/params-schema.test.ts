@@ -100,3 +100,56 @@ describe('checkParams', () => {
     ]);
   });
 });
+
+describe('hostile or sloppy schemas', () => {
+  const root = (prop: unknown) => ({ type: 'object', properties: { a: prop } });
+  it('refuses prototype-named types and required names with a sentence', () => {
+    for (const t of ['constructor', 'toString', '__proto__']) {
+      expect(typeof checkSchema(root({ type: t }))).toBe('string');
+    }
+    expect(
+      checkSchema({ type: 'object', properties: {}, required: ['toString'] }),
+    ).toBe('required parameter toString is not declared');
+    expect(
+      checkSchema({
+        type: 'object',
+        properties: {},
+        required: ['constructor'],
+      }),
+    ).toBe('required parameter constructor is not declared');
+  });
+  it('treats constructor and __proto__ keys as unknown parameters', () => {
+    const s: ParamsSchema = { type: 'object', properties: {} };
+    expect(checkParams(s, { constructor: 1 })).toEqual([
+      'unknown parameter "constructor"',
+    ]);
+    expect(checkParams(s, JSON.parse('{"__proto__": 1}'))).toEqual([
+      'unknown parameter "__proto__"',
+    ]);
+  });
+  it.each([
+    [
+      { type: 'string', maxLength: -1 },
+      'maxLength of a must be a whole number of at least 0',
+    ],
+    [
+      { type: 'string', maxLength: 1.5 },
+      'maxLength of a must be a whole number of at least 0',
+    ],
+    [
+      { type: 'array', items: { type: 'string' }, maxItems: -2 },
+      'maxItems of a must be a whole number of at least 0',
+    ],
+    [
+      { type: 'array', items: { type: 'string', maxLength: -1 } },
+      'maxLength of a items must be a whole number of at least 0',
+    ],
+    [
+      { type: 'number', minimum: 5, maximum: 1 },
+      'minimum of a is larger than its maximum',
+    ],
+    [{ type: 'string', enum: [] }, 'enum of a must not be empty'],
+  ])('refuses %j', (prop, why) => {
+    expect(checkSchema(root(prop))).toBe(why);
+  });
+});

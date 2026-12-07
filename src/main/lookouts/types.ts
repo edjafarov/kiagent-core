@@ -1,3 +1,7 @@
+import type { LookoutItem } from '../../shared/lookout-blocks';
+
+export type { LookoutItem };
+
 export type LookoutState =
   | 'active'
   | 'paused'
@@ -17,14 +21,6 @@ export interface LookoutDefinition {
   steps: [];
   endings: [];
   tell: { notify: 'push' | 'quiet'; cooldownMin?: number; capPerDay: number };
-}
-
-export interface LookoutItem {
-  key: string;
-  at?: number;
-  value?: string;
-  docIds?: string[];
-  data: Record<string, string | number | boolean | null>;
 }
 
 export interface Lookout {

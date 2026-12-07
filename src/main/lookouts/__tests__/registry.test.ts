@@ -28,6 +28,173 @@ const decl = (
 const input = { params: {}, now: 1, lookoutStartedAt: 1, state: null };
 const noCall = async () => null;
 
+const okItem = { key: 'k', data: {} };
+const answerWith = (over: Record<string, unknown>) => ({
+  status: 'ok',
+  items: [{ ...okItem, ...over }],
+});
+
+describe('answer caps', () => {
+  const cases: [string, unknown, RegExp][] = [
+    ['value', answerWith({ value: 'x'.repeat(501) }), /500/],
+    [
+      'data entries',
+      answerWith({
+        data: Object.fromEntries(
+          Array.from({ length: 31 }, (_, i) => [`k${i}`, 1]),
+        ),
+      }),
+      /30/,
+    ],
+    ['data string', answerWith({ data: { a: 'x'.repeat(1001) } }), /1000/],
+    ['data key', answerWith({ data: { ['k'.repeat(61)]: 1 } }), /60/],
+    [
+      'docIds count',
+      answerWith({ docIds: Array.from({ length: 21 }, () => 'd') }),
+      /20/,
+    ],
+    ['docIds length', answerWith({ docIds: ['d'.repeat(121)] }), /120/],
+    ['reason', { status: 'unavailable', reason: 'r'.repeat(301) }, /300/],
+    [
+      'state size',
+      { status: 'ok', items: [], state: 'x'.repeat(65_537) },
+      /64 KB/,
+    ],
+    ['state not JSON', { status: 'ok', items: [], state: () => 1 }, /state/],
+  ];
+  it.each(cases)('refuses an oversized %s', async (_n, answer, re) => {
+    const r = createBlockRegistry();
+    r.registerCore(decl('core/x'), async () => answer as never);
+    await expect(r.poll('core/x', input)).rejects.toThrow(re);
+    await expect(r.poll('core/x', input)).rejects.toThrow(/malformed answer/);
+  });
+  it('stores plain JSON for state', async () => {
+    const r = createBlockRegistry();
+    r.registerCore(decl('core/x'), async () => ({
+      status: 'ok',
+      items: [],
+      state: { d: new Date(0), u: undefined },
+    }));
+    expect(await r.poll('core/x', input)).toEqual({
+      status: 'ok',
+      items: [],
+      state: { d: '1970-01-01T00:00:00.000Z' },
+    });
+  });
+});
+
+describe('extension time-out', () => {
+  it('rejects and never returns a late answer', async () => {
+    const r = createBlockRegistry({ extensionTimeoutMs: 5 });
+    let release!: () => void;
+    const late = new Promise<unknown>((res) => {
+      release = () => res({ status: 'ok', items: [] });
+    });
+    r.setExtension(
+      'ext',
+      { title: 'E', hasNet: false },
+      [decl('ext/a')],
+      [],
+      () => late,
+    );
+    await expect(r.poll('ext/a', input)).rejects.toThrow(
+      /timed out after 5 ms/,
+    );
+    release();
+    await late;
+  });
+  it('a late rejection after the time-out is not unhandled', async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (e: unknown) => seen.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const r = createBlockRegistry({ extensionTimeoutMs: 5 });
+      let fail!: () => void;
+      const late = new Promise<unknown>((_res, rej) => {
+        fail = () => rej(new Error('late boom'));
+      });
+      r.setExtension(
+        'ext',
+        { title: 'E', hasNet: false },
+        [decl('ext/a')],
+        [],
+        () => late,
+      );
+      await expect(r.poll('ext/a', input)).rejects.toThrow(/timed out/);
+      fail();
+      await new Promise((res) => setImmediate(res));
+      await new Promise((res) => setImmediate(res));
+      expect(seen).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+describe('registration sanity', () => {
+  it('registerCore throws on a bad schema', () => {
+    const r = createBlockRegistry();
+    expect(() =>
+      r.registerCore(
+        decl('core/bad', {
+          params: { type: 'object', properties: { a: { oneOf: [] } } } as never,
+        }),
+        async () => ({ status: 'ok', items: [] }),
+      ),
+    ).toThrow(/oneOf/);
+  });
+  it('refuses a duplicate id within one call', () => {
+    const r = createBlockRegistry();
+    const { refused } = r.setExtension(
+      'ext',
+      { title: 'E', hasNet: false },
+      [decl('ext/a'), decl('ext/a')],
+      [],
+      noCall,
+    );
+    expect(refused).toEqual([
+      { name: 'ext/a', why: 'ext/a is declared twice' },
+    ]);
+    expect(r.catalog().blocks.length).toBe(1);
+  });
+  it('refuses a recipe that uses an undeclared parameter or a dangerous key', () => {
+    const r = createBlockRegistry();
+    const rec = (id: string, definition: unknown): LookoutRecipeDecl => ({
+      id,
+      title: 't',
+      description: 'd',
+      params,
+      definition,
+    });
+    const { refused } = r.setExtension(
+      'ext',
+      { title: 'E', hasNet: false },
+      [],
+      [
+        rec('ext/a', { x: '{{zzz}}' }),
+        rec('ext/b', JSON.parse('{"__proto__": 1}')),
+        rec('ext/c', { constructor: 1 }),
+        rec('ext/ok', { x: '{{q}}' }),
+      ],
+      noCall,
+    );
+    expect(refused).toEqual([
+      {
+        name: 'ext/a',
+        why: 'recipe ext/a uses {{zzz}}, which is not one of its parameters',
+      },
+      {
+        name: 'ext/b',
+        why: 'recipe ext/b uses the key "__proto__", which is not allowed',
+      },
+      {
+        name: 'ext/c',
+        why: 'recipe ext/c uses the key "constructor", which is not allowed',
+      },
+    ]);
+  });
+});
+
 describe('registry', () => {
   it('refuses by reason', () => {
     const r = createBlockRegistry();
@@ -261,6 +428,11 @@ describe('describeLookout', () => {
     d2.source.block = 'core/plain';
     expect(describeLookout(d2, r)).toMatch(/Checks every 3 hours\./);
   });
+  it('never prints [object Object]', () => {
+    const d = def({}, 'push', { q: { a: 1 } });
+    d.source.block = 'core/plain';
+    expect(describeLookout(d, r)).toMatch(/^Watches \. Checks/);
+  });
   it('says so when the block is not registered', () => {
     const d = def();
     d.source.block = 'ext/gone';
@@ -288,6 +460,18 @@ describe('expandRecipe', () => {
         },
       ),
     ).toEqual({ a: { q: 'he said "{{x}}" \\', list: [7, 'keep {{q}} here'] } });
+  });
+  it('two expansions do not share an array', () => {
+    const list = ['a'];
+    const one = expandRecipe(rec({ l: '{{l}}' }), { l: list }) as {
+      l: string[];
+    };
+    const two = expandRecipe(rec({ l: '{{l}}' }), { l: list }) as {
+      l: string[];
+    };
+    one.l.push('b');
+    expect(two.l).toEqual(['a']);
+    expect(list).toEqual(['a']);
   });
   it('throws on an unknown parameter', () => {
     expect(() => expandRecipe(rec({ a: '{{nope}}' }), {})).toThrow(/nope/);

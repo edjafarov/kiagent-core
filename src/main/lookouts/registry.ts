@@ -10,6 +10,14 @@ const CORE_TIMEOUT_MS = 5_000;
 const EXTENSION_TIMEOUT_MS = 30_000;
 const MAX_ITEMS = 500;
 const MAX_KEY = 300;
+const MAX_VALUE = 500;
+const MAX_DATA_ENTRIES = 30;
+const MAX_DATA_STRING = 1000;
+const MAX_DATA_KEY = 60;
+const MAX_DOC_IDS = 20;
+const MAX_DOC_ID = 120;
+const MAX_REASON = 300;
+const MAX_STATE_BYTES = 64 * 1024;
 const NAME_RE = /^[a-z0-9-]{1,40}$/;
 
 export class BlockMissing extends Error {
@@ -57,6 +65,8 @@ function validateAnswer(a: unknown): SourcePollResult | string {
     if (typeof a.reason !== 'string' || a.reason === '') {
       return 'unavailable without a reason';
     }
+    if (a.reason.length > MAX_REASON)
+      return `reason longer than ${MAX_REASON} characters`;
     return { status: 'unavailable', reason: a.reason };
   }
   if (a.status !== 'ok') return 'status must be "ok" or "unavailable"';
@@ -78,6 +88,9 @@ function validateAnswer(a: unknown): SourcePollResult | string {
     if (it.value !== undefined && typeof it.value !== 'string') {
       return `item ${i} has a bad "value"`;
     }
+    if (typeof it.value === 'string' && it.value.length > MAX_VALUE) {
+      return `item ${i} has a value longer than ${MAX_VALUE} characters`;
+    }
     if (
       it.docIds !== undefined &&
       !(
@@ -87,9 +100,26 @@ function validateAnswer(a: unknown): SourcePollResult | string {
     ) {
       return `item ${i} has bad "docIds"`;
     }
+    if (Array.isArray(it.docIds)) {
+      if (it.docIds.length > MAX_DOC_IDS) {
+        return `item ${i} has more than ${MAX_DOC_IDS} docIds`;
+      }
+      if (it.docIds.some((d: string) => d.length > MAX_DOC_ID)) {
+        return `item ${i} has a docId longer than ${MAX_DOC_ID} characters`;
+      }
+    }
     const data = it.data ?? {};
     if (!isObj(data)) return `item ${i} has bad "data"`;
-    for (const v of Object.values(data)) {
+    if (Object.keys(data).length > MAX_DATA_ENTRIES) {
+      return `item ${i} has more than ${MAX_DATA_ENTRIES} data entries`;
+    }
+    for (const [dk, v] of Object.entries(data)) {
+      if (dk.length > MAX_DATA_KEY) {
+        return `item ${i} has a data key longer than ${MAX_DATA_KEY} characters`;
+      }
+      if (typeof v === 'string' && v.length > MAX_DATA_STRING) {
+        return `item ${i} has a data string longer than ${MAX_DATA_STRING} characters`;
+      }
       if (
         v !== null &&
         typeof v !== 'string' &&
@@ -107,9 +137,45 @@ function validateAnswer(a: unknown): SourcePollResult | string {
       data: data as Record<string, string | number | boolean | null>,
     });
   }
-  return a.state !== undefined
-    ? { status: 'ok', items, state: a.state }
-    : { status: 'ok', items };
+  if (a.state === undefined) return { status: 'ok', items };
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(a.state);
+  } catch {
+    json = undefined;
+  }
+  if (json === undefined) return 'state is not JSON-serialisable';
+  if (Buffer.byteLength(json) > MAX_STATE_BYTES)
+    return 'state is larger than 64 KB';
+  return { status: 'ok', items, state: JSON.parse(json) as unknown };
+}
+
+const DANGEROUS = ['__proto__', 'constructor', 'prototype'];
+
+function recipeProblem(decl: LookoutRecipeDecl): string | null {
+  const declared = Object.keys(decl.params.properties);
+  let problem: string | null = null;
+  const walk = (v: unknown): void => {
+    if (problem) return;
+    if (typeof v === 'string') {
+      const m = /^\{\{([A-Za-z0-9_]+)\}\}$/.exec(v);
+      if (m && !declared.includes(m[1])) {
+        problem = `recipe ${decl.id} uses {{${m[1]}}}, which is not one of its parameters`;
+      }
+    } else if (Array.isArray(v)) {
+      v.forEach(walk);
+    } else if (isObj(v)) {
+      for (const k of Object.keys(v)) {
+        if (DANGEROUS.includes(k)) {
+          problem = `recipe ${decl.id} uses the key "${k}", which is not allowed`;
+          return;
+        }
+        walk(v[k]);
+      }
+    }
+  };
+  walk(decl.definition);
+  return problem;
 }
 
 function withTimeout<T>(
@@ -170,6 +236,9 @@ export function createBlockRegistry(
       if (!decl.id.startsWith('core/')) {
         throw new Error(`core block id ${decl.id} must start with core/`);
       }
+      const bad = checkSchema(decl.params);
+      if (bad)
+        throw new Error(`core block ${decl.id} has bad parameters: ${bad}`);
       core.set(decl.id, {
         decl,
         owner: 'core',
@@ -193,7 +262,13 @@ export function createBlockRegistry(
       if (owner === null) return { refused };
 
       const map = new Map<string, Entry>();
+      const seen = new Set<string>();
       for (const decl of blocks) {
+        if (seen.has(decl.id)) {
+          refused.push({ name: decl.id, why: `${decl.id} is declared twice` });
+          continue;
+        }
+        seen.add(decl.id);
         const why =
           idProblem(decl.id, extensionId) ??
           (decl.role !== 'source'
@@ -226,8 +301,17 @@ export function createBlockRegistry(
       }
       extensions.set(extensionId, map);
 
+      const seenRecipes = new Set<string>();
       for (const decl of recipeDecls) {
-        const why = idProblem(decl.id, extensionId) ?? checkSchema(decl.params);
+        const dup = seenRecipes.has(decl.id)
+          ? `${decl.id} is declared twice`
+          : null;
+        seenRecipes.add(decl.id);
+        const why =
+          dup ??
+          idProblem(decl.id, extensionId) ??
+          checkSchema(decl.params) ??
+          recipeProblem(decl);
         if (why) {
           refused.push({ name: decl.id, why });
           continue;
