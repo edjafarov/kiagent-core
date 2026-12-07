@@ -357,7 +357,14 @@ export function createRuntime(host: RuntimeHost): Runtime {
     held.stopOutboxScheduler?.();
     held.stopProcessing?.();
     // Before attention and the database go: a pass in flight tells through them.
-    await held.stopLookouts?.().catch(() => {});
+    // Bounded: a preview can take 10 s and a poll 30 s, which must not hold
+    // the quit.
+    await Promise.race([
+      held.stopLookouts?.().catch(() => {}),
+      new Promise((r) => {
+        setTimeout(r, 3000).unref?.();
+      }),
+    ]);
     await held.bundledProviders?.localLlm.dispose().catch(() => {});
     await held.bundledProviders?.localAsr.dispose().catch(() => {});
     await held.mcp?.stop().catch(() => {});
