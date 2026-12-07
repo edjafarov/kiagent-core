@@ -110,7 +110,13 @@ export function safeText(value: string, max: number): boolean {
   if (stringLength(value) > max) return false;
   for (const character of value) {
     const code = character.codePointAt(0) as number;
-    if (code < 32 || code === 127 || code === 0x2028 || code === 0x2029) {
+    // C0 controls, DEL and the C1 range, and the line/paragraph separators.
+    if (
+      code < 32 ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
       return false;
     }
   }

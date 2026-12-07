@@ -121,15 +121,12 @@ async function main(): Promise<void> {
   const registry = createToolRegistry([
     ...(() => {
       const proxy = createOutboundProxy();
-      return buildBuiltinTools(
+      return buildBuiltinTools({
         query,
-        proxy,
-        proxy,
-        undefined,
-        undefined,
-        undefined,
-        { coreOps: createCoreOpsProxy() },
-      );
+        outbound: proxy,
+        calendar: proxy,
+        coreOps: createCoreOpsProxy(),
+      });
     })(),
     ...rawSql.tools,
   ]);

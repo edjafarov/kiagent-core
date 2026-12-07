@@ -317,18 +317,18 @@ export async function startMcp(deps: McpDeps): Promise<McpServerHandle> {
   const rawSql = createRawSqlTools(sql.exec);
   const foreground: Foreground = (fn) => inForeground(deps.admission, fn);
   const registry = createToolRegistry([
-    ...buildBuiltinTools(
-      deps.query,
-      deps.outbound,
-      deps.calendar,
-      deps.localPathOf,
-      deps.sync,
-      () =>
+    ...buildBuiltinTools({
+      query: deps.query,
+      outbound: deps.outbound,
+      calendar: deps.calendar,
+      localPathOf: deps.localPathOf,
+      sync: deps.sync,
+      overviews: () =>
         collectOverviews(registry.values(), (message, meta) =>
           deps.logSink.log('mcp', 'warn', message, meta),
         ),
-      deps.core,
-    ),
+      coreOps: deps.core?.coreOps,
+    }),
     ...rawSql.tools,
   ]);
   const outboundRoutes = deps.outbound

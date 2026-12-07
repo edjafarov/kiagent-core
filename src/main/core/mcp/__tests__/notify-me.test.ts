@@ -17,7 +17,7 @@ import {
   createPrefs,
   type CorePrefs,
 } from '../../prefs';
-import { registerHeadsUpOp } from '../tools/notify-me';
+import { registerHeadsUpOp } from '../../../attention/heads-up-op';
 import { buildBuiltinTools } from '../tools';
 import { runWithClient, runWithTransport } from '../transport-context';
 
@@ -46,15 +46,9 @@ describe('notify_me', () => {
   let limits: ReturnType<typeof createHeadsUpLimits>;
 
   const toolOn = (ops: CoreOps) => {
-    const tool = buildBuiltinTools(
-      {} as Query,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      { coreOps: ops },
-    ).find((t) => t.name === 'notify_me');
+    const tool = buildBuiltinTools({ query: {} as Query, coreOps: ops }).find(
+      (t) => t.name === 'notify_me',
+    );
     if (!tool) throw new Error('notify_me is not offered');
     return tool;
   };
@@ -401,7 +395,9 @@ describe('notify_me', () => {
 
   it('is not offered when no core operations are supplied', () => {
     expect(
-      buildBuiltinTools({} as Query).find((t) => t.name === 'notify_me'),
+      buildBuiltinTools({ query: {} as Query }).find(
+        (t) => t.name === 'notify_me',
+      ),
     ).toBeUndefined();
   });
 

@@ -6,13 +6,7 @@
  * draft creation fundamentally needs the app (confirm pages + senders live
  * there).
  */
-import { withLogMessage } from '../core/mcp/log-safe';
-import {
-  PORT_CANDIDATES,
-  probeAppPort,
-  timedOut,
-  type ApiResponse,
-} from './app-port';
+import { PORT_CANDIDATES, createAppClient } from './app-port';
 import type { OutboundToolOp } from '../outbound/ops';
 import type { CalendarToolApi } from '../calendar-out/service';
 import type { OutboundToolApi } from '../outbound/service';
@@ -25,55 +19,27 @@ export function createOutboundProxy(
   ports: readonly number[] = PORT_CANDIDATES,
   opTimeoutMs = OP_TIMEOUT_MS,
 ): OutboundToolApi & CalendarToolApi {
-  let cachedPort: number | null = null;
-
-  const post = async (port: number, body: unknown): Promise<ApiResponse> => {
-    const res = await fetchFn(`http://127.0.0.1:${port}/outbox/api`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(opTimeoutMs),
-    });
-    return (await res.json()) as ApiResponse;
-  };
-
-  const probe = (): Promise<number> =>
-    probeAppPort(fetchFn, ports, {
-      path: '/outbox/api',
-      pong: 'kiagent-outbox',
-      notRunning:
-        'The KIAgent app is not running — outbound drafting needs the app ' +
-        'open. Start KIAgent and try again.',
-    });
+  const app = createAppClient({
+    path: '/outbox/api',
+    pong: 'kiagent-outbox',
+    notRunning:
+      'The KIAgent app is not running — outbound drafting needs the app ' +
+      'open. Start KIAgent and try again.',
+    // The app got the request and is still working on it: sending it again
+    // could create a second draft or reschedule a batch.
+    timedOut:
+      'KIAgent did not answer in time; the action may still complete — ' +
+      'call list_outbox to see where it stands before trying again.',
+    timeoutMs: opTimeoutMs,
+    fetchFn,
+    ports,
+  });
 
   // `op: OutboundToolOp` (not `string`) is what keeps this client's
   // forwards below spelled the way the route dispatcher reads them — the
   // shared list in ops.ts is the referee for both.
-  const call = async (op: OutboundToolOp, args: unknown): Promise<unknown> => {
-    if (cachedPort === null) cachedPort = await probe();
-    let response: ApiResponse;
-    try {
-      response = await post(cachedPort, { op, args });
-    } catch (e) {
-      // The app got the request and is still working on it: sending it
-      // again could create a second draft or reschedule a batch.
-      if (timedOut(e))
-        throw new Error(
-          'KIAgent did not answer in time; the action may still complete — ' +
-            'call list_outbox to see where it stands before trying again.',
-        );
-      // The app may have restarted onto another candidate port — once.
-      cachedPort = await probe();
-      response = await post(cachedPort, { op, args });
-    }
-    if (!response.ok) {
-      const err = new Error(response.error);
-      throw response.logMessage
-        ? withLogMessage(err, response.logMessage)
-        : err;
-    }
-    return response.result;
-  };
+  const call = (op: OutboundToolOp, args: unknown): Promise<unknown> =>
+    app.call({ op, args });
 
   return {
     draftReply: (a) => call('draftReply', a) as never,

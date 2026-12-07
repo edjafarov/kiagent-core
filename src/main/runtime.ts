@@ -74,8 +74,11 @@ import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
 import { createCoreOps, type CoreOps } from './core/ops';
 import { createHeadsUp, type HeadsUp } from './attention/heads-up';
-import { createHeadsUpLimits } from './attention/heads-up-limits';
-import { registerHeadsUpOp } from './core/mcp/tools/notify-me';
+import {
+  createHeadsUpLimits,
+  type HeadsUpLimits,
+} from './attention/heads-up-limits';
+import { registerHeadsUpOp } from './attention/heads-up-op';
 import { wireAttentionPush } from './attention/push';
 import {
   createAttentionService,
@@ -209,6 +212,8 @@ export interface RuntimeHandles {
   calendarOut: CalendarOutService;
   attention: AttentionService;
   headsUp: HeadsUp;
+  /** How often each AI app has sent a heads-up (one instance, on this device). */
+  headsUpLimits: HeadsUpLimits;
   /** Named core operations, run on the leader; features register handlers. */
   coreOps: CoreOps;
   mcp: McpServerHandle;
@@ -862,10 +867,11 @@ export function createRuntime(host: RuntimeHost): Runtime {
       emit: (event, payload) => extensions.emitPlatformEvent(event, payload),
       now: Date.now,
     });
+    const headsUpLimits = createHeadsUpLimits({ now: Date.now });
     registerHeadsUpOp({
       coreOps,
       headsUp,
-      limits: createHeadsUpLimits({ now: Date.now }),
+      limits: headsUpLimits,
       prefs: p.prefs,
       now: Date.now,
     });
@@ -1281,6 +1287,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       calendarOut,
       attention,
       headsUp,
+      headsUpLimits,
       coreOps,
       mcp: mcpServer,
       activity: act,

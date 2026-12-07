@@ -129,18 +129,28 @@ async function unavailable(): Promise<never> {
   );
 }
 
-export function buildBuiltinTools(
-  query: Query,
-  outbound?: OutboundToolApi,
-  calendar?: CalendarToolApi,
-  localPathOf?: LocalPathOf,
-  sync?: McpSyncApi,
+export interface BuiltinToolsOptions {
+  query: Query;
+  outbound?: OutboundToolApi;
+  calendar?: CalendarToolApi;
+  localPathOf?: LocalPathOf;
+  sync?: McpSyncApi;
   /** Overviews of other tools, read at CALL time (see collectOverviews). */
-  overviews?: () => Promise<Record<string, unknown>>,
+  overviews?: () => Promise<Record<string, unknown>>;
   /** Core operations of the app; without them `notify_me` is not offered
-   *  (a stdio sibling process has none). */
-  core?: { coreOps: Pick<CoreOps, 'run'> },
-): McpTool[] {
+   *  (a stdio sibling process has none until it is given a proxy). */
+  coreOps?: Pick<CoreOps, 'run'>;
+}
+
+export function buildBuiltinTools({
+  query,
+  outbound,
+  calendar,
+  localPathOf,
+  sync,
+  overviews,
+  coreOps,
+}: BuiltinToolsOptions): McpTool[] {
   const out = outbound ?? unavailableOutbound;
   const cal = calendar ?? unavailableCalendar;
   const digitalMemoryInfo = makeDigitalMemoryInfoTool(query, overviews);
@@ -258,14 +268,14 @@ export function buildBuiltinTools(
       tier: 'standard',
       call: makeDraftEventTool(cal),
     },
-    ...(core
+    ...(coreOps
       ? [
           {
             name: 'notify_me',
             description: notifyMeDescription,
             inputSchema: notifyMeInputSchema,
             tier: 'standard' as const,
-            call: makeNotifyMeTool(core),
+            call: makeNotifyMeTool({ coreOps }),
           },
         ]
       : []),

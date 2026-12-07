@@ -236,14 +236,14 @@ describe('refresh tool', () => {
 
 describe('refresh registration', () => {
   it('is a builtin that opts out of the foreground slot', () => {
-    const tool = buildBuiltinTools({} as Query).find(
+    const tool = buildBuiltinTools({ query: {} as Query }).find(
       (t) => t.name === 'refresh',
     );
     expect(tool?.foreground).toBe(false);
   });
 
   it('says so on a transport with no sync backend', async () => {
-    const tool = buildBuiltinTools({} as Query).find(
+    const tool = buildBuiltinTools({ query: {} as Query }).find(
       (t) => t.name === 'refresh',
     )!;
     await expect(tool.call({})).rejects.toThrow(/unavailable/);

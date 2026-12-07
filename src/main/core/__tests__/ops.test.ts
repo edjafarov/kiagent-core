@@ -135,3 +135,141 @@ it('an op with no handler on the leader says so', async () => {
     follower.run('headsup.add', {}, { client: null, transport: 'app' }),
   ).rejects.toThrow(/headsup\.add/);
 });
+
+it('a missing handler answers in words', async () => {
+  const { leader } = pair();
+  await expect(
+    leader.run('lookouts.catalog', {}, { client: null, transport: 'app' }),
+  ).rejects.toThrow('KIAgent cannot do "lookouts.catalog" yet on this device.');
+});
+
+it("a 'here' op runs on a follower without forwarding", async () => {
+  const { follower } = pair({ leaderReachable: false });
+  follower.handle(
+    'lookouts.list',
+    async (_a, ctx) => ({ ranHere: true, client: ctx.client }),
+    { where: 'here' },
+  );
+  await expect(
+    follower.run('lookouts.list', {}, { client: 'Cursor', transport: 'local' }),
+  ).resolves.toEqual({ ranHere: true, client: 'Cursor' });
+});
+
+it("a 'here' op arriving as a forward is refused", async () => {
+  const { leader } = pair();
+  const calls: string[] = [];
+  leader.handle(
+    'lookouts.get',
+    async () => {
+      calls.push('ran');
+      return {};
+    },
+    { where: 'here' },
+  );
+  await expect(
+    leader.runForwarded({
+      op: 'lookouts.get',
+      args: {},
+      opId: 'x1',
+      client: null,
+      transport: 'app',
+    }),
+  ).rejects.toThrow('lookouts.get');
+  expect(calls).toEqual([]);
+  // A local run on the leader still serves it.
+  await leader.run('lookouts.get', {}, { client: null, transport: 'app' });
+  expect(calls).toEqual(['ran']);
+});
+
+it('the same opId run twice at once on the leader calls the handler once and both callers get its answer', async () => {
+  const { leader } = pair();
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  leader.handle('headsup.add', async () => {
+    calls += 1;
+    await gate;
+    return { delivered: 'notified' };
+  });
+  const req = {
+    op: 'headsup.add',
+    args: {},
+    opId: 'same-id',
+    client: null,
+    transport: 'app',
+  };
+  const a = leader.runForwarded(req);
+  const b = leader.runForwarded(req);
+  release();
+  expect(await a).toEqual({ delivered: 'notified' });
+  expect(await b).toEqual({ delivered: 'notified' });
+  expect(calls).toBe(1);
+});
+
+it('a rejected run is forgotten, so the same opId can be tried again', async () => {
+  const { leader } = pair();
+  let calls = 0;
+  leader.handle('headsup.add', async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('first try fails');
+    return { ok: calls };
+  });
+  const req = {
+    op: 'headsup.add',
+    args: {},
+    opId: 'retry-id',
+    client: null,
+    transport: 'app',
+  };
+  await expect(leader.runForwarded(req)).rejects.toThrow('first try fails');
+  await expect(leader.runForwarded(req)).resolves.toEqual({ ok: 2 });
+});
+
+it('at most 200 answers are remembered and one still in flight is never dropped', async () => {
+  const { leader } = pair();
+  let slowCalls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  leader.handle('headsup.add', async (_a, ctx) => {
+    if (ctx.opId === 'slow') {
+      slowCalls += 1;
+      await gate;
+    }
+    return { id: ctx.opId };
+  });
+  const send = (opId: string) =>
+    leader.runForwarded({
+      op: 'headsup.add',
+      args: {},
+      opId,
+      client: null,
+      transport: 'app',
+    });
+  const slow = send('slow');
+  for (let i = 0; i < 250; i += 1) await send(`fast-${i}`);
+  const again = send('slow');
+  release();
+  await slow;
+  await again;
+  expect(slowCalls).toBe(1);
+});
+
+it("a 'here' op is not remembered by opId", async () => {
+  const { leader } = pair();
+  let calls = 0;
+  leader.handle(
+    'lookouts.list',
+    async () => {
+      calls += 1;
+      return {};
+    },
+    { where: 'here' },
+  );
+  await leader.run('lookouts.list', {}, { client: null, transport: 'app' });
+  await leader.run('lookouts.list', {}, { client: null, transport: 'app' });
+  expect(calls).toBe(2);
+});

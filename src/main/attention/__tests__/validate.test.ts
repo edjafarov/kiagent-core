@@ -813,3 +813,14 @@ describe('from', () => {
     );
   });
 });
+
+describe('C1 control characters', () => {
+  it('a C1 control character in a title is rejected', () => {
+    expect(() =>
+      validateAttentionItem(item({ title: 'a\u0085b' }), policy),
+    ).toThrow('invalid attention item');
+    expect(() =>
+      validateAttentionItem(item({ detail: 'a\u009fb' }), policy),
+    ).toThrow('invalid attention item');
+  });
+});

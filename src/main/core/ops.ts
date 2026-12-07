@@ -15,12 +15,18 @@ const OP_NAMES = [
   'lookouts.preview',
   'lookouts.create',
   'lookouts.manage',
+  'lookouts.catalog',
+  'lookouts.list',
+  'lookouts.get',
 ] as const;
 
 export type CoreOpName = (typeof OP_NAMES)[number];
 
 export const isCoreOpName = (op: unknown): op is CoreOpName =>
   typeof op === 'string' && (OP_NAMES as readonly string[]).includes(op);
+
+/** Answers kept for repeated deliveries; one still in flight is never dropped. */
+const REMEMBERED_OPS = 200;
 
 const TRANSPORTS: readonly string[] = ['local', 'remote', 'agent', 'app'];
 
@@ -42,8 +48,17 @@ export type CoreOpHandler = (
   ctx: CoreOpCaller & { opId: string },
 ) => Promise<unknown>;
 
+/** Where an op runs: `'leader'` (the default) on the leading device, a
+ *  read-only device forwarding it; `'here'` always on the device that was
+ *  asked, never forwarded and never accepted as a forward. */
+export type CoreOpWhere = 'leader' | 'here';
+
 export interface CoreOps {
-  handle(op: CoreOpName, fn: CoreOpHandler): void;
+  handle(
+    op: CoreOpName,
+    fn: CoreOpHandler,
+    opts?: { where?: CoreOpWhere },
+  ): void;
   /** Makes the opId (uuid). */
   run(op: CoreOpName, args: unknown, caller: CoreOpCaller): Promise<unknown>;
   /** Leader side; validates the shape of what a follower sent. */
@@ -68,21 +83,63 @@ export function createCoreOps(d: {
   forward(req: ForwardRequestWire): Promise<ForwardResultWire>;
   masterName(): string | null;
 }): CoreOps {
-  const handlers = new Map<CoreOpName, CoreOpHandler>();
+  const handlers = new Map<
+    CoreOpName,
+    { fn: CoreOpHandler; where: CoreOpWhere }
+  >();
+  /** Answers already given or being worked out for 'leader' ops, so a
+   *  delivery repeated with the same opId (even at the same moment) is
+   *  answered by the first one and takes effect once. */
+  const answers = new Map<
+    string,
+    { answer: Promise<unknown>; settled: boolean }
+  >();
 
-  const runHere = (req: CoreOpRequest): Promise<unknown> => {
-    const fn = handlers.get(req.op);
-    if (!fn) return Promise.reject(new Error(`${req.op} has no handler here`));
-    return fn(req.args, {
+  const missing = (op: string) =>
+    new Error(`KIAgent cannot do "${op}" yet on this device.`);
+
+  const invoke = (
+    h: { fn: CoreOpHandler },
+    req: CoreOpRequest,
+  ): Promise<unknown> =>
+    h.fn(req.args, {
       client: req.client,
       transport: req.transport,
       opId: req.opId,
     });
+
+  const evict = (): void => {
+    for (const [id, entry] of answers) {
+      if (answers.size <= REMEMBERED_OPS) return;
+      if (entry.settled) answers.delete(id);
+    }
+  };
+
+  /** Runs on this device, as the leader or for a 'here' op. */
+  const runHere = (req: CoreOpRequest): Promise<unknown> => {
+    const h = handlers.get(req.op);
+    if (!h) return Promise.reject(missing(req.op));
+    if (h.where === 'here') return invoke(h, req);
+    const earlier = answers.get(req.opId);
+    if (earlier) return earlier.answer;
+    const entry = { answer: invoke(h, req), settled: false };
+    answers.set(req.opId, entry);
+    entry.answer.then(
+      () => {
+        entry.settled = true;
+      },
+      () => {
+        // A refused or failed run is judged afresh when retried.
+        if (answers.get(req.opId) === entry) answers.delete(req.opId);
+      },
+    );
+    evict();
+    return entry.answer;
   };
 
   return {
-    handle(op, fn) {
-      handlers.set(op, fn);
+    handle(op, fn, opts) {
+      handlers.set(op, { fn, where: opts?.where ?? 'leader' });
     },
     async run(op, args, caller) {
       const req: CoreOpRequest = {
@@ -92,7 +149,8 @@ export function createCoreOps(d: {
         client: caller.client,
         transport: caller.transport,
       };
-      if (!d.readOnly()) return runHere(req);
+      if (!d.readOnly() || handlers.get(op)?.where === 'here')
+        return runHere(req);
       const r = await d.forward({
         kind: 'core',
         name: 'core:op',
@@ -110,6 +168,10 @@ export function createCoreOps(d: {
         throw new Error('core:op needs { op, args, opId, client, transport }');
       if (!(OP_NAMES as readonly string[]).includes(req.op))
         throw new Error(`unknown core operation: ${String(req.op)}`);
+      if (handlers.get(req.op)?.where === 'here')
+        throw new Error(
+          `${req.op} runs on the device it was asked on and is not forwarded.`,
+        );
       return runHere(req);
     },
   };

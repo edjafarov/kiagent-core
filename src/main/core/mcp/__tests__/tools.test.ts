@@ -76,7 +76,7 @@ describe('mcp built-in tools', () => {
       status: 'live',
     });
 
-    tools = buildBuiltinTools(store.read);
+    tools = buildBuiltinTools({ query: store.read });
   });
 
   afterEach(async () => {

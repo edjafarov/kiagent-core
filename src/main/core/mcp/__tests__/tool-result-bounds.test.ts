@@ -50,7 +50,7 @@ beforeEach(async () => {
   query.accounts.mockReset().mockResolvedValue([]);
   query.search.mockReset().mockResolvedValue([NOTE]);
   server = makeMcpServer();
-  attachToolHandlers(server, createToolRegistry(buildBuiltinTools(query)), {
+  attachToolHandlers(server, createToolRegistry(buildBuiltinTools({ query })), {
     log: () => {},
   });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();

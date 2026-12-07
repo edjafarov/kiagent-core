@@ -31,7 +31,7 @@ describe('calendar MCP tools', () => {
       };
     },
   };
-  const tools = buildBuiltinTools({} as Query, undefined, api);
+  const tools = buildBuiltinTools({ query: {} as Query, calendar: api });
   const tool = (n: string) => tools.find((t) => t.name === n)!;
 
   it('calendar tools are registered with their schemas', () => {
@@ -89,7 +89,7 @@ describe('calendar MCP tools', () => {
   });
 
   it('without a calendar service the tools explain themselves', async () => {
-    const cold = buildBuiltinTools({} as Query);
+    const cold = buildBuiltinTools({ query: {} as Query });
     await expect(
       cold.find((t) => t.name === 'list_calendars')!.call({}),
     ).rejects.toThrow(/unavailable/);

@@ -86,7 +86,7 @@ describe('outbound MCP tools', () => {
       logSink,
     });
     outbound.setBaseUrl('http://127.0.0.1:7421');
-    tools = buildBuiltinTools(store.read, outbound);
+    tools = buildBuiltinTools({ query: store.read, outbound });
   });
 
   afterEach(async () => {
@@ -143,7 +143,7 @@ describe('outbound MCP tools', () => {
   });
 
   it('tools are registered but unavailable without an outbound service', async () => {
-    const cold = buildBuiltinTools(store.read);
+    const cold = buildBuiltinTools({ query: store.read });
     const names = cold.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(['draft_reply']));
     const t = cold.find((x) => x.name === 'draft_reply');
@@ -187,7 +187,7 @@ describe('outbound MCP tools', () => {
   });
 
   it('send_draft is registered but unavailable without an outbound service', async () => {
-    const cold = buildBuiltinTools(store.read);
+    const cold = buildBuiltinTools({ query: store.read });
     const t = cold.find((x) => x.name === 'send_draft');
     expect(t).toBeDefined();
     await expect(t!.call({ draft_id: 'x', revision: 1 })).rejects.toThrow(

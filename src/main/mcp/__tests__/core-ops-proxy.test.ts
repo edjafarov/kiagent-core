@@ -19,7 +19,7 @@ import { createCoreOps, type CoreOps } from '../../core/ops';
 import { createDbUserPrefsStore, createPrefs } from '../../core/prefs';
 import { startMcp, type McpServerHandle } from '../../core/mcp/server';
 import { buildBuiltinTools } from '../../core/mcp/tools';
-import { registerHeadsUpOp } from '../../core/mcp/tools/notify-me';
+import { registerHeadsUpOp } from '../../attention/heads-up-op';
 import { runWithClient } from '../../core/mcp/transport-context';
 import { createTestSqlExecutor } from '../../core/mcp/__tests__/helpers/sql-executor';
 import { createCoreOpsProxy } from '../core-ops-proxy';
@@ -87,15 +87,10 @@ describe('core operations over the stdio transport', () => {
   });
 
   const notifyTool = (ports: readonly number[]) => {
-    const tool = buildBuiltinTools(
-      {} as Query,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      { coreOps: createCoreOpsProxy(undefined, ports) },
-    ).find((t) => t.name === 'notify_me');
+    const tool = buildBuiltinTools({
+      query: {} as Query,
+      coreOps: createCoreOpsProxy(undefined, ports),
+    }).find((t) => t.name === 'notify_me');
     if (!tool) throw new Error('notify_me is not offered');
     return tool;
   };
