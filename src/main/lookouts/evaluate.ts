@@ -96,7 +96,12 @@ export function createEvaluator(d: {
       });
       result =
         answer.status === 'ok'
-          ? { kind: 'answer', items: answer.items, state: answer.state }
+          ? {
+              kind: 'answer',
+              items: answer.items,
+              state: answer.state,
+              ...(answer.asOf !== undefined ? { asOf: answer.asOf } : {}),
+            }
           : { kind: 'unavailable', note: answer.reason };
     } catch (e) {
       if (isReadOnly(e)) throw e;

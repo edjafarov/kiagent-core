@@ -53,3 +53,21 @@ export function createFreshness(d: {
     return null;
   };
 }
+
+/** The oldest `fullPassAt` among the given accounts (epoch ms), or undefined
+ *  when one is missing or unreadable. Used after `createFreshness` said they
+ *  are caught up. */
+export function createPassAt(d: {
+  accounts(): Promise<Account[]>;
+}): (accountIds: string[]) => Promise<number | undefined> {
+  return async (accountIds) => {
+    const all = await d.accounts();
+    let oldest: number | undefined;
+    for (const id of accountIds) {
+      const at = Date.parse(all.find((a) => a.id === id)?.fullPassAt ?? '');
+      if (Number.isNaN(at)) return undefined;
+      oldest = oldest === undefined ? at : Math.min(oldest, at);
+    }
+    return oldest;
+  };
+}

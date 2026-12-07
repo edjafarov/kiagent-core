@@ -9,6 +9,10 @@ export interface Decision {
   fire: LookoutItem[];
   /** Keys still waiting after this pass. */
   waiting: number;
+  /** How many of those waiting keys have run out their wait but are held
+   *  because the answer is from a mail check that began before it ended.
+   *  Absent when none. */
+  held?: number;
 }
 
 /** The ledger comparison of one pass (spec section 8, steps 2 and 3), pure. */
@@ -18,6 +22,10 @@ export function decide(
   when: LookoutDefinition['when'],
   now: number,
   firstPass: boolean,
+  /** When the data behind the answer was last known complete (epoch ms). A
+   *  waiting key whose wait ended after that is not fired yet: a reply that
+   *  arrived just before the wait ended may not be in the data. */
+  asOf?: number,
 ): Decision {
   const known = new Map(ledger.map((k) => [k.key, k]));
   const returned = new Map<string, LookoutItem>();
@@ -26,6 +34,7 @@ export function decide(
   const changes: KeyChange[] = [];
   const fire: LookoutItem[] = [];
   let waiting = 0;
+  let held = 0;
   for (const it of returned.values()) {
     const seen = known.get(it.key);
     if (!seen) {
@@ -43,8 +52,12 @@ export function decide(
         fire.push(it);
       }
     } else if (seen.status === 'waiting') {
-      if ((seen.waitUntil ?? 0) <= now) fire.push(it);
-      else waiting += 1;
+      const until = seen.waitUntil ?? 0;
+      if (until > now) waiting += 1;
+      else if (asOf !== undefined && asOf < until) {
+        waiting += 1;
+        held += 1;
+      } else fire.push(it);
     }
   }
   for (const seen of known.values()) {
@@ -52,5 +65,5 @@ export function decide(
       changes.push({ key: seen.key, status: 'gone' });
     }
   }
-  return { changes, fire, waiting };
+  return { changes, fire, waiting, ...(held > 0 ? { held } : {}) };
 }

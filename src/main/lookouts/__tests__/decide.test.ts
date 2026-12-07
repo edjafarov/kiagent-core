@@ -95,6 +95,42 @@ describe('decide', () => {
     });
   });
 
+  describe('a waiting key and the mail check behind the answer', () => {
+    const ledger = [key('a', 'waiting', NOW)];
+    const w = when({ waitMin: 5 });
+
+    it('is not fired when the answer is from a pass that started before the wait ended', () => {
+      const d = decide(ledger, [item('a')], w, NOW, false, NOW - 1);
+      expect(d.fire).toEqual([]);
+      expect(d.waiting).toBe(1);
+      expect(d.held).toBe(1);
+      expect(d.changes).toEqual([]);
+    });
+
+    it('fires when the pass started exactly when, or after, the wait ended', () => {
+      expect(decide(ledger, [item('a')], w, NOW, false, NOW).fire).toEqual([
+        item('a'),
+      ]);
+      const late = decide(ledger, [item('a')], w, NOW, false, NOW + 1);
+      expect(late.fire).toEqual([item('a')]);
+      expect(late.held).toBeUndefined();
+    });
+
+    it('fires as before when the answer says nothing about when it was checked', () => {
+      expect(decide(ledger, [item('a')], w, NOW, false).fire).toEqual([
+        item('a'),
+      ]);
+    });
+
+    it('does not touch keys without a wait, and a held key that is gone still goes gone', () => {
+      const d = decide([], [item('x')], when(), NOW, false, 1);
+      expect(d.fire).toEqual([item('x')]);
+      expect(decide(ledger, [], w, NOW, false, 1).changes).toEqual([
+        { key: 'a', status: 'gone' },
+      ]);
+    });
+  });
+
   it('a waiting key that is not returned becomes gone', () => {
     const d = decide(
       [key('a', 'waiting', NOW + MIN)],

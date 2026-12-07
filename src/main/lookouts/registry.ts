@@ -153,7 +153,14 @@ function validateAnswer(a: unknown): SourcePollResult | string {
       data: data as Record<string, string | number | boolean | null>,
     });
   }
-  if (a.state === undefined) return { status: 'ok', items };
+  if (
+    a.asOf !== undefined &&
+    (typeof a.asOf !== 'number' || !Number.isFinite(a.asOf))
+  ) {
+    return 'asOf must be a finite number';
+  }
+  const asOf = a.asOf === undefined ? {} : { asOf: a.asOf as number };
+  if (a.state === undefined) return { status: 'ok', items, ...asOf };
   let json: string | undefined;
   try {
     json = JSON.stringify(a.state);
@@ -163,7 +170,7 @@ function validateAnswer(a: unknown): SourcePollResult | string {
   if (json === undefined) return 'state is not JSON-serialisable';
   if (Buffer.byteLength(json) > MAX_STATE_BYTES)
     return 'state is larger than 64 KB';
-  return { status: 'ok', items, state: JSON.parse(json) as unknown };
+  return { status: 'ok', items, state: JSON.parse(json) as unknown, ...asOf };
 }
 
 const DANGEROUS = ['__proto__', 'constructor', 'prototype'];

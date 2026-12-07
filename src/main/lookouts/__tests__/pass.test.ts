@@ -161,6 +161,46 @@ describe('pass operations', () => {
       expect(store.pendingFirings()).toEqual([]);
     });
 
+    describe('a wait that ends after the mail was last checked', () => {
+      const settleAsOf = (items: string[], now: number, asOf?: number) =>
+        ops.settle({
+          lookoutId: 'sw',
+          version: 1,
+          result: {
+            ...answer(...items),
+            ...(asOf !== undefined ? { asOf } : {}),
+          },
+          now,
+          firingId: `f${now}`,
+        });
+      const END = T0 + WAIT * 60_000;
+
+      it('keeps the key waiting, says why, and fires on the next check that is later', () => {
+        open({});
+        settleAsOf(['a'], T0, T0);
+        expect(settleAsOf(['a'], END, END - 1)).toEqual({
+          outcome: 'nothing',
+          note: 'waiting for mail to be checked once more',
+        });
+        expect(store.keys('sw')[0].status).toBe('waiting');
+        expect(settleAsOf(['a'], END + 60_000, END + 1).outcome).toBe('fired');
+        expect(store.keys('sw')[0].status).toBe('fired');
+      });
+
+      it('fires as before when the answer has no asOf', () => {
+        open({});
+        settleAsOf(['a'], T0);
+        expect(settleAsOf(['a'], END).outcome).toBe('fired');
+      });
+
+      it('does not stop a stopWhenGone lookout that is only held', () => {
+        open({ stopWhenGone: true });
+        settleAsOf(['a'], T0, T0);
+        settleAsOf(['a'], END, END - 1);
+        expect(store.get('sw')?.state).toBe('active');
+      });
+    });
+
     it('without the flag it stays active', () => {
       open({});
       settle(['a'], T0);

@@ -354,6 +354,25 @@ describe('evaluator', () => {
     });
   });
 
+  it('with a wait, an answer checked before the wait ended holds the key until a later check', async () => {
+    const id = create(definition({ when: { waitMin: 60 } }));
+    await evaluator.pass(id, live);
+    answer = ok('a');
+    await evaluator.pass(id, live);
+    now = T0 + HOUR;
+    answer = { status: 'ok', items: [item('a')], asOf: T0 + HOUR - 1 };
+    await expect(evaluator.pass(id, live)).resolves.toEqual({
+      outcome: 'nothing',
+      note: 'waiting for mail to be checked once more',
+    });
+    expect(shown).toEqual([]);
+    now = T0 + HOUR + 15 * MIN;
+    answer = { status: 'ok', items: [item('a')], asOf: T0 + HOUR + 1 };
+    await expect(evaluator.pass(id, live)).resolves.toMatchObject({
+      outcome: 'fired',
+    });
+  });
+
   it('with a wait, a key that disappears becomes gone and is never told', async () => {
     const id = create(
       definition({ when: { waitMin: 60, stopAfterFirstFiring: false } }),

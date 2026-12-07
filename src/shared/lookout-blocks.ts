@@ -51,5 +51,15 @@ export type SourcePollInput = {
 };
 
 export type SourcePollResult =
-  | { status: 'ok'; items: LookoutItem[]; state?: unknown }
+  | {
+      status: 'ok';
+      items: LookoutItem[];
+      state?: unknown;
+      /** When the data behind this answer was last known complete (epoch ms,
+       *  a finite number). Optional: a source that cannot say leaves it out.
+       *  A waiting key is told only when this is not before the end of its
+       *  wait, so an answer that predates a reply cannot say "nobody
+       *  replied". */
+      asOf?: number;
+    }
   | { status: 'unavailable'; reason: string };

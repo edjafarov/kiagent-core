@@ -23,7 +23,7 @@ export type BeginResult =
   | { skip: 'not active' };
 
 export type SettleResult =
-  | { kind: 'answer'; items: LookoutItem[]; state?: unknown }
+  | { kind: 'answer'; items: LookoutItem[]; state?: unknown; asOf?: number }
   | { kind: 'unavailable'; note: string }
   | { kind: 'missing'; note: string }
   | { kind: 'error'; message: string };
@@ -177,7 +177,14 @@ export function createLookoutPass(
         const ledger = store.keys(lookoutId);
         const firstPass =
           store.sourceState(lookoutId) === null && ledger.length === 0;
-        const d = decide(ledger, result.items, def.when, now, firstPass);
+        const d = decide(
+          ledger,
+          result.items,
+          def.when,
+          now,
+          firstPass,
+          result.asOf,
+        );
         if (d.fire.length === 0) {
           store.commitPass({
             lookoutId,
@@ -195,7 +202,11 @@ export function createLookoutPass(
           return {
             outcome: 'nothing',
             note:
-              d.waiting > 0 ? `waiting on ${plural(d.waiting)}` : 'nothing new',
+              (d.held ?? 0) > 0
+                ? 'waiting for mail to be checked once more'
+                : d.waiting > 0
+                  ? `waiting on ${plural(d.waiting)}`
+                  : 'nothing new',
           };
         }
 

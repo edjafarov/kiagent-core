@@ -82,7 +82,7 @@ import {
 import { registerHeadsUpOp } from './attention/heads-up-op';
 import { createQueryBlock } from './lookouts/blocks/query';
 import { createEvaluator } from './lookouts/evaluate';
-import { createFreshness } from './lookouts/freshness';
+import { createFreshness, createPassAt } from './lookouts/freshness';
 import { registerLookoutOps } from './lookouts/ops';
 import { createLookoutPassClient } from './lookouts/pass-client';
 import { createBlockRegistry, type BlockRegistry } from './lookouts/registry';
@@ -926,6 +926,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
         accounts: () => p.readsFor('other').accounts(),
         since: () => freshSince,
       }),
+      passAt: createPassAt({ accounts: () => p.readsFor('other').accounts() }),
     });
     lookoutBlocks.registerCore(queryBlock.decl, (input) =>
       queryBlock.poll(input),

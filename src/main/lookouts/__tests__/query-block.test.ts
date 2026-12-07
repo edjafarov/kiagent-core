@@ -217,6 +217,25 @@ describe('core/query', () => {
     expect(exec).not.toHaveBeenCalled();
   });
 
+  it('answers asOf the oldest pass of its accounts, and none when it depends on none', async () => {
+    const passAt = jest.fn(async () => 777);
+    const { poll } = createQueryBlock({
+      exec: sqlh.exec,
+      freshness: async () => null,
+      passAt,
+    });
+    const dep = await poll(
+      input({ sql: "SELECT 'k' AS key", dependsOn: [account] }),
+    );
+    expect(dep).toMatchObject({ status: 'ok', asOf: 777 });
+    expect(passAt).toHaveBeenCalledWith([account]);
+    const none = await poll(
+      input({ sql: "SELECT 'k' AS key", dependsOn: ['none'] }),
+    );
+    expect(none).not.toHaveProperty('asOf');
+    expect(passAt).toHaveBeenCalledTimes(1);
+  });
+
   it('dependsOn "none" skips the freshness check', async () => {
     const { poll, freshness } = block();
     const r = await poll(

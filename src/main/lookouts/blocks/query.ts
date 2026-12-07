@@ -143,6 +143,9 @@ function mapRow(row: Record<string, unknown>): LookoutItem {
 export function createQueryBlock(d: {
   exec: QuerySqlExecutor;
   freshness: (accountIds: string[], now: number) => Promise<string | null>;
+  /** The oldest sync pass start among these accounts (epoch ms): how far the
+   *  answer can be trusted to be complete. */
+  passAt?: (accountIds: string[]) => Promise<number | undefined>;
 }): {
   decl: LookoutBlockDecl;
   poll(i: SourcePollInput): Promise<SourcePollResult>;
@@ -163,9 +166,13 @@ export function createQueryBlock(d: {
         dependsOn: string[];
       };
       const none = p.dependsOn.length === 1 && p.dependsOn[0] === 'none';
+      let asOf: number | undefined;
       if (!none) {
         const reason = await d.freshness(p.dependsOn, i.now);
         if (reason !== null) return { status: 'unavailable', reason };
+        // Read before the rows: a pass that ends meanwhile only makes this
+        // older, never newer than the data.
+        asOf = await d.passAt?.(p.dependsOn);
       }
       const res = await d.exec(p.sql, p.bind);
       // A long text value that was cut is not a missing row: only a cut that
@@ -180,7 +187,11 @@ export function createQueryBlock(d: {
       ) {
         throw new Error('core/query: the result is larger than 1 MiB');
       }
-      return { status: 'ok', items: res.rows.map(mapRow) };
+      return {
+        status: 'ok',
+        items: res.rows.map(mapRow),
+        ...(asOf !== undefined ? { asOf } : {}),
+      };
     },
   };
 }

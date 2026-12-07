@@ -71,6 +71,12 @@ describe('answer caps', () => {
       /64 KB/,
     ],
     ['state not JSON', { status: 'ok', items: [], state: () => 1 }, /state/],
+    [
+      'asOf that is not a number',
+      { status: 'ok', items: [], asOf: '2026-12-07' },
+      /asOf/,
+    ],
+    ['asOf that is not finite', { status: 'ok', items: [], asOf: NaN }, /asOf/],
   ];
   it.each(cases)('refuses an oversized %s', async (_n, answer, re) => {
     const r = createBlockRegistry();
@@ -89,6 +95,32 @@ describe('answer caps', () => {
     await expect(r.poll('core/x', input)).resolves.toEqual({
       status: 'ok',
       items: [{ key: 'k', title, detail, data: {} }],
+    });
+  });
+
+  it('keeps a finite asOf, with or without state', async () => {
+    const r = createBlockRegistry();
+    r.registerCore(decl('core/x'), async () => ({
+      status: 'ok',
+      items: [],
+      asOf: 5,
+    }));
+    r.registerCore(decl('core/y'), async () => ({
+      status: 'ok',
+      items: [],
+      state: { a: 1 },
+      asOf: 6,
+    }));
+    expect(await r.poll('core/x', input)).toEqual({
+      status: 'ok',
+      items: [],
+      asOf: 5,
+    });
+    expect(await r.poll('core/y', input)).toEqual({
+      status: 'ok',
+      items: [],
+      state: { a: 1 },
+      asOf: 6,
     });
   });
 

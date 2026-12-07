@@ -1,5 +1,5 @@
 import type { Account, AccountId } from '../../../shared/contracts';
-import { createFreshness } from '../freshness';
+import { createFreshness, createPassAt } from '../freshness';
 
 const MIN = 60_000;
 const NOW = Date.parse('2026-12-07T12:00:00.000Z');
@@ -106,5 +106,29 @@ describe('freshness', () => {
     await expect(check([a, b], ['acc1', 'acc2'])).resolves.toMatch(
       /^mail from work@example\.com has not finished syncing since/,
     );
+  });
+});
+
+describe('the pass time an answer is as of', () => {
+  const passAt = (accounts: Account[], ids: string[]) =>
+    createPassAt({ accounts: async () => accounts })(ids);
+
+  it('is the oldest start among the listed accounts', async () => {
+    const a = account({ fullPassAt: at(5) });
+    const b = account({
+      id: 'acc2' as AccountId,
+      fullPassAt: at(40),
+    });
+    const c = account({ id: 'acc3' as AccountId, fullPassAt: at(1) });
+    await expect(passAt([a, b, c], ['acc1', 'acc2'])).resolves.toBe(
+      NOW - 40 * MIN,
+    );
+  });
+
+  it('is undefined when an account has none or is unknown', async () => {
+    await expect(passAt([account({})], ['acc1'])).resolves.toBeUndefined();
+    await expect(
+      passAt([account({ fullPassAt: at(5) })], ['ghost']),
+    ).resolves.toBeUndefined();
   });
 });

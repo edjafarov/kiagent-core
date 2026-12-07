@@ -1109,8 +1109,11 @@ lookouts up.
   refused. A block that sends nothing says `egress: null` (allowed only
   without `net`).
 - **`poll(input)`** gets `{ params, everyMin, now, lookoutStartedAt, state }`
-  as plain JSON and answers `{ status: 'ok', items, state? }` or
-  `{ status: 'unavailable', reason }`. It has a time limit; a late answer is
+  as plain JSON and answers `{ status: 'ok', items, state?, asOf? }` or
+  `{ status: 'unavailable', reason }`. `asOf` is optional, a finite epoch-ms
+  time the data was last known complete: a waiting key whose wait ended after
+  it is held until a later check, so leave it out unless you can say. It has a
+  time limit; a late answer is
   dropped. If the extension is switched off, stopped by the platform, or its
   process dies in the middle of a poll, the lookout waits ("needs <extension
   name>") and nothing is counted against it. An error the extension throws
