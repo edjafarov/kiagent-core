@@ -333,6 +333,9 @@ export function createPull(ctx: EngineContext) {
               // fall back to the captured one and let the normal backoff
               // land a later retry on the replacement.
               const src = deps.sources.get(account.source) ?? source;
+              // When this attempt began: recorded by its clean-end commit as
+              // the account's `full_pass_at`.
+              const passStartedAt = new Date().toISOString();
               const fresh = (await store.account(account.id)) ?? account;
               // Paused accounts never start pulling, no matter who called
               // run(). A cadence tick (or sync-now) can read a stale
@@ -616,6 +619,7 @@ export function createPull(ctx: EngineContext) {
                 status,
                 error: null,
                 errorScope,
+                fullPassStartedAt: passStartedAt,
               });
               return;
             } catch (err) {

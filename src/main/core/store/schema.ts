@@ -1491,6 +1491,17 @@ const MIGRATIONS: Migration[] = [
   // v26: lookouts. Definitions, ledger and firings are copied; the runtime
   // schedule and run log are this device's own.
   LOOKOUTS_DDL,
+  // v27: when the latest pull that ran to its clean end STARTED. Unlike
+  // last_sync_at it does not move on a batch commit, so "caught up" can mean
+  // "a whole pass finished". Copied with the account row; NULL until one has.
+  (db) => {
+    const have = db
+      .prepare(
+        `SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'full_pass_at'`,
+      )
+      .get();
+    if (!have) db.exec(`ALTER TABLE accounts ADD COLUMN full_pass_at TEXT`);
+  },
 ];
 
 /**

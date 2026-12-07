@@ -1244,7 +1244,8 @@ export function createWriteTx(
     ).e;
     const visible =
       (batch.status !== undefined && batch.status !== acc.status) ||
-      nextError !== acc.last_error;
+      nextError !== acc.last_error ||
+      batch.fullPassStartedAt !== undefined;
     const ts = deps.now();
     const publishedAt = accountPublishedAt.get(acc.id);
     const tickDue =
@@ -1256,7 +1257,8 @@ export function createWriteTx(
         `UPDATE accounts SET cursor = ?, status = COALESCE(?, status),
          progress = COALESCE(?, progress),
          ${lastError.sql},
-         last_sync_at = ?
+         last_sync_at = ?,
+         full_pass_at = COALESCE(?, full_pass_at)
        WHERE id = ?`,
       )
       .run(
@@ -1265,6 +1267,7 @@ export function createWriteTx(
         batch.progress ? JSON.stringify(batch.progress) : null,
         ...lastError.params,
         ts,
+        batch.fullPassStartedAt ?? null,
         acc.id,
       );
     return last;

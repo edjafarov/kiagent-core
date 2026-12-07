@@ -194,6 +194,9 @@ export interface Account {
   /** Engine-written with every commit — progress/error survive restart. */
   progress?: AccountProgress;
   lastSyncAt?: string;
+  /** START time of the latest pull that ran to its clean end (not moved by
+   *  batch commits or failures). ISO-8601, like `lastSyncAt`. */
+  fullPassAt?: string;
   lastError?: string;
   cadence?: Cadence; // user's per-account override of the descriptor default
   createdAt: string;
@@ -264,6 +267,8 @@ export type CommitBatch =
       error?: string | null;
       /** With `error: null`: clear only an error of this origin. */
       errorScope?: ErrorScope;
+      /** Set only by a pull's clean-end commit: when that pull started. */
+      fullPassStartedAt?: string;
       /** Parent links to (re)resolve in this transaction (#147 §4): every
        *  `{child, parent}` of the SOURCE batch, carried by its last
        *  sub-commit, so a child an earlier sub-commit landed before its

@@ -186,6 +186,12 @@ TEXT and attention timestamps are INTEGER Unix milliseconds.`,
           notes: 'Last successful sync; may be NULL.',
         },
         {
+          name: 'full_pass_at',
+          type: 'TEXT (ISO-8601)',
+          notes:
+            'When the latest sync pass that ran to its clean end started; may be NULL.',
+        },
+        {
           name: 'last_error',
           type: 'TEXT',
           notes: 'Last sync error; NULL on success.',

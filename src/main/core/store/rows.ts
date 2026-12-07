@@ -40,6 +40,7 @@ export interface AccountRow {
   cursor: string | null;
   progress: string | null;
   last_sync_at: string | null;
+  full_pass_at?: string | null;
   last_error: string | null;
   cadence: string | null;
   created_at: string;
@@ -80,6 +81,7 @@ export function toAccount(r: AccountRow): Account {
     cursor: r.cursor === null ? null : JSON.parse(r.cursor),
     progress: r.progress === null ? undefined : JSON.parse(r.progress),
     lastSyncAt: r.last_sync_at ?? undefined,
+    fullPassAt: r.full_pass_at ?? undefined,
     lastError: r.last_error ?? undefined,
     cadence: r.cadence === null ? undefined : JSON.parse(r.cadence),
     createdAt: r.created_at,
