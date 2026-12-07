@@ -89,8 +89,8 @@ describe('lookout store', () => {
     now = T0 + 5;
     expect(draft(store).createdAt).toBe(T0);
     expect(store.list()).toEqual([]);
-    store.activate('lk1', 1);
-    store.activate('lk1', 1);
+    store.activateDraft('lk1', { max: 100, now: T0 });
+    store.activateDraft('lk1', { max: 100, now: T0 });
     expect(store.list().map((x) => x.id)).toEqual(['lk1']);
     expect(store.get('lk1')?.activeVersion).toBe(1);
   });
@@ -216,9 +216,9 @@ describe('lookout store', () => {
   it('a deleted lookout is not listed', () => {
     const { store } = open();
     draft(store);
-    store.activate('lk1', 1);
+    store.activateDraft('lk1', { max: 100, now: T0 });
     now = T0 + 9;
-    store.softDelete('lk1');
+    store.manage('lk1', 'delete', now);
     expect(store.list()).toEqual([]);
     expect(store.get('lk1')?.deletedAt).toBe(T0 + 9);
     expect(store.countLive()).toBe(0);
@@ -228,7 +228,7 @@ describe('lookout store', () => {
     const { store } = open();
     for (const id of ['a', 'b', 'c', 'd']) {
       draft(store, id);
-      store.activate(id, 1);
+      store.activateDraft(id, { max: 100, now: T0 });
     }
     draft(store, 'unactivated');
     store.setState('b', 'paused');
@@ -246,7 +246,7 @@ describe('lookout store', () => {
     const { db, store } = open();
     draft(store, 'old-draft');
     draft(store, 'old-active');
-    store.activate('old-active', 1);
+    store.activateDraft('old-active', { max: 100, now: T0 });
     now = T0 + 25 * HOUR;
     draft(store, 'new-draft');
     store.prune({
@@ -292,8 +292,8 @@ describe('lookout store', () => {
     expect(store.earliestDue()).toBeNull();
     draft(store, 'a');
     draft(store, 'b');
-    store.activate('a', 1);
-    store.activate('b', 1);
+    store.activateDraft('a', { max: 100, now: T0 });
+    store.activateDraft('b', { max: 100, now: T0 });
     expect(store.earliestDue()).toBe(T0);
     store.setRuntime('a', {
       nextRunAt: T0 + 3 * HOUR,
@@ -321,13 +321,13 @@ describe('lookout store', () => {
   it('writes refuse on a read-only device and reads still work', () => {
     const { store } = open();
     draft(store);
-    store.activate('lk1', 1);
+    store.activateDraft('lk1', { max: 100, now: T0 });
     readOnly = true;
     const writes: (() => unknown)[] = [
       () => draft(store, 'x'),
-      () => store.activate('lk1', 1),
+      () => store.activateDraft('lk1', { max: 100, now: T0 }),
       () => store.setState('lk1', 'paused'),
-      () => store.softDelete('lk1'),
+      () => store.manage('lk1', 'delete', now),
       () => store.commitPass({ lookoutId: 'lk1', keyChanges: [] }),
       () => store.finishFiring('f', { status: 'told' }),
       () => store.setRuntime('lk1', { errors: 1 }),
@@ -416,7 +416,7 @@ describe('lookout store', () => {
   describe('manage', () => {
     const live = (store: LookoutStore, id = 'lk1') => {
       draft(store, id);
-      store.activate(id, 1);
+      store.activateDraft(id, { max: 100, now: T0 });
     };
 
     it('pause only from active; resume from paused or broken resets errors and marks due', () => {
@@ -481,9 +481,9 @@ describe('lookout store', () => {
   it('lists the overview with description, last result and when it last told', () => {
     const { store } = open();
     draft(store, 'a');
-    store.activate('a', 1);
+    store.activateDraft('a', { max: 100, now: T0 });
     draft(store, 'b');
-    store.activate('b', 1);
+    store.activateDraft('b', { max: 100, now: T0 });
     store.setRuntime('a', { lastResult: 'nothing new' });
     store.commitPass({
       lookoutId: 'a',
@@ -510,7 +510,7 @@ describe('lookout store', () => {
     const { store } = open();
     for (const id of ['a', 'b', 'c']) {
       draft(store, id);
-      store.activate(id, 1);
+      store.activateDraft(id, { max: 100, now: T0 });
     }
     store.setRuntime('a', { nextRunAt: T0 + HOUR });
     store.setRuntime('b', { nextRunAt: T0 - 5 });
@@ -531,7 +531,7 @@ describe('lookout store', () => {
       endAt: T0 + 100,
       version,
     });
-    store.activate('ends', 1);
+    store.activateDraft('ends', { max: 100, now: T0 });
     expect(store.expireEnded(T0 + 99)).toEqual([]);
     expect(store.expireEnded(T0 + 100)).toEqual(['ends']);
     expect(store.get('ends')).toMatchObject({
@@ -543,7 +543,7 @@ describe('lookout store', () => {
   it('records a run: next time, last check, last result and the log line together', () => {
     const { store } = open();
     draft(store);
-    store.activate('lk1', 1);
+    store.activateDraft('lk1', { max: 100, now: T0 });
     expect(store.runtime('lk1')).toBeNull();
     store.recordRun('lk1', {
       nextRunAt: T0 + 60_000,
@@ -579,7 +579,7 @@ describe('lookout store', () => {
   it('gives the detail of one lookout, with its active version, firings and bookkeeping', () => {
     const { store } = open();
     draft(store);
-    store.activate('lk1', 1);
+    store.activateDraft('lk1', { max: 100, now: T0 });
     store.commitPass({
       lookoutId: 'lk1',
       keyChanges: [],

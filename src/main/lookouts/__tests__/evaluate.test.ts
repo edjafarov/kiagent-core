@@ -126,7 +126,7 @@ describe('evaluator', () => {
         egress: [],
       },
     });
-    store.activate(id, 1);
+    store.activateDraft(id, { max: 100, now: T0 });
     return id;
   }
 
@@ -456,7 +456,7 @@ describe('evaluator', () => {
       },
     };
     await evaluatorFor(flaky).pass(id, live);
-    store.softDelete(id);
+    store.manage(id, 'delete', T0);
     await evaluator.recover(live);
     expect(store.firings(id, 5)[0]).toMatchObject({
       status: 'skipped',

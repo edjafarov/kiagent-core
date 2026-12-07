@@ -100,7 +100,7 @@ describe('lookout runner', () => {
         egress: [],
       },
     });
-    store.activate(id, 1);
+    store.activateDraft(id, { max: 100, now: T0 });
   }
 
   /** Fires the newest timer that was set and not cancelled, at its time. */

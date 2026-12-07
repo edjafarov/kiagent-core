@@ -36,7 +36,7 @@ describe('pass operations', () => {
       endAt: null,
       version: { definition: def, description: 'd', blocks: [], egress: [] },
     });
-    store.activate('lk', 1);
+    store.activateDraft('lk', { max: 100, now: T0 });
   });
   afterEach(() => db.close());
 
@@ -134,7 +134,7 @@ describe('pass operations', () => {
         endAt: null,
         version: { definition: d, description: 'd', blocks: [], egress: [] },
       });
-      store.activate('sw', 1);
+      store.activateDraft('sw', { max: 100, now: T0 });
     };
     const settle = (items: string[], now: number, firingId?: string) =>
       ops.settle({

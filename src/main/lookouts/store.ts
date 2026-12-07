@@ -78,7 +78,6 @@ export interface LookoutStore {
     endAt: number | null;
     version: Omit<LookoutVersion, 'lookoutId' | 'version' | 'createdAt'>;
   }): Lookout;
-  activate(lookoutId: string, version: number): void;
   /** Activates a draft in ONE transaction: it must exist and be younger than
    *  `DRAFT_TTL_MS`, fewer than `max` lookouts may be live, and an
    *  already-active one is returned as it is. */
@@ -118,7 +117,6 @@ export interface LookoutStore {
   list(): Lookout[];
   version(lookoutId: string, version: number): LookoutVersion | null;
   setState(id: string, state: LookoutState, reason?: string): void;
-  softDelete(id: string): void;
   countLive(): number;
   keys(lookoutId: string): LookoutKey[];
   /** null until a pass has completed for the lookout; then the source's saved
@@ -267,14 +265,6 @@ export function createLookoutStore(
         );
         return toLookout(getRow(input.id) as LookoutRow);
       })();
-    },
-
-    activate(lookoutId, version) {
-      writable('activate a lookout');
-      db.prepare(`UPDATE lookouts SET active_version = ? WHERE id = ?`).run(
-        version,
-        lookoutId,
-      );
     },
 
     activateDraft(draftId, { max, now, onlyExt }) {
@@ -520,14 +510,6 @@ export function createLookoutStore(
       db.prepare(
         `UPDATE lookouts SET state = ?, state_reason = ? WHERE id = ?`,
       ).run(state, reason ?? null, id);
-    },
-
-    softDelete(id) {
-      writable('delete a lookout');
-      db.prepare(`UPDATE lookouts SET deleted_at = ? WHERE id = ?`).run(
-        opts.now(),
-        id,
-      );
     },
 
     countLive() {
