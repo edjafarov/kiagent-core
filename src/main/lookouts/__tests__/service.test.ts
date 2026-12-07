@@ -592,12 +592,12 @@ describe('lookouts service', () => {
   async function makeLive(
     request = 'watch',
     caller: CoreOpCaller = APP,
-    def?: LookoutDefinition,
+    given: LookoutDefinition | undefined = undefined,
   ): Promise<string> {
     // An outside extension may only use its own source.
     const scoped =
       caller.ext && !caller.ext.all ? `${caller.ext.id}/t` : undefined;
-    def ??= definition(scoped ? { block: scoped } : {});
+    const def = given ?? definition(scoped ? { block: scoped } : {});
     const p = await service.preview({ request, definition: def }, ctx(caller));
     if (!p.draftId) throw new Error(p.problems.join('; '));
     await service.create(p.draftId, ctx(caller));
