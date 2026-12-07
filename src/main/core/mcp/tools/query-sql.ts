@@ -77,6 +77,11 @@ export function assertBind(bind: unknown): void {
 }
 
 export const MAX_ROWS = 500;
+/** The openings of the hints a cut result carries, so a caller can tell which
+ *  limit was hit without parsing prose. */
+export const HINT_ROWS_CUT = `result cut at ${MAX_ROWS} rows`;
+export const HINT_BYTES_CUT = 'result cut at 1 MiB';
+export const HINT_ONE_ROW_TOO_BIG = 'a single row exceeds 1 MiB';
 /** One string value is cut at this many UTF-8 BYTES (never inside a code
  *  point), with TRUNCATED_MARK appended. */
 export const MAX_VALUE_BYTES = 64 * 1024;
@@ -168,15 +173,13 @@ export function runQuerySqlBounded(
     );
   }
   if (rowCut) {
-    hints.push(
-      `result cut at ${MAX_ROWS} rows — add a LIMIT/OFFSET or narrow the WHERE.`,
-    );
+    hints.push(`${HINT_ROWS_CUT} — add a LIMIT/OFFSET or narrow the WHERE.`);
   }
   if (byteCut) {
     hints.push(
       rows.length === 0
-        ? 'a single row exceeds 1 MiB — select fewer or shorter columns.'
-        : 'result cut at 1 MiB of row data — select fewer or shorter columns, or add a LIMIT.',
+        ? `${HINT_ONE_ROW_TOO_BIG} — select fewer or shorter columns.`
+        : `${HINT_BYTES_CUT} of row data — select fewer or shorter columns, or add a LIMIT.`,
     );
   }
   if (valueCut) {

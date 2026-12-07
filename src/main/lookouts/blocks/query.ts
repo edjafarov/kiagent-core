@@ -11,6 +11,10 @@ import type {
 import { checkParams } from '../../../shared/params-schema';
 import {
   checkBind,
+  HINT_BYTES_CUT,
+  HINT_ONE_ROW_TOO_BIG,
+  HINT_ROWS_CUT,
+  MAX_ROWS,
   type QuerySqlExecutor,
 } from '../../core/mcp/tools/query-sql';
 import type { LookoutItem } from '../types';
@@ -43,7 +47,7 @@ const decl: LookoutBlockDecl = {
       },
       bind: {
         type: 'object',
-        maxProperties: 30,
+        maxProperties: 20,
         description:
           'Values for the :name parameters of the SQL: text, numbers or null.',
       },
@@ -71,6 +75,12 @@ export function checkQueryParams(params: unknown): string[] {
   const out = checkParams(decl.params, params);
   if (Array.isArray(dependsOn) && dependsOn.length === 0) {
     out.push(EMPTY_DEPENDS);
+  } else if (
+    Array.isArray(dependsOn) &&
+    dependsOn.length > 1 &&
+    dependsOn.includes('none')
+  ) {
+    out.push('dependsOn cannot mix "none" with account ids');
   }
   if (bind !== undefined && out.every((m) => !m.startsWith('bind'))) {
     out.push(...checkBind(bind));
@@ -127,7 +137,12 @@ export function createQueryBlock(d: {
     decl,
     async poll(i) {
       const problems = checkQueryParams(i.params);
-      if (problems.length > 0) throw new Error(`core/query: ${problems[0]}`);
+      if (problems.length > 0) {
+        const [first] = problems;
+        throw new Error(
+          first.startsWith('core/query') ? first : `core/query: ${first}`,
+        );
+      }
       const p = i.params as {
         sql: string;
         bind?: Record<string, string | number | null>;
@@ -139,7 +154,18 @@ export function createQueryBlock(d: {
         if (reason !== null) return { status: 'unavailable', reason };
       }
       const res = await d.exec(p.sql, p.bind);
-      if (res.truncated) throw new Error('core/query: more than 500 rows');
+      // A long text value that was cut is not a missing row: only a cut that
+      // lost rows is an error, and it says which limit was hit.
+      const hint = res.hint ?? '';
+      if (res.truncated && hint.includes(HINT_ROWS_CUT)) {
+        throw new Error(`core/query: more than ${MAX_ROWS} rows`);
+      }
+      if (
+        res.truncated &&
+        (hint.includes(HINT_BYTES_CUT) || hint.includes(HINT_ONE_ROW_TOO_BIG))
+      ) {
+        throw new Error('core/query: the result is larger than 1 MiB');
+      }
       return { status: 'ok', items: res.rows.map(mapRow) };
     },
   };

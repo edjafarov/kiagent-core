@@ -135,6 +135,42 @@ describe('core/query', () => {
     ).rejects.toThrow('core/query: more than 500 rows');
   });
 
+  it('a result cut by size says so, and is not called a row-count problem', async () => {
+    const { poll } = block();
+    await expect(
+      poll(
+        input({
+          sql: `WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 40) SELECT x AS key, printf('%65000s', 'a') AS big FROM c`,
+          dependsOn: ['none'],
+        }),
+      ),
+    ).rejects.toThrow('core/query: the result is larger than 1 MiB');
+  });
+
+  it('a long text value that was cut by the executor is not an error', async () => {
+    const { poll } = block();
+    const r = await poll(
+      input({
+        sql: `SELECT 'k' AS key, printf('%70000s', 'a') AS big`,
+        dependsOn: ['none'],
+      }),
+    );
+    if (r.status !== 'ok') throw new Error('expected ok');
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0].data.big).toHaveLength(1000);
+  });
+
+  it('a refused parameter set is reported with one prefix, not two', async () => {
+    const { poll } = block();
+    await expect(
+      poll(input({ sql: 'SELECT 1 AS key', dependsOn: [] })),
+    ).rejects.toThrow(
+      new Error(
+        'core/query needs dependsOn: the accounts the answer depends on, or ["none"]',
+      ),
+    );
+  });
+
   it('an unfinished dependency answers unavailable and runs no SQL', async () => {
     const exec = jest.fn(sqlh.exec);
     const freshness = jest.fn(async () => 'Gmail is still syncing');
@@ -227,6 +263,19 @@ describe('core/query', () => {
     it('refuses an empty dependsOn with a sentence', () => {
       expect(checkQueryParams({ ...good, dependsOn: [] })).toEqual([
         'core/query needs dependsOn: the accounts the answer depends on, or ["none"]',
+      ]);
+    });
+    it('refuses "none" mixed with account ids', () => {
+      expect(
+        checkQueryParams({ ...good, dependsOn: ['none', 'acct'] }),
+      ).toEqual(['dependsOn cannot mix "none" with account ids']);
+    });
+    it('allows 20 bind entries and refuses 21', () => {
+      const bind = (n: number) =>
+        Object.fromEntries(Array.from({ length: n }, (_, i) => [`v${i}`, i]));
+      expect(checkQueryParams({ ...good, bind: bind(20) })).toEqual([]);
+      expect(checkQueryParams({ ...good, bind: bind(21) })).toEqual([
+        'bind must have at most 20 entries',
       ]);
     });
     it('checks bind names and values', () => {
