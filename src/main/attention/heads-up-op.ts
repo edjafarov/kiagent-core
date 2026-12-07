@@ -4,7 +4,7 @@
  * Runs on the leading device; the same operation id is answered once by
  * the core operations layer, so a repeated delivery counts once.
  */
-import { mutedClientNames } from '@shared/user-pref-keys';
+import { clientKey, mutedClientNames } from '@shared/user-pref-keys';
 import type { CorePrefs } from '../core/prefs';
 import type { CoreOps } from '../core/ops';
 import type { HeadsUp } from './heads-up';
@@ -54,13 +54,14 @@ export function registerHeadsUpOp(d: {
         `Too many heads-ups from this app. Try again in ${taken.retryAfterS} seconds.`,
       );
 
+    const client = ctx.client === null ? '' : clientKey(ctx.client);
     const muted =
-      ctx.client !== null &&
-      mutedClientNames(d.prefs.getCore('core.headsup')).includes(ctx.client);
+      client !== '' &&
+      mutedClientNames(d.prefs.getCore('core.headsup')).includes(client);
     const from =
-      ctx.client === null || ctx.client === ''
+      client === ''
         ? 'An AI app'
-        : Array.from(ctx.client).slice(0, FROM_MAX).join('');
+        : Array.from(client).slice(0, FROM_MAX).join('');
     const result = await d.headsUp.add({
       id: `core.heads-up:${ctx.opId}`,
       producer: 'core.heads-up',

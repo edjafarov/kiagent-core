@@ -12,6 +12,8 @@ import type {
 } from '@shared/contracts';
 import { coveringRoots, isUnder } from '@shared/folder-paths';
 
+import type { AttentionItemWire } from '@shared/attention';
+import type { AttentionService } from './attention/service';
 import type { SharedFoldersApi } from './core/shared-folders';
 import { createBusyRegistry, type BusyRegistry } from './core/busy';
 import type { McpServerHandle } from './core/mcp/server';
@@ -175,6 +177,11 @@ export interface MainProcessApi {
   /** Do-not-disturb state shared by every extension: an owner says it is
    *  busy and why (recording, presenting), anyone can read it. */
   busy: BusyRegistry;
+  /** Open attention items, read-only: the same items, in the same order, as
+   *  the `attention:list` channel. */
+  attention: {
+    list(): Promise<AttentionItemWire[]>;
+  };
 }
 
 /** Email Kia's event links live a day (calendar spec §10). */
@@ -220,6 +227,8 @@ export interface BuildMainApiDeps {
   /** One registry for the app run, shared across every extension's API. A
    *  private one is made when absent (tests, single-extension hosts). */
   busy?: BusyRegistry;
+  /** The attention service; absent in hosts that have none (nothing is open). */
+  attention?: Pick<AttentionService, 'list'>;
   /** The shared-folders service; absent in hosts that have none. */
   sharedFolders?: SharedFoldersApi;
   /** Starts the loop for an account created by localFolders.ensureRoot. */
@@ -393,6 +402,7 @@ export function buildMainApi(deps: BuildMainApiDeps): MainProcessApi {
         }),
     },
     busy: deps.busy ?? createBusyRegistry(),
+    attention: { list: async () => (await deps.attention?.list()) ?? [] },
     mcp: {
       port: deps.mcp.port,
       registerTool: (tool) => deps.mcp.registerTool(tool),

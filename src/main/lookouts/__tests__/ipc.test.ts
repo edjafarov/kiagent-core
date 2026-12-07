@@ -5,6 +5,11 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 
+import type { Query } from '@shared/contracts';
+
+import { buildBuiltinTools } from '../../core/mcp/tools';
+import { runWithClient } from '../../core/mcp/transport-context';
+import { registerHeadsUpOp } from '../../attention/heads-up-op';
 import { createHeadsUp } from '../../attention/heads-up';
 import { createHeadsUpLimits } from '../../attention/heads-up-limits';
 import { createAttentionService } from '../../attention/service';
@@ -83,9 +88,9 @@ describe('lookouts request validators', () => {
     });
     for (const bad of [
       { client: '', muted: true },
-      { client: 'a\nb', muted: true },
+
       { client: 'a', muted: 'yes' },
-      { client: ' a', muted: true },
+      { client: ' \n ', muted: true },
     ]) {
       expect(() => validateHeadsUpMuteRequest(bad)).toThrow(/invalid/);
     }
@@ -261,9 +266,6 @@ describe('lookouts and heads-up channels', () => {
     expect(prefs.getCore('core.headsup')).toEqual({ muted: ['Cursor', 'Zed'] });
     await handlers['headsup:mute']({ client: 'Cursor', muted: false });
     expect(prefs.getCore('core.headsup')).toEqual({ muted: ['Zed'] });
-    await expect(
-      handlers['headsup:mute']({ client: 'a\nb', muted: true }),
-    ).rejects.toThrow(/invalid/);
   });
 
   it('headsup:mute on a follower goes through the same forward path as prefs:patch', async () => {
@@ -282,5 +284,51 @@ describe('lookouts and heads-up channels', () => {
       muted: true,
     });
     expect(forwarded).toEqual([{ headsup: { muted: ['Cursor'] } }]);
+  });
+
+  describe.each([
+    ['a 300 character name', 'x'.repeat(300)],
+    [
+      'a name with a control character and trailing spaces',
+      'Cur\u0007sor  \t ',
+    ],
+  ])('%s', (_label, raw) => {
+    it('is listed, can be muted as listed, and its notify_me is then shown quietly', async () => {
+      const shown: unknown[] = [];
+      registerHeadsUpOp({
+        coreOps: ops,
+        headsUp: createHeadsUp({
+          attention,
+          showDesktop: (n) => shown.push(n),
+          emit: () => undefined,
+          now: () => clock,
+        }),
+        limits,
+        prefs,
+        now: () => clock,
+      });
+      const notify = buildBuiltinTools({
+        query: {} as Query,
+        coreOps: ops,
+      }).find((t) => t.name === 'notify_me');
+      const send = (title: string) =>
+        runWithClient(raw, () =>
+          (notify as NonNullable<typeof notify>).call({ title }),
+        );
+      await expect(send('First')).resolves.toEqual({ delivered: 'notified' });
+
+      const { clients } = await handlers['headsup:clients'](undefined);
+      expect(clients).toHaveLength(1);
+      expect(clients[0].muted).toBe(false);
+      const listed = clients[0].name;
+
+      await handlers['headsup:mute']({ client: listed, muted: true });
+      expect((await handlers['headsup:clients'](undefined)).clients).toEqual([
+        { name: listed, lastAt: T0, muted: true },
+      ]);
+      await expect(send('Second')).resolves.toEqual({ delivered: 'shown' });
+      await handlers['headsup:mute']({ client: listed, muted: false });
+      await expect(send('Third')).resolves.toEqual({ delivered: 'notified' });
+    });
   });
 });

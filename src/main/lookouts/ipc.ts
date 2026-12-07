@@ -6,7 +6,11 @@
  * renderer sends. Sender validation is in ipc-sender.ts.
  */
 import type { InvokeHandlers } from '@shared/ipc';
-import { MAX_MUTED_CLIENTS, mutedClientNames } from '@shared/user-pref-keys';
+import {
+  MAX_MUTED_CLIENTS,
+  clientKey,
+  mutedClientNames,
+} from '@shared/user-pref-keys';
 
 import type { HeadsUpLimits } from '../attention/heads-up-limits';
 import type { CoreOps } from '../core/ops';
@@ -24,7 +28,6 @@ export const LOOKOUT_CHANNELS = [
 ] as const;
 
 const ID_MAX = 100;
-const CLIENT_MAX = 200;
 const ACTIONS = ['pause', 'resume', 'stop', 'delete'] as const;
 type Action = (typeof ACTIONS)[number];
 
@@ -109,17 +112,11 @@ export function validateHeadsUpMuteRequest(request: unknown): {
 } {
   const r = record(request, ['client', 'muted']);
   const { client, muted } = r;
-  if (
-    typeof client !== 'string' ||
-    typeof muted !== 'boolean' ||
-    client === '' ||
-    Array.from(client).length > CLIENT_MAX ||
-    // eslint-disable-next-line no-control-regex
-    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(client) ||
-    client.trim() !== client
-  )
-    throw requestError('client must be one line of plain text');
-  return { client, muted };
+  if (typeof client !== 'string' || typeof muted !== 'boolean')
+    throw requestError('client must be text');
+  const key = clientKey(client);
+  if (key === '') throw requestError('client must not be blank');
+  return { client: key, muted };
 }
 
 const APP = { client: null, transport: 'app' } as const;

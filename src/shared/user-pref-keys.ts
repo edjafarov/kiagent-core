@@ -24,3 +24,17 @@ export function mutedClientNames(raw: unknown): string[] {
     ),
   ].slice(0, MAX_MUTED_CLIENTS);
 }
+
+const CLIENT_NAME_MAX = 200;
+
+/** The one form of an AI app's name used for muting: control characters
+ *  removed, trimmed, cut to 200 code points. The heads-up limits record it,
+ *  `notify_me` compares it with the mute list, and `headsup:mute` stores it,
+ *  so a name listed to the person can always be muted and then matches. */
+export function clientKey(name: string): string {
+  const plain = name
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, '')
+    .trim();
+  return Array.from(plain).slice(0, CLIENT_NAME_MAX).join('').trimEnd();
+}

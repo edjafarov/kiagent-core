@@ -15,6 +15,7 @@ import { currentClient, currentTransport } from '../transport-context';
 type Run = Pick<CoreOps, 'run'>;
 
 const ID_MAX = 100;
+const MESSAGE_MAX = 300;
 const ACTIONS = ['pause', 'resume', 'stop', 'delete'] as const;
 
 export const lookoutCatalogDescription =
@@ -114,7 +115,13 @@ async function asSentence<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
-    const message = e instanceof Error ? e.message.trim() : '';
+    const message =
+      e instanceof Error
+        ? Array.from(e.message.replace(/\s+/g, ' ').trim())
+            .slice(0, MESSAGE_MAX)
+            .join('')
+            .trim()
+        : '';
     throw new Error(message === '' ? 'That did not work. Try again.' : message);
   }
 }

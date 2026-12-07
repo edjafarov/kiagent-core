@@ -1032,6 +1032,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
           sharedFolders,
           inference: p.inference,
           busy,
+          attention,
           runAccount: (account) => runAccount(p, account),
           applyFolderScope: async (accountId, update, configAtOpen) => {
             await p.engine.applyScope(accountId, update, configAtOpen);

@@ -1,3 +1,5 @@
+import { clientKey } from '@shared/user-pref-keys';
+
 /** How often one AI app may send a heads-up: 10 in 10 minutes and 60 in a
  *  day, counted per client name (apps that give no name share one count).
  *  Kept in memory on the leading device; a restart starts the count over. */
@@ -36,7 +38,8 @@ export function createHeadsUpLimits(d: { now(): number }): HeadsUpLimits {
   };
 
   return {
-    take(client) {
+    take(rawClient) {
+      const client = rawClient === null ? null : clientKey(rawClient) || null;
       const now = d.now();
       if (client !== null) lastAt.set(client, now);
       const all = (calls.get(client) ?? []).filter((t) => now - t < longest);

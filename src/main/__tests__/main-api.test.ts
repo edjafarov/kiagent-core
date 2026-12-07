@@ -2,6 +2,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Account, FolderScopeUpdate } from '@shared/contracts';
+import fs from 'node:fs';
+import { createHeadsUp } from '../attention/heads-up';
+import { createAttentionService } from '../attention/service';
+import { openDb } from '../db/app-db';
 import { buildMainApi } from '../main-api';
 import { createBusyRegistry } from '../core/busy';
 import type { CoreStore } from '../core/store/store';
@@ -1069,5 +1073,57 @@ describe('buildMainApi product-facing members', () => {
       draft_id: 'd-1',
     });
     expect(drafts).toEqual([draft]);
+  });
+});
+
+describe('buildMainApi attention', () => {
+  const base = () => ({
+    store: stubStore().store,
+    mcp: stubMcp().mcp,
+    app: stubApp(),
+    dataDir: '/fake/data',
+    tray: stubTray().tray,
+    ui: { openWindow: () => {} },
+    outbound: stubOutbound(true).outbound,
+  });
+
+  it('lists nothing in a host with no attention service', async () => {
+    await expect(buildMainApi(base()).attention.list()).resolves.toEqual([]);
+  });
+
+  it('lists the open items the attention service holds, a heads-up included', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'main-api-attention-'));
+    const db = await openDb(join(dir, 'a.db'));
+    const attention = createAttentionService({
+      db,
+      onChanged: jest.fn(),
+      policy: { views: ['home'], paramKeys: [] },
+    });
+    try {
+      const headsUp = createHeadsUp({
+        attention,
+        showDesktop: jest.fn(),
+        emit: () => undefined,
+        now: () => 1_800_000_000_000,
+      });
+      await headsUp.add({
+        id: 'core.heads-up:one',
+        producer: 'core.heads-up',
+        title: 'Build finished',
+        detail: null,
+        from: 'Claude Code',
+        notify: false,
+        expiresAt: 1_800_000_000_000 + 60_000,
+      });
+      const items = await buildMainApi({
+        ...base(),
+        attention,
+      }).attention.list();
+      expect(items.map((i) => i.title)).toEqual(['Build finished']);
+    } finally {
+      await attention.dispose();
+      await db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

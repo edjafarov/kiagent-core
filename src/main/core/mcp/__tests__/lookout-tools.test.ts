@@ -273,4 +273,33 @@ describe('lookout tools', () => {
       callAs(null, 'create_lookout', { draft_id: 42 }),
     ).rejects.toThrow('The draft_id must be the id you were given.');
   });
+
+  it('a long or multi-line refusal reaches the caller as one line of at most 300 characters; a thrown non-error gets the generic sentence', async () => {
+    const odd = createCoreOps({
+      readOnly: () => false,
+      forward: async () => {
+        throw new Error('never');
+      },
+      masterName: () => null,
+    });
+    odd.handle('lookouts.get', async (args) => {
+      if ((args as { id: string }).id === 'text')
+        // eslint-disable-next-line no-throw-literal
+        throw 'boom';
+      throw new Error(`first line\n    at stack ${'y'.repeat(400)}`);
+    });
+    const list = tool(
+      'list_lookouts',
+      buildBuiltinTools({ query: {} as Query, coreOps: odd }),
+    );
+    const message = await list.call({ id: 'long' }).then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(message.startsWith('first line at stack yyy')).toBe(true);
+    expect(Array.from(message)).toHaveLength(300);
+    await expect(list.call({ id: 'text' })).rejects.toThrow(
+      'That did not work. Try again.',
+    );
+  });
 });

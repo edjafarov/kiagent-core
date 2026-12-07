@@ -266,6 +266,38 @@ describe('createRuntime', () => {
     expect(await checked()).toBe(true);
   });
 
+  it('a lookout change reaches the renderer as push:lookouts-changed', async () => {
+    sqlRunner.exec.mockResolvedValue({ rows: [], truncated: false });
+    const { host } = headlessHost(dir);
+    const pushed: string[] = [];
+    host.notifyRenderer = (channel) => {
+      pushed.push(channel);
+    };
+    rt = createRuntime(host);
+    const h = await rt.ready;
+    const app = { client: null, transport: 'app' } as const;
+    const previewed = (await h.coreOps.run(
+      'lookouts.preview',
+      {
+        request: 'tell me about new rows',
+        definition: {
+          source: {
+            block: 'core/query',
+            params: { sql: "SELECT 'k' AS key", dependsOn: ['none'] },
+          },
+          when: { fire: 'once', baseline: 'ignore_existing', everyMin: 60 },
+          steps: [],
+          endings: [],
+          tell: { notify: 'quiet', capPerDay: 3 },
+        },
+      },
+      app,
+    )) as { draftId: string };
+    expect(pushed).not.toContain('push:lookouts-changed');
+    await h.coreOps.run('lookouts.create', { draftId: previewed.draftId }, app);
+    await until(() => pushed.includes('push:lookouts-changed'));
+  });
+
   it('stop() while the services are still being built ends construction and shuts down what was acquired', async () => {
     let release = (): void => {};
     gate.hold = new Promise((r) => {
