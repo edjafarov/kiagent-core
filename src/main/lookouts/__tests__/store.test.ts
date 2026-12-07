@@ -165,6 +165,25 @@ describe('lookout store', () => {
     });
   });
 
+  it('a pass without source state still leaves a source-state row (null), and reads it back', () => {
+    const { store } = open();
+    draft(store);
+    expect(store.sourceState('lk1')).toBeNull();
+    store.commitPass({
+      lookoutId: 'lk1',
+      keyChanges: [{ key: 'k1', status: 'baseline', firstSeenAt: T0 }],
+    });
+    expect(store.sourceState('lk1')).toEqual({ state: null });
+    store.commitPass({
+      lookoutId: 'lk1',
+      keyChanges: [],
+      sourceState: { cursor: 3 },
+    });
+    expect(store.sourceState('lk1')).toEqual({ state: { cursor: 3 } });
+    store.commitPass({ lookoutId: 'lk1', keyChanges: [] });
+    expect(store.sourceState('lk1')).toEqual({ state: { cursor: 3 } });
+  });
+
   it('finishes a firing and lists firings newest first', () => {
     const { store } = open();
     draft(store);

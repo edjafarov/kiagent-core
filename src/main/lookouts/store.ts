@@ -56,6 +56,9 @@ export interface LookoutStore {
   softDelete(id: string): void;
   countLive(): number;
   keys(lookoutId: string): LookoutKey[];
+  /** null until a pass has completed for the lookout; then the source's saved
+   *  state (itself null when the source keeps none). */
+  sourceState(lookoutId: string): { state: unknown } | null;
   commitPass(input: {
     lookoutId: string;
     keyChanges: KeyChange[];
@@ -291,6 +294,15 @@ export function createLookoutStore(
       }));
     },
 
+    sourceState(lookoutId) {
+      const r = db
+        .prepare(
+          `SELECT state_json FROM lookout_source_state WHERE lookout_id = ?`,
+        )
+        .get(lookoutId) as { state_json: string } | undefined;
+      return r ? { state: JSON.parse(r.state_json) as unknown } : null;
+    },
+
     commitPass(input) {
       writable('record a lookout pass');
       db.transaction(() => {
@@ -315,12 +327,16 @@ export function createLookoutStore(
             hasFired: c.firedAt !== undefined ? 1 : 0,
           });
         }
-        if (input.sourceState !== undefined) {
-          db.prepare(
-            `INSERT INTO lookout_source_state(lookout_id, state_json) VALUES(?, ?)
-             ON CONFLICT(lookout_id) DO UPDATE SET state_json = excluded.state_json`,
-          ).run(input.lookoutId, JSON.stringify(input.sourceState));
-        }
+        // Always leave a row: its presence is what says "a pass has completed".
+        // Without new state an existing one is kept; a first one is `null`.
+        db.prepare(
+          `INSERT INTO lookout_source_state(lookout_id, state_json) VALUES(?, ?)
+           ON CONFLICT(lookout_id) DO ${
+             input.sourceState !== undefined
+               ? 'UPDATE SET state_json = excluded.state_json'
+               : 'NOTHING'
+           }`,
+        ).run(input.lookoutId, JSON.stringify(input.sourceState ?? null));
         const f = input.firing;
         if (f) {
           db.prepare(
