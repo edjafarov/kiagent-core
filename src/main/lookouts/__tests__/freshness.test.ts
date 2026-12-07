@@ -18,24 +18,40 @@ const account = (over: Partial<Account>): Account => ({
 const at = (minutesAgo: number): string =>
   new Date(NOW - minutesAgo * MIN).toISOString();
 
-const check = (accounts: Account[], ids: string[], everyMin = 60) =>
-  createFreshness({ accounts: async () => accounts })(ids, everyMin, NOW);
+let since = NOW - 24 * 60 * MIN;
+const check = (accounts: Account[], ids: string[]) =>
+  createFreshness({ accounts: async () => accounts, since: () => since })(
+    ids,
+    NOW,
+  );
+
+beforeEach(() => {
+  since = NOW - 24 * 60 * MIN;
+});
 
 describe('freshness', () => {
   it('caught up when a pass that started inside the window completed', async () => {
-    // everyMin 60 -> window 120 minutes
     await expect(
-      check([account({ fullPassAt: at(119) })], ['acc1']),
+      check([account({ fullPassAt: at(59) })], ['acc1']),
     ).resolves.toBeNull();
   });
 
-  it('the window is at least 60 minutes, whatever the cadence', async () => {
+  it('the window is 60 minutes, whatever the lookout cadence', async () => {
     await expect(
-      check([account({ fullPassAt: at(59) })], ['acc1'], 5),
-    ).resolves.toBeNull();
-    await expect(
-      check([account({ fullPassAt: at(61) })], ['acc1'], 5),
+      check([account({ fullPassAt: at(61) })], ['acc1']),
     ).resolves.toMatch(/^mail from me@example\.com has not finished syncing/);
+  });
+
+  it('a pass from before this device woke up does not count', async () => {
+    since = NOW - 10 * MIN;
+    await expect(
+      check([account({ fullPassAt: at(20) })], ['acc1']),
+    ).resolves.toBe(
+      'mail from me@example.com has not been checked since this device woke up',
+    );
+    await expect(
+      check([account({ fullPassAt: at(5) })], ['acc1']),
+    ).resolves.toBeNull();
   });
 
   it('not caught up -> the sentence names the account', async () => {

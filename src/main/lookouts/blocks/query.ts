@@ -124,11 +124,7 @@ function mapRow(row: Record<string, unknown>): LookoutItem {
 
 export function createQueryBlock(d: {
   exec: QuerySqlExecutor;
-  freshness: (
-    accountIds: string[],
-    everyMin: number,
-    now: number,
-  ) => Promise<string | null>;
+  freshness: (accountIds: string[], now: number) => Promise<string | null>;
 }): {
   decl: LookoutBlockDecl;
   poll(i: SourcePollInput): Promise<SourcePollResult>;
@@ -150,7 +146,7 @@ export function createQueryBlock(d: {
       };
       const none = p.dependsOn.length === 1 && p.dependsOn[0] === 'none';
       if (!none) {
-        const reason = await d.freshness(p.dependsOn, i.everyMin, i.now);
+        const reason = await d.freshness(p.dependsOn, i.now);
         if (reason !== null) return { status: 'unavailable', reason };
       }
       const res = await d.exec(p.sql, p.bind);

@@ -912,11 +912,19 @@ export function createRuntime(host: RuntimeHost): Runtime {
     // Lookouts: standing requests, checked on a schedule and told once. Where
     // the database lives in the worker every read and write goes through the
     // two clients; only the leading device evaluates.
+    // Mail is only trusted from a pull that began after the app started or
+    // woke from sleep; the listener is added before the runner's own so a
+    // wake-up check already sees the new time.
+    let freshSince = Date.now();
+    host.onResume?.(() => {
+      freshSince = Date.now();
+    });
     const lookoutBlocks = createBlockRegistry();
     const queryBlock = createQueryBlock({
       exec: sqlRunner.exec,
       freshness: createFreshness({
         accounts: () => p.readsFor('other').accounts(),
+        since: () => freshSince,
       }),
     });
     lookoutBlocks.registerCore(queryBlock.decl, (input) =>

@@ -1,6 +1,10 @@
 import type { Account } from '../../shared/contracts';
 
-const MIN_WINDOW_MIN = 30;
+/** The longest live pull cadence of the mail sources core ships is 15 minutes
+ *  (gmail, imap; the folder sources run every 30), so a pass that started in
+ *  the last hour is at most two cadences old. It does not grow with a
+ *  lookout's own cadence: a daily lookout needs the same fresh mail. */
+export const FRESH_WINDOW_MIN = 60;
 const MINUTE = 60_000;
 
 const two = (n: number): string => String(n).padStart(2, '0');
@@ -15,20 +19,17 @@ function localTime(ms: number): string {
  *  something has NOT happened?" `null` means yes; otherwise one sentence.
  *
  *  An account is caught up when a sync pass that ran to its clean end STARTED
- *  within twice the lookout's cadence (at least 30 minutes): the window is
- *  doubled so a pass in flight does not flip a lookout to "could not check"
- *  between two cadence ticks. A source that never ends its pull never records
- *  a completed pass, so it is reported as never finished. */
+ *  within the last hour AND since this device last started or woke from sleep
+ *  (a pass from before the sleep says nothing about mail that arrived while
+ *  the laptop was closed). A source that never ends its pull never records a
+ *  completed pass, so it is reported as never finished. */
 export function createFreshness(d: {
   accounts(): Promise<Account[]>;
-}): (
-  accountIds: string[],
-  everyMin: number,
-  now: number,
-) => Promise<string | null> {
-  return async (accountIds, everyMin, now) => {
+  /** The later of app start and the last resume from sleep (epoch ms). */
+  since(): number;
+}): (accountIds: string[], now: number) => Promise<string | null> {
+  return async (accountIds, now) => {
     const all = await d.accounts();
-    const windowMs = 2 * Math.max(everyMin, MIN_WINDOW_MIN) * MINUTE;
     for (const id of accountIds) {
       const account = all.find((a) => a.id === id);
       if (!account) return `account ${id} is not connected`;
@@ -42,8 +43,11 @@ export function createFreshness(d: {
       if (Number.isNaN(at)) {
         return `mail from ${account.identifier} has never finished syncing`;
       }
-      if (at < now - windowMs) {
+      if (at < now - FRESH_WINDOW_MIN * MINUTE) {
         return `mail from ${account.identifier} has not finished syncing since ${localTime(at)}`;
+      }
+      if (at < d.since()) {
+        return `mail from ${account.identifier} has not been checked since this device woke up`;
       }
     }
     return null;

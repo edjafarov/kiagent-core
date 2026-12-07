@@ -182,7 +182,7 @@ describe('core/query', () => {
       status: 'unavailable',
       reason: 'Gmail is still syncing',
     });
-    expect(freshness).toHaveBeenCalledWith([account], 15, 1_000);
+    expect(freshness).toHaveBeenCalledWith([account], 1_000);
     expect(exec).not.toHaveBeenCalled();
   });
 
@@ -207,7 +207,7 @@ describe('core/query', () => {
         10,
       ),
     );
-    expect(freshness).toHaveBeenCalledWith([account], 10, 1_000);
+    expect(freshness).toHaveBeenCalledWith([account], 1_000);
     if (r.status !== 'ok') throw new Error('expected ok');
     expect(r.items.map((i) => i.value)).toEqual([
       "Invoice '; DROP TABLE documents; --",
