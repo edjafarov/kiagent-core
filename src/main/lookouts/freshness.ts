@@ -35,6 +35,9 @@ export function createFreshness(d: {
       if (account.status === 'needsReauth' || account.status === 'error') {
         return `${account.identifier} needs attention before this can be checked`;
       }
+      if (account.status === 'backfilling') {
+        return `mail from ${account.identifier} has not finished its first sync`;
+      }
       const at = account.fullPassAt ? Date.parse(account.fullPassAt) : NaN;
       if (Number.isNaN(at)) {
         return `mail from ${account.identifier} has never finished syncing`;

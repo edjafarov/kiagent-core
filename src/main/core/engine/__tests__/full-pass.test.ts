@@ -168,4 +168,52 @@ describe('full_pass_at', () => {
     expect(row?.fullPassAt).toBeUndefined();
     await handle.stop();
   });
+
+  it('a pass that committed a backfill batch does not record a full pass', async () => {
+    const src = source(async function* pull() {
+      yield { phase: 'backfill', items: [note('a')], cursor: 1 } as Batch<
+        number,
+        DocumentInput
+      >;
+      yield { phase: 'live', items: [note('b')], cursor: 2 } as Batch<
+        number,
+        DocumentInput
+      >;
+    });
+    const engine = engineFor(src);
+    const account = await accountFor();
+    const handle = engine.run(account) as ReturnType<typeof engine.run> & {
+      active(): boolean;
+    };
+    await waitUntil(() => !handle.active());
+    const after = await store.account(account.id);
+    expect(after?.status).toBe('live');
+    expect(after?.cursor).toBe(2);
+    expect(after?.fullPassAt).toBeUndefined();
+  });
+
+  it('a pass that skipped an item does not record a full pass', async () => {
+    const src: Source<number, DocumentInput> = {
+      ...source(async function* pull() {
+        yield {
+          phase: 'live',
+          items: [note('a'), note('bad')],
+          cursor: 1,
+        } as Batch<number, DocumentInput>;
+      }),
+      toDocument: (item) => {
+        if (item.externalId === 'bad') throw new Error('cannot convert');
+        return item;
+      },
+    };
+    const engine = engineFor(src);
+    const account = await accountFor();
+    const handle = engine.run(account) as ReturnType<typeof engine.run> & {
+      active(): boolean;
+    };
+    await waitUntil(() => !handle.active());
+    const after = await store.account(account.id);
+    expect(after?.status).toBe('live');
+    expect(after?.fullPassAt).toBeUndefined();
+  });
 });

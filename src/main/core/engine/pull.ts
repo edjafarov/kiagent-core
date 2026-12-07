@@ -336,6 +336,10 @@ export function createPull(ctx: EngineContext) {
               // When this attempt began: recorded by its clean-end commit as
               // the account's `full_pass_at`.
               const passStartedAt = new Date().toISOString();
+              // A first sync (any backfill batch) or a pass that dropped an
+              // item is not a complete picture of the mail: not stamped.
+              let sawBackfill = false;
+              const skippedBefore = skippedItems;
               const fresh = (await store.account(account.id)) ?? account;
               // Paused accounts never start pulling, no matter who called
               // run(). A cadence tick (or sync-now) can read a stale
@@ -586,6 +590,7 @@ export function createPull(ctx: EngineContext) {
                   progressEstimate = totalEstimate;
                 }
                 backfillCommitted = batch.phase === 'backfill';
+                if (backfillCommitted) sawBackfill = true;
                 retries = 0;
               }
               // abortable() ends the for-await loop the same way whether the
@@ -619,7 +624,9 @@ export function createPull(ctx: EngineContext) {
                 status,
                 error: null,
                 errorScope,
-                fullPassStartedAt: passStartedAt,
+                ...(sawBackfill || skippedItems > skippedBefore
+                  ? {}
+                  : { fullPassStartedAt: passStartedAt }),
               });
               return;
             } catch (err) {

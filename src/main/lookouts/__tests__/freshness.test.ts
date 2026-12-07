@@ -65,6 +65,15 @@ describe('freshness', () => {
     );
   });
 
+  it('an account still on its first sync is not caught up, even with an older pass recorded', async () => {
+    await expect(
+      check([account({ status: 'backfilling', fullPassAt: at(1) })], ['acc1']),
+    ).resolves.toBe('mail from me@example.com has not finished its first sync');
+    await expect(
+      check([account({ status: 'backfilling' })], ['acc1']),
+    ).resolves.toBe('mail from me@example.com has not finished its first sync');
+  });
+
   it('an unknown account id -> account <id> is not connected', async () => {
     await expect(check([account({})], ['ghost'])).resolves.toBe(
       'account ghost is not connected',
