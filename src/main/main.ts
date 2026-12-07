@@ -856,6 +856,7 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
         ? accountRelayRunners[name as keyof typeof accountRelayRunners]
         : undefined),
     handlers: handlers as unknown as Record<string, (req: unknown) => unknown>,
+    coreOps: h.coreOps,
     afterPromote: (hook) => p.afterPromote(hook),
     syncExtensions: () => syncExtensions(extensions, p),
     onNoMaster: (message) =>

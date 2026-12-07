@@ -6,6 +6,7 @@
  *  preferences, the sync service and the extension platform exist. */
 // eslint-disable-next-line import/no-cycle -- runtime cycle with prefs (forwardOrQueue); both are only called after load, so it is safe
 import { pickUserKeys, type CorePrefs } from '../prefs';
+import type { CoreOps } from '../ops';
 import type { ExtensionPlatform } from '../../platform/extension-platform';
 import {
   forwardCore,
@@ -91,6 +92,8 @@ export interface SettingsSyncDeps {
   extraRunner?: (
     name: string,
   ) => ((req: unknown) => Promise<unknown>) | undefined;
+  /** Runs a forwarded `core:op` (not an IPC channel, so not in `handlers`). */
+  coreOps?: Pick<CoreOps, 'runForwarded'>;
   afterPromote: (hook: () => void | Promise<void>) => void;
   syncExtensions: () => Promise<void>;
   onNoMaster: (message: string) => void;
@@ -247,6 +250,11 @@ export function installSettingsSync(d: SettingsSyncDeps): {
       if (typeof key !== 'string') throw new Error('prefs:set-ext needs a key');
       await prefs.setExt(key, value, { notify: true });
       return undefined;
+    }
+    // A named core operation with its caller: the leader's registry runs it.
+    if (name === 'core:op') {
+      if (!d.coreOps) throw new Error('core:op is not available here');
+      return d.coreOps.runForwarded(req);
     }
     // A copy may only send user keys: a device key in a forwarded patch is
     // this leader's own business, never another device's.

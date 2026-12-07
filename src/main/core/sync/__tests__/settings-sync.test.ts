@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 
 import { openDb, type AppDb } from '../../../db/app-db';
+import { createCoreOps } from '../../ops';
 import {
   createDbUserPrefsStore,
   createPrefs,
@@ -76,11 +77,17 @@ it('installSettingsSync wires the same things main did', async () => {
       return svc.onApplied(cb);
     },
   };
+  const coreOps = createCoreOps({
+    readOnly: () => false,
+    forward: async () => ({ ok: false, code: 'no-master', message: '' }),
+    masterName: () => null,
+  });
   const settings = installSettingsSync({
     prefs,
     sync: sync as never,
     extensions: extensions as never,
     handlers: { 'prefs:patch': (r) => prefs.patch(r as never) },
+    coreOps,
     afterPromote: () => undefined,
     syncExtensions,
     onNoMaster: () => undefined,
@@ -88,6 +95,26 @@ it('installSettingsSync wires the same things main did', async () => {
     retryEveryMs: 1000,
     nowMs: Date.now,
     setInterval,
+  });
+
+  // A forwarded `core:op` reaches the core operations, not the channel table.
+  coreOps.handle('headsup.add', async (args, ctx) => ({
+    args,
+    client: ctx.client,
+    transport: ctx.transport,
+  }));
+  await expect(
+    settings.coreRunner('core:op', {
+      op: 'headsup.add',
+      args: { n: 1 },
+      opId: 'op-1',
+      client: 'Claude Desktop',
+      transport: 'remote',
+    }),
+  ).resolves.toEqual({
+    args: { n: 1 },
+    client: 'Claude Desktop',
+    transport: 'remote',
   });
 
   // A prefs:patch on a follower with no leader lands in sync_outbound.

@@ -73,6 +73,7 @@ import { wireSyncAppliedPush } from './sync-applied-push';
 import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
 import { ATTENTION_ACTION_POLICY } from './attention/action-policy';
+import { createCoreOps, type CoreOps } from './core/ops';
 import { createHeadsUp, type HeadsUp } from './attention/heads-up';
 import { wireAttentionPush } from './attention/push';
 import {
@@ -207,6 +208,8 @@ export interface RuntimeHandles {
   calendarOut: CalendarOutService;
   attention: AttentionService;
   headsUp: HeadsUp;
+  /** Named core operations, run on the leader; features register handlers. */
+  coreOps: CoreOps;
   mcp: McpServerHandle;
   activity: ActivityLog;
   refreshWaiting(): Promise<void>;
@@ -845,6 +848,11 @@ export function createRuntime(host: RuntimeHost): Runtime {
     sharedSourceHost = { db: p.db, sharedFolders };
     closeSharedFolders = () => sharedFolders.close();
     check();
+    const coreOps = createCoreOps({
+      readOnly: () => p.sync.readOnly(),
+      forward: (req) => p.sync.forward(req),
+      masterName: () => p.sync.masterName(),
+    });
     const headsUp = createHeadsUp({
       attention,
       policy: ATTENTION_ACTION_POLICY,
@@ -1264,6 +1272,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       calendarOut,
       attention,
       headsUp,
+      coreOps,
       mcp: mcpServer,
       activity: act,
       refreshWaiting: () => processingStatus.refreshWaiting(),
