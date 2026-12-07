@@ -912,6 +912,47 @@ describe('buildSurfaces', () => {
     close();
   });
 
+  it('an external-tier extension cannot subscribe to attention.notify', () => {
+    const { deps } = makeDeps({ tier: 'external' });
+    const { surfaces, close } = buildSurfaces(deps);
+    expect(() => surfaces.events.on('attention.notify')).toThrow(CapError);
+    expect(() => surfaces.events.on('lookouts.fired')).toThrow(CapError);
+    close();
+  });
+
+  it('a bundled extension receives attention.notify with meta.from platform', async () => {
+    const bus = createEventBus();
+    const { events, deps } = makeDeps({ bus, tier: 'bundled' });
+    const { surfaces, close } = buildSurfaces(deps);
+    surfaces.events.on('attention.notify');
+    bus.emit('platform', 'attention.notify', { id: 'x' });
+    await new Promise((r) => {
+      setTimeout(r, 5);
+    });
+    expect(events).toEqual([
+      {
+        name: 'attention.notify',
+        payload: { id: 'x' },
+        meta: { from: 'platform', at: expect.any(Number) },
+      },
+    ]);
+    close();
+  });
+
+  it('no extension can emit attention.notify or lookouts events', () => {
+    for (const tier of ['bundled', 'external'] as const) {
+      const { deps } = makeDeps({ tier });
+      const { surfaces, close } = buildSurfaces(deps);
+      expect(() => surfaces.events.emit('attention.notify', {})).toThrow(
+        CapError,
+      );
+      expect(() => surfaces.events.emit('lookouts.fired', {})).toThrow(
+        CapError,
+      );
+      close();
+    }
+  });
+
   it('files and commands throw CapError', async () => {
     const { deps } = makeDeps();
     const { surfaces, close } = buildSurfaces(deps);

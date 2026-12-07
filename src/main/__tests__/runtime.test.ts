@@ -146,6 +146,7 @@ function headlessHost(dir: string): {
     tray: touch('tray'),
     openWindow: touch('openWindow'),
     notify: touch('notify'),
+    notifyDesktop: touch('notifyDesktop'),
     trashItem: touch('trashItem'),
     confirm: touch('confirm'),
     inform: touch('inform'),

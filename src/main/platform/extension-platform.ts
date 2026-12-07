@@ -466,6 +466,8 @@ function descriptorForEntry(e: Entry): PluginDatabaseDescriptor | undefined {
 }
 
 export interface ExtensionPlatform {
+  /** Emits a platform event (`meta.from === 'platform'`) to subscribers. */
+  emitPlatformEvent(name: string, payload: unknown): void;
   /** Finds the installed and bundled extensions without activating any, so
    *  a factory reset can run before they do (alpha-cent#192). `start()`
    *  loads them itself when this has not run. */
@@ -1718,6 +1720,9 @@ export function createExtensionPlatform(
   }
 
   const api = {
+    emitPlatformEvent(name: string, payload: unknown) {
+      bus.emit('platform', name, payload);
+    },
     async load() {
       loadEntries();
     },

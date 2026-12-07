@@ -963,6 +963,65 @@ describe('createAttentionService', () => {
       ...overrides,
     });
 
+    it('add through the real worker registration adds once and lists the item', async () => {
+      const workerPath = path.join(
+        dir,
+        `add-worker-${process.pid}-${Date.now()}.sqlite`,
+      );
+      const preloadPath = path.join(
+        dir,
+        `add-worker-preload-${process.pid}-${Date.now()}.js`,
+      );
+      const rootBetterSqlite3 = path.join(
+        path.resolve(__dirname, '../../../../'),
+        'node_modules',
+        'better-sqlite3',
+      );
+      fs.writeFileSync(
+        preloadPath,
+        `const M=require('module');const o=M._resolveFilename;M._resolveFilename=function(r,...a){return r==='better-sqlite3'?o.call(this,${JSON.stringify(rootBetterSqlite3)},...a):o.apply(this,[r,...a])}`,
+      );
+      const workerDb = await openDbInWorker(
+        workerPath,
+        require.resolve('../../db/worker-entry.ts'),
+        {
+          execArgv: [
+            '--no-experimental-strip-types',
+            '-r',
+            preloadPath,
+            '-r',
+            'ts-node/register/transpile-only',
+            '-r',
+            'tsconfig-paths/register',
+          ],
+        },
+      );
+      const service = createAttentionService({
+        db: workerDb,
+        onChanged: jest.fn(),
+      });
+      try {
+        await expect(service.add(core, coreItem('w'))).resolves.toEqual({
+          added: true,
+        });
+        await expect(service.add(core, coreItem('w'))).resolves.toEqual({
+          added: false,
+        });
+        await expect(service.list()).resolves.toEqual([coreItem('w')]);
+      } finally {
+        await service.dispose();
+        await workerDb.close();
+        for (const file of [
+          workerPath,
+          `${workerPath}-wal`,
+          `${workerPath}-shm`,
+          preloadPath,
+        ]) {
+          if (fs.existsSync(file)) fs.rmSync(file);
+        }
+      }
+    }, 20000);
+
     it('add leaves the producer earlier items open', async () => {
       const service = createAttentionService({ db, onChanged: jest.fn() });
       await service.add(core, coreItem('a'));

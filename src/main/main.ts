@@ -338,6 +338,10 @@ function runtimeHost(): RuntimeHost {
       if (headless()) log.info(`[notify] ${msg}`);
       else new Notification({ title: product.productName, body: msg }).show();
     },
+    notifyDesktop: ({ title, body }) => {
+      if (headless()) log.info(`[notify] ${title}: ${body}`);
+      else new Notification({ title, body }).show();
+    },
     trashItem: (file) => shell.trashItem(file),
     confirm: async (o) => {
       if (headless()) return false;

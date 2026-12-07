@@ -72,6 +72,8 @@ import { wireOutboxPush } from './outbox-push';
 import { wireSyncAppliedPush } from './sync-applied-push';
 import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
+import { ATTENTION_ACTION_POLICY } from './attention/action-policy';
+import { createHeadsUp, type HeadsUp } from './attention/heads-up';
 import { wireAttentionPush } from './attention/push';
 import {
   createAttentionService,
@@ -168,6 +170,8 @@ export interface RuntimeHost {
   tray(): TrayMenuController;
   openWindow(): void;
   notify(msg: string): void;
+  /** A desktop notification for one heads-up (logged instead when headless). */
+  notifyDesktop(n: { title: string; body: string }): void;
   trashItem(file: string): Promise<void>;
   confirm(opts: {
     message: string;
@@ -202,6 +206,7 @@ export interface RuntimeHandles {
   outbound: OutboundService;
   calendarOut: CalendarOutService;
   attention: AttentionService;
+  headsUp: HeadsUp;
   mcp: McpServerHandle;
   activity: ActivityLog;
   refreshWaiting(): Promise<void>;
@@ -840,6 +845,13 @@ export function createRuntime(host: RuntimeHost): Runtime {
     sharedSourceHost = { db: p.db, sharedFolders };
     closeSharedFolders = () => sharedFolders.close();
     check();
+    const headsUp = createHeadsUp({
+      attention,
+      policy: ATTENTION_ACTION_POLICY,
+      showDesktop: (n) => host.notifyDesktop(n),
+      emit: (event, payload) => extensions.emitPlatformEvent(event, payload),
+      now: Date.now,
+    });
     const extensions = createExtensionPlatform({
       sync: p.sync,
       power: {
@@ -1251,6 +1263,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       outbound,
       calendarOut,
       attention,
+      headsUp,
       mcp: mcpServer,
       activity: act,
       refreshWaiting: () => processingStatus.refreshWaiting(),

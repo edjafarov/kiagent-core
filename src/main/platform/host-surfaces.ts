@@ -13,7 +13,7 @@ import type {
   LogLevel,
   Query,
 } from '@shared/contracts';
-import { SYNC_SURFACE_METHODS } from '@shared/contracts';
+import { BUNDLED_ONLY_EVENTS, SYNC_SURFACE_METHODS } from '@shared/contracts';
 import type { PluginDb, PluginDbParams, PluginDbStep } from '@shared/plugin-db';
 import type { FileChange, ScopedFiles } from '@shared/plugin-files';
 import type { AppDb } from '@main/db/app-db';
@@ -667,6 +667,11 @@ export function buildSurfaces(deps: SurfaceDeps): {
     events: {
       on(event) {
         const name = String(event);
+        if (BUNDLED_ONLY_EVENTS.includes(name) && uiTier !== 'bundled') {
+          throw new CapError(
+            `event '${name}' is available to bundled extensions only`,
+          );
+        }
         if (eventSubs.has(name)) return;
         eventSubs.set(
           name,
@@ -695,7 +700,12 @@ export function buildSurfaces(deps: SurfaceDeps): {
         // straight through bus.emit(), never through this surface — so
         // gating here (not in the bus) can't break them, only block an
         // extension from forging those names to peers.
-        if (name.startsWith('extension.') || name.startsWith('platform.')) {
+        if (
+          name.startsWith('extension.') ||
+          name.startsWith('platform.') ||
+          name.startsWith('attention.') ||
+          name.startsWith('lookouts.')
+        ) {
           throw new CapError(
             `event name '${name}' is reserved for platform-emitted events`,
           );

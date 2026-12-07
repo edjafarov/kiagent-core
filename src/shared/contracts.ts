@@ -2808,3 +2808,19 @@ export interface Scheduler {
   >;
   trigger(id: string): Promise<void>; // "Sync now" / "Run now"
 }
+
+/** The platform event that says a heads-up was added with notify on. */
+export const ATTENTION_NOTIFY = 'attention.notify';
+
+export interface AttentionNotifyPayload {
+  id: string;
+  title: string;
+  detail: string | null;
+  from: string;
+}
+
+/** Events only a bundled extension may subscribe to. */
+export const BUNDLED_ONLY_EVENTS: readonly string[] = [
+  'attention.notify',
+  'lookouts.fired',
+];
