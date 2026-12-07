@@ -973,6 +973,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       },
       onResume: host.onResume,
       onCommit: (fn) => p.store.onCommit(fn),
+      onPass: pushLookouts.hint,
       now: Date.now,
       log: (level, message) => p.logSink.log('lookouts', level, message),
     });

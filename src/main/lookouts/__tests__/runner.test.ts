@@ -74,6 +74,7 @@ describe('lookout runner', () => {
   let passes: string[];
   let nextId: number;
   let hold: Promise<void> | null;
+  let passedHints: number;
 
   const ok = (...keys: string[]): SourcePollResult => ({
     status: 'ok',
@@ -195,6 +196,9 @@ describe('lookout runner', () => {
       onCommit: (fn) => {
         commit = fn;
       },
+      onPass: () => {
+        passedHints += 1;
+      },
       now: () => now,
       log: jest.fn(),
       timers: {
@@ -213,6 +217,7 @@ describe('lookout runner', () => {
   }
 
   beforeEach(async () => {
+    passedHints = 0;
     now = T0;
     leader = true;
     passReadOnly = false;
@@ -411,7 +416,7 @@ describe('lookout runner', () => {
     expect(store.runtime('plain')?.nextRunAt).toBe(T0 + HOUR);
   });
 
-  it('a second change within a minute does not', async () => {
+  it('changes within the minute after a wake are coalesced into one wake at its end', async () => {
     create('follows', 'core/wakes', { everyMin: 60 });
     runner.start();
     await waitFor(() => store.runtime('follows') !== null);
@@ -424,23 +429,69 @@ describe('lookout runner', () => {
     await waitFor(() => polled('core/wakes') === 2);
     await waitFor(() => store.runtime('follows')?.nextRunAt === T0 + 65 * MIN);
 
+    // Two more changes inside the minute: nothing starts now, one wake is
+    // set for the end of the minute (the first change's time + 60 s).
     now = T0 + 5 * MIN + 30_000;
     commit();
-    // give a wrongly started wake-up its chance to show itself
-    await new Promise<void>((r) => {
-      setImmediate(r);
-    });
-    await new Promise<void>((r) => {
-      setImmediate(r);
-    });
-    expect(store.runtime('follows')?.nextRunAt).toBe(T0 + 65 * MIN);
-    expect(liveShots().every((s) => s.ms > 0)).toBe(true);
-
-    now = T0 + 5 * MIN + 61_000;
+    now = T0 + 5 * MIN + 45_000;
     commit();
+    expect(liveShots().filter((s) => s.ms === 30_000)).toHaveLength(1);
+    expect(polled('core/wakes')).toBe(2);
+    expect(store.runtime('follows')?.nextRunAt).toBe(T0 + 65 * MIN);
+
+    now = T0 + 6 * MIN;
+    const trailing = liveShots().find((s) => s.ms === 30_000)!;
+    trailing.live = false;
+    trailing.fn();
     await waitFor(() => liveShots().some((s) => s.ms === 0));
     fire();
     await waitFor(() => polled('core/wakes') === 3);
+    await waitFor(() => store.runtime('follows')?.nextRunAt === T0 + 66 * MIN);
+
+    // A change after that minute wakes at once again.
+    now = T0 + 6 * MIN + 61_000;
+    commit();
+    await waitFor(() => liveShots().some((s) => s.ms === 0));
+    fire();
+    await waitFor(() => polled('core/wakes') === 4);
+  });
+
+  it('stopping cancels a wake that is waiting for the end of the minute', async () => {
+    create('follows', 'core/wakes', { everyMin: 60 });
+    runner.start();
+    await waitFor(() => store.runtime('follows') !== null);
+    now = T0 + 5 * MIN;
+    commit();
+    await waitFor(() => liveShots().some((s) => s.ms === 0));
+    fire();
+    await waitFor(() => polled('core/wakes') === 2);
+    now = T0 + 5 * MIN + 30_000;
+    commit();
+    expect(liveShots().some((s) => s.ms === 30_000)).toBe(true);
+    await runner.stop();
+    expect(liveShots().some((s) => s.ms === 30_000)).toBe(false);
+  });
+
+  it('tells its own window after a recorded pass, once per pass', async () => {
+    create('a', 'core/plain');
+    create('b', 'core/plain');
+    runner.start();
+    await waitFor(
+      () => store.runtime('a') !== null && store.runtime('b') !== null,
+    );
+    // two recoveries (the start job and the run's own), then one per pass
+    await waitFor(() => passedHints === 4);
+    expect(passedHints).toBe(4);
+  });
+
+  it('a pass that fires is followed by a hint after its firing is recorded', async () => {
+    create('a', 'core/plain', { baseline: 'include_existing' });
+    answers['core/plain'] = ok('x');
+    runner.start();
+    await waitFor(() => store.firings('a', 5).length === 1);
+    await waitFor(() => passedHints >= 2);
+    expect(store.firings('a', 1)[0].status).toBe('told');
+    expect(store.get('a')?.state).toBe('stopped');
   });
 
   it('a follower ignores a corpus change', async () => {

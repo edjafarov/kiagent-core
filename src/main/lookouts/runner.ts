@@ -32,7 +32,9 @@ export const NOT_LEADING = 'not the leading device';
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-/** Corpus changes wake the lookouts that follow the corpus at most this often. */
+/** Corpus changes wake the lookouts that follow the corpus at most this often:
+ *  the first change wakes at once, the changes of the next minute are
+ *  coalesced into one wake at its end. */
 const CORPUS_GAP_MS = MIN;
 const FIRINGS_KEPT_MS = 90 * DAY;
 const RUNS_KEPT_MS = 30 * DAY;
@@ -85,6 +87,9 @@ export function createLookoutRunner(d: {
   onResume?: JobsDeps['onResume'];
   /** The corpus committed documents or accounts (core's store commit hook). */
   onCommit(fn: () => void): (() => void) | void;
+  /** Called after each recorded pass and after a recovery run: what the
+   *  Lookouts screens show (checks, firings, state) may have changed. */
+  onPass?(): void;
   now(): number;
   log(level: 'warn', message: string): void;
   /** Timer hooks of `createJobs`, for tests. */
@@ -110,7 +115,21 @@ export function createLookoutRunner(d: {
   let lastPrune = Number.NEGATIVE_INFINITY;
   let lastCorpusWake = Number.NEGATIVE_INFINITY;
   let stopped = false;
+  let trailing: unknown = null;
+  const after =
+    d.timers?.after ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const cancelAfter =
+    d.timers?.cancelAfter ??
+    ((t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>));
   const offs: (() => void)[] = [];
+
+  const hintPass = (): void => {
+    try {
+      d.onPass?.();
+    } catch (e) {
+      d.log('warn', `lookouts: change hint failed: ${String(e)}`);
+    }
+  };
 
   async function pruneOncePerDay(): Promise<void> {
     const at = d.now();
@@ -128,6 +147,7 @@ export function createLookoutRunner(d: {
       // Retry what was left pending, and end what ran out, before asking
       // any source.
       await d.evaluator.recover(signal);
+      hintPass();
       if (signal.aborted) return;
       await d.store.expireEnded(d.now());
       for (const { id, everyMin } of await d.store.due(d.now())) {
@@ -147,6 +167,7 @@ export function createLookoutRunner(d: {
           lastResult: result.note,
           line: `${result.outcome}: ${result.note}`,
         });
+        hintPass();
       }
       if (!signal.aborted) await pruneOncePerDay();
     } catch (e) {
@@ -157,7 +178,11 @@ export function createLookoutRunner(d: {
 
   jobs.add(RECOVER_JOB, {
     kind: 'recover',
-    run: (signal) => serial(() => d.evaluator.recover(signal)),
+    run: (signal) =>
+      serial(async () => {
+        await d.evaluator.recover(signal);
+        hintPass();
+      }),
   });
   jobs.add(EVALUATE_JOB, {
     dueAt: () => d.store.earliestDue(),
@@ -165,11 +190,23 @@ export function createLookoutRunner(d: {
   });
 
   /** The corpus changed: the lookouts that follow it check now. */
-  async function corpusChanged(): Promise<void> {
+  function corpusChanged(): void {
     if (stopped || !d.role.isLeader()) return;
-    const at = d.now();
-    if (at - lastCorpusWake < CORPUS_GAP_MS) return;
-    lastCorpusWake = at;
+    const wait = lastCorpusWake + CORPUS_GAP_MS - d.now();
+    if (wait <= 0) {
+      void wakeFollowers();
+      return;
+    }
+    if (trailing !== null) return;
+    trailing = after(() => {
+      trailing = null;
+      void wakeFollowers();
+    }, wait);
+  }
+
+  async function wakeFollowers(): Promise<void> {
+    if (stopped || !d.role.isLeader()) return;
+    lastCorpusWake = d.now();
     try {
       const wake = (await d.store.activeSources())
         .filter((s) => d.blocks.block(s.block)?.decl.wakesOnCorpus === true)
@@ -186,7 +223,7 @@ export function createLookoutRunner(d: {
 
   return {
     start() {
-      const offCommit = d.onCommit(() => void corpusChanged());
+      const offCommit = d.onCommit(corpusChanged);
       if (offCommit) offs.push(offCommit);
       // A created, resumed or stopped lookout changes when the next is due.
       offs.push(d.service.onChanged(() => jobs.reschedule(EVALUATE_JOB)));
@@ -194,6 +231,8 @@ export function createLookoutRunner(d: {
     },
     async stop() {
       stopped = true;
+      if (trailing !== null) cancelAfter(trailing);
+      trailing = null;
       offs.splice(0).forEach((off) => off());
       await jobs.stop();
     },
