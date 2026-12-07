@@ -110,7 +110,7 @@ describe('lookouts and heads-up channels', () => {
   let handlers: ReturnType<typeof lookoutsInvokeHandlers>;
 
   const makeHandlers = (coreOps: CoreOps, p: CorePrefs = prefs) =>
-    lookoutsInvokeHandlers({ coreOps, prefs: p, limits });
+    lookoutsInvokeHandlers({ coreOps, prefs: p });
 
   beforeEach(async () => {
     clock = T0;
@@ -170,6 +170,19 @@ describe('lookouts and heads-up channels', () => {
     await prefs.ready;
     await prefs.attachUser(createDbUserPrefsStore(appDb, () => true));
     limits = createHeadsUpLimits({ now: () => clock });
+    // The leader answers which AI apps asked to notify; the channel asks it.
+    registerHeadsUpOp({
+      coreOps: ops,
+      headsUp: createHeadsUp({
+        attention,
+        showDesktop: jest.fn(),
+        emit: () => undefined,
+        now: () => clock,
+      }),
+      limits,
+      prefs,
+      now: () => clock,
+    });
     handlers = makeHandlers(ops);
   });
 
@@ -256,6 +269,52 @@ describe('lookouts and heads-up channels', () => {
         { name: 'Claude Desktop', lastAt: T0, muted: false },
         { name: 'Old App', lastAt: 0, muted: true },
       ],
+    });
+  });
+
+  describe('headsup:clients on a follower', () => {
+    const followerOver = (
+      forward: Parameters<typeof createCoreOps>[0]['forward'],
+    ) =>
+      createCoreOps({
+        readOnly: () => true,
+        forward,
+        masterName: () => 'Desktop',
+      });
+
+    it('lists the apps the leader saw, merged with the synced muted names', async () => {
+      limits.take('Claude Desktop');
+      clock += 1000;
+      limits.take('Cursor');
+      await prefs.patch({ headsup: { muted: ['Cursor', 'Old App'] } });
+      const follower = followerOver(async (req) => ({
+        ok: true,
+        value: await ops.runForwarded(req.payload),
+      }));
+      await expect(
+        makeHandlers(follower)['headsup:clients'](undefined),
+      ).resolves.toEqual({
+        clients: [
+          { name: 'Cursor', lastAt: T0 + 1000, muted: true },
+          { name: 'Claude Desktop', lastAt: T0, muted: false },
+          { name: 'Old App', lastAt: 0, muted: true },
+        ],
+      });
+    });
+
+    it('with the leader out of reach lists only the muted names and says it is partial', async () => {
+      await prefs.patch({ headsup: { muted: ['Old App'] } });
+      const follower = followerOver(async () => ({
+        ok: false,
+        code: 'no-master',
+        message: 'x',
+      }));
+      await expect(
+        makeHandlers(follower)['headsup:clients'](undefined),
+      ).resolves.toEqual({
+        clients: [{ name: 'Old App', lastAt: 0, muted: true }],
+        partial: true,
+      });
     });
   });
 

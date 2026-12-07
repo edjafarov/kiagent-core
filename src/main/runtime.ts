@@ -75,10 +75,7 @@ import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
 import { createCoreOps, type CoreOps } from './core/ops';
 import { createHeadsUp, type HeadsUp } from './attention/heads-up';
-import {
-  createHeadsUpLimits,
-  type HeadsUpLimits,
-} from './attention/heads-up-limits';
+import { createHeadsUpLimits } from './attention/heads-up-limits';
 import { registerHeadsUpOp } from './attention/heads-up-op';
 import { createQueryBlock } from './lookouts/blocks/query';
 import { createEvaluator } from './lookouts/evaluate';
@@ -229,7 +226,6 @@ export interface RuntimeHandles {
   attention: AttentionService;
   headsUp: HeadsUp;
   /** How often each AI app has sent a heads-up (one instance, on this device). */
-  headsUpLimits: HeadsUpLimits;
   /** Named core operations, run on the leader; features register handlers. */
   coreOps: CoreOps;
   /** Standing requests the app checks and tells once (preview, create,
@@ -1410,7 +1406,6 @@ export function createRuntime(host: RuntimeHost): Runtime {
       calendarOut,
       attention,
       headsUp,
-      headsUpLimits,
       coreOps,
       lookouts,
       lookoutBlocks,

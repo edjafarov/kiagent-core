@@ -77,4 +77,7 @@ export function registerHeadsUpOp(d: {
   };
 
   d.coreOps.handle('headsup.add', work);
+  // Which AI apps asked to notify: the leader's own in-memory record, so a
+  // follower's Settings can list them.
+  d.coreOps.handle('headsup.clients', async () => ({ seen: d.limits.seen() }));
 }

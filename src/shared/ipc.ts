@@ -621,10 +621,15 @@ export interface Invokes extends ProductInvokes {
     res: Lookout;
   };
   /** AI apps that asked to tell the person something (`notify_me`) since the
-   *  app started, plus every muted name. */
+   *  app started, plus every muted name. The apps are known to the leading
+   *  device only: when it cannot be reached `partial` is true and only the
+   *  muted names are listed. */
   'headsup:clients': {
     req: void;
-    res: { clients: { name: string; lastAt: number; muted: boolean }[] };
+    res: {
+      clients: { name: string; lastAt: number; muted: boolean }[];
+      partial?: boolean;
+    };
   };
   'headsup:mute': { req: { client: string; muted: boolean }; res: void };
 

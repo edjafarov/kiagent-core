@@ -12,7 +12,6 @@ import {
   mutedClientNames,
 } from '@shared/user-pref-keys';
 
-import type { HeadsUpLimits } from '../attention/heads-up-limits';
 import type { CoreOps } from '../core/ops';
 import type { CorePrefs } from '../core/prefs';
 
@@ -124,7 +123,6 @@ const APP = { client: null, transport: 'app' } as const;
 export function lookoutsInvokeHandlers(d: {
   coreOps: Pick<CoreOps, 'run'>;
   prefs: Pick<CorePrefs, 'getCore' | 'patch'>;
-  limits: Pick<HeadsUpLimits, 'seen'>;
 }): Pick<InvokeHandlers, (typeof LOOKOUT_CHANNELS)[number]> {
   const run = (op: Parameters<CoreOps['run']>[0], args: unknown) =>
     d.coreOps.run(op, args, APP);
@@ -144,9 +142,19 @@ export function lookoutsInvokeHandlers(d: {
     'headsup:clients': async () => {
       const mutedNow = new Set(muted());
       const byName = new Map<string, number>();
-      for (const s of d.limits.seen()) byName.set(s.name, s.lastAt);
+      // The apps that asked are known to the leading device only.
+      let partial = false;
+      try {
+        const answer = (await run('headsup.clients', {})) as {
+          seen?: { name: string; lastAt: number }[];
+        };
+        for (const s of answer?.seen ?? []) byName.set(s.name, s.lastAt);
+      } catch {
+        partial = true;
+      }
       for (const name of mutedNow) if (!byName.has(name)) byName.set(name, 0);
       return {
+        ...(partial ? { partial: true } : {}),
         clients: [...byName]
           .map(([name, lastAt]) => ({
             name,

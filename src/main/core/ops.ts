@@ -12,6 +12,7 @@ import type { McpTransport } from './mcp/transport-context';
 
 const OP_NAMES = [
   'headsup.add',
+  'headsup.clients',
   'lookouts.preview',
   'lookouts.create',
   'lookouts.manage',

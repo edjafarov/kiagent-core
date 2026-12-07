@@ -475,7 +475,6 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
     calendarOut,
     attention,
     coreOps,
-    headsUpLimits,
     refreshWaiting,
     mcp,
     activity,
@@ -820,7 +819,6 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
     ...lookoutsInvokeHandlers({
       coreOps,
       prefs: p.prefs,
-      limits: headsUpLimits,
     }),
   };
 
