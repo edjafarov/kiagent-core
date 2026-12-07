@@ -131,6 +131,7 @@ import { createInMemoryHostPair, type HostTransport } from './transport';
 import { runExtensionHost } from './extension-host-entry';
 import { createUiRegistry, type UiBroadcastEvent } from './ui-registry';
 import { withAccountTypes } from './account-types';
+import { clampSkippedCount } from './skipped-count';
 
 /** A recorded GitHub package from outside the store, or a bare-URL one. No
  *  record (a discovered dev folder) is not outside the store. */
@@ -997,7 +998,8 @@ export function createExtensionPlatform(
     };
     const isObject = (v: unknown): v is Record<string, unknown> =>
       typeof v === 'object' && v !== null && !Array.isArray(v);
-    unwarned += Math.max(0, Number(c.lookoutSkippedMore) || 0);
+    const skippedMore = clampSkippedCount(c.lookoutSkippedMore);
+    unwarned += skippedMore;
     for (const m of (c.lookoutSkipped ?? []).slice(0, 100))
       skipped(m.kind, m.name, m.reason);
     const declaredBlocks = new Set(lookoutBlockContributions(e.manifest));
@@ -1055,7 +1057,7 @@ export function createExtensionPlatform(
     // Declared in the manifest but not returned from activate(). When the
     // child could not name every skip, the names are not all known, so this
     // cannot be exact and is left out.
-    if (!c.lookoutSkippedMore) {
+    if (skippedMore === 0) {
       const accounted = new Set([
         ...(c.lookoutBlocks ?? []).map((b) => `block:${b.name}`),
         ...(c.lookoutRecipes ?? []).map((r) => `recipe:${r.name}`),
