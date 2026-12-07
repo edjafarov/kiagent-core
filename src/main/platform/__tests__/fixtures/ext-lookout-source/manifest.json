@@ -4,12 +4,23 @@
   "version": "1.0.0",
   "engine": "^2.0.0",
   "entry": "index.js",
-  "caps": ["lookouts"],
+  "caps": [
+    "lookouts"
+  ],
   "contributes": {
     "sources": [],
-    "tools": ["lookouts.call", "lookouts.add-key"],
+    "tools": [
+      "lookouts.call",
+      "lookouts.add-key"
+    ],
     "senders": [],
-    "lookoutBlocks": ["ticks", "slow"],
-    "lookoutRecipes": ["watch-ticks"]
+    "lookoutBlocks": [
+      "ticks",
+      "slow",
+      "crashy"
+    ],
+    "lookoutRecipes": [
+      "watch-ticks"
+    ]
   }
 }

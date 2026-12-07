@@ -72,6 +72,19 @@ module.exports = {
             return { status: 'ok', items: [{ key: 'late', data: {} }] };
           },
         },
+        crashy: {
+          decl: decl('Crashy ticks'),
+          async poll(input) {
+            // While the flag file exists the whole extension process dies
+            // in the middle of the poll.
+            const flag = process.env.KIA_LOOKOUT_CRASH_FILE;
+            if (flag && fs.existsSync(flag)) process.exit(1);
+            return {
+              status: 'ok',
+              items: input.params.keys.map((key) => ({ key, data: {} })),
+            };
+          },
+        },
         ghost: {
           decl: decl('Ghost'),
           async poll() {

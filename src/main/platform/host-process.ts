@@ -102,6 +102,16 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** `code` on the errors that say the extension's process is gone: it exited,
+ *  was stopped, or is not running. A call that fails with one never reached
+ *  the extension's own code (or never got its answer). */
+export const EXTENSION_GONE = 'EXTENSION_GONE';
+
+export function isHostGone(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === EXTENSION_GONE || code === 'RPC_ABORTED';
+}
+
 function stopError(): Error & { code: string } {
   return Object.assign(new Error('operation aborted'), {
     name: 'AbortError',
@@ -238,7 +248,10 @@ export function createExtensionHost(deps: HostDeps): {
     reject(e: Error): void;
     timer: ReturnType<typeof setTimeout>;
   }>();
-  const notRunning = () => new Error('extension is not running');
+  const notRunning = () =>
+    Object.assign(new Error('extension is not running'), {
+      code: EXTENSION_GONE,
+    });
 
   function disposeRegistration(): void {
     const r = registration;
@@ -485,7 +498,9 @@ export function createExtensionHost(deps: HostDeps): {
         cleanupPromise ??= (async () => {
           const teardownError = stopping
             ? stopError()
-            : new Error('extension process exited');
+            : Object.assign(new Error('extension process exited'), {
+                code: EXTENSION_GONE,
+              });
           lifecycle.abort();
           proxySet.abortAll(teardownError);
           if (endpoint) proxySet.unbind(endpoint);

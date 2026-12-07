@@ -325,7 +325,7 @@ the manifest instead of being silently ignored.
 ### caps
 
 The manifest accepts these caps: `query`, `net`, `files`, `db`, `ui`,
-`commands`, `inference`, `events`, `attention`, `prefs`, `secrets`, `sync`,
+`commands`, `inference`, `events`, `attention`, `lookouts`, `prefs`, `secrets`, `sync`,
 `send`, `calendar.write` and `unsafe.mainProcess`. All but the last three map
 to a host namespace (`CapSurfaces` in contracts.ts). The
 [architecture doc](architecture/extension-platform.md#capabilities) tabulates
@@ -1081,6 +1081,40 @@ changes only the fields present; `start`, `end` and `timeZone` travel together,
 `location: null` clears the location, and for a recurring event the id is the
 occurrence's, so only that occurrence changes. Timed events only. Throw an
 `Error` with a message fit to show the user when the provider refuses.
+
+### Lookouts (platform 2.26.0)
+
+A lookout is a standing request the app checks on a schedule and tells the
+person about once. An extension can add what lookouts can watch, and set
+lookouts up.
+
+- **Blocks and recipes.** Declare the names in the manifest
+  (`contributes.lookoutBlocks`, `contributes.lookoutRecipes`) and return them
+  from `activate()` as `lookoutBlocks: { name: { decl, poll } }` and
+  `lookoutRecipes: { name: decl }`. A name that is not in the manifest is
+  skipped. The ids are `<extension id>/<name>`. Contributing blocks needs no
+  cap. At most 20 blocks and 20 recipes per extension count; the rest are
+  skipped. A block or recipe that is malformed, or fails the checks (a name of
+  1 to 40 characters of a-z, 0-9 and `-`, a valid parameters schema), is
+  skipped with a warning that names it and the reason; the others still
+  register.
+- **Egress.** An extension with the `net` cap must give every block an
+  `egress` sentence saying what leaves the device; a block without one is
+  refused. A block that sends nothing says `egress: null` (allowed only
+  without `net`).
+- **`poll(input)`** gets `{ params, everyMin, now, lookoutStartedAt, state }`
+  as plain JSON and answers `{ status: 'ok', items, state? }` or
+  `{ status: 'unavailable', reason }`. It has a time limit; a late answer is
+  dropped. If the extension is switched off or its process dies in the middle
+  of a poll, the lookout waits ("needs <extension name>") and nothing is
+  counted against it.
+- **`host.lookouts`** (cap `lookouts`): `catalog()`, `preview(input)`,
+  `create(draftId)`, `list()`, `get(id)` and `manage(id, action)`, the same
+  operations the AI tools and the app use. An extension that is not bundled
+  can list, read and manage only the lookouts it set up itself; for another
+  one `get` answers `null` and `manage` is refused with "This lookout was not
+  set up by <extension name>." A lookout an outside extension creates leaves a
+  quiet "added" item for the person; one a bundled extension creates does not.
 
 ---
 

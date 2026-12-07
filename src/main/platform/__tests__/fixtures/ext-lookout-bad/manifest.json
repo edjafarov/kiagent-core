@@ -1,0 +1,22 @@
+{
+  "id": "ext.lookout-bad",
+  "name": "Lookout bad fixture",
+  "version": "1.0.0",
+  "engine": "^2.0.0",
+  "entry": "index.js",
+  "caps": [],
+  "contributes": {
+    "sources": [],
+    "senders": [],
+    "lookoutBlocks": [
+      "nulldecl",
+      "nopoll",
+      "a/b",
+      "..",
+      "fine"
+    ],
+    "lookoutRecipes": [
+      "notobject"
+    ]
+  }
+}

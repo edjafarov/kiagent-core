@@ -108,6 +108,13 @@ export interface Contributions {
     name: string;
     decl: Omit<LookoutRecipeDecl, 'id'>;
   }>;
+  /** Lookout blocks and recipes the child left out because they were
+   *  malformed, with the reason; the platform warns for each. */
+  lookoutSkipped?: Array<{
+    kind: 'block' | 'recipe';
+    name: string;
+    reason: string;
+  }>;
 }
 
 export interface ExtensionBootstrap {

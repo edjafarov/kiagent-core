@@ -471,7 +471,12 @@ export function createRpcEndpoint(channel: WireChannel): RpcEndpoint {
 
   return {
     call(ns, method, args, options) {
-      if (disposed) return Promise.reject(new Error('endpoint disposed'));
+      if (disposed)
+        return Promise.reject(
+          Object.assign(new Error('endpoint disposed'), {
+            code: 'EXTENSION_GONE',
+          }),
+        );
       if (options?.signal?.aborted) {
         return Promise.reject(
           Object.assign(new Error('operation aborted'), {

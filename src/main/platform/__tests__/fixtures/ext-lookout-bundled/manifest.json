@@ -1,0 +1,17 @@
+{
+  "id": "ext.lookout-bundled",
+  "name": "Lookout bundled fixture",
+  "version": "1.0.0",
+  "engine": "^2.0.0",
+  "entry": "index.js",
+  "caps": [
+    "lookouts"
+  ],
+  "contributes": {
+    "sources": [],
+    "tools": [
+      "bundled.call"
+    ],
+    "senders": []
+  }
+}

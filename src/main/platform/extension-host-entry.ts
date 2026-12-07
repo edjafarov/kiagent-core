@@ -434,22 +434,35 @@ export function runExtensionHost(
       ))
         writers.set(sourceId, writer);
       const lookoutBlocks: NonNullable<Contributions['lookoutBlocks']> = [];
+      const lookoutRecipes: NonNullable<Contributions['lookoutRecipes']> = [];
+      const lookoutSkipped: NonNullable<Contributions['lookoutSkipped']> = [];
       for (const [name, block] of Object.entries(contrib.lookoutBlocks ?? {})) {
-        // A malformed entry is left out here, never thrown: main would only
-        // refuse it, and one bad block must not fail the activation.
-        if (
-          typeof block?.poll !== 'function' ||
-          typeof block.decl !== 'object' ||
-          block.decl === null
-        )
+        // A malformed entry is left out here and named to main, never thrown:
+        // one bad block must not fail the activation.
+        const reason =
+          typeof block?.decl !== 'object' ||
+          block.decl === null ||
+          Array.isArray(block.decl)
+            ? 'its description is missing'
+            : typeof block.poll !== 'function'
+              ? 'it has no poll function'
+              : null;
+        if (reason) {
+          lookoutSkipped.push({ kind: 'block', name, reason });
           continue;
+        }
         lookoutPolls.set(name, (input) => block.poll(input));
         lookoutBlocks.push({ name, decl: block.decl });
       }
-      const lookoutRecipes: NonNullable<Contributions['lookoutRecipes']> = [];
       for (const [name, decl] of Object.entries(contrib.lookoutRecipes ?? {})) {
-        if (typeof decl === 'object' && decl !== null)
+        if (typeof decl === 'object' && decl !== null && !Array.isArray(decl))
           lookoutRecipes.push({ name, decl });
+        else
+          lookoutSkipped.push({
+            kind: 'recipe',
+            name,
+            reason: 'it is not an object',
+          });
       }
       const contributions: Contributions = {
         sources: [...sources.values()].map((s) => ({
@@ -477,6 +490,7 @@ export function runExtensionHost(
         calendarWriters: [...writers.keys()],
         lookoutBlocks,
         lookoutRecipes,
+        lookoutSkipped,
       };
       endpoint.post({ kind: 'activated', contributions } satisfies ChildToMain);
     } catch (e) {

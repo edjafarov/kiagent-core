@@ -79,7 +79,7 @@ export const CAP_CATALOG: Record<Cap, CapInfo> = {
   lookouts: {
     label: 'Set up lookouts for you',
     description:
-      'Can set up, list, pause and stop lookouts: standing requests KIAgent checks on a schedule and tells you about once.',
+      'Can set up lookouts (standing requests KIAgent checks on a schedule and tells you about once) and see, pause and stop the ones it set up itself. Only extensions that ship with the app can see or change the others.',
     risk: 'normal',
     icon: 'info',
   },

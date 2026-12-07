@@ -50,7 +50,7 @@ import type { AppDb } from '@main/db/app-db';
 import type { DbOwner } from '@main/db/coordinator';
 import type { AttentionService } from '@main/attention/service';
 import type { CoreOpName, CoreOps } from '@main/core/ops';
-import type { BlockRegistry } from '@main/lookouts/registry';
+import { BlockMissing, type BlockRegistry } from '@main/lookouts/registry';
 
 import type { CoreStore } from '@main/core/store/store';
 import type { CoreScheduler } from '@main/core/scheduler';
@@ -110,7 +110,7 @@ import {
   writeInstalled,
   type InstalledRecord,
 } from './extensions';
-import { createExtensionHost } from './host-process';
+import { createExtensionHost, isHostGone } from './host-process';
 import {
   buildSurfaces,
   createEventBus,
@@ -939,40 +939,89 @@ export function createExtensionPlatform(
     }
   }
 
+  /** One `host.lookouts` call, as the extension. An extension that ships with
+   *  the app is the app and sees and manages every lookout; any other sees
+   *  only the lookouts it set up itself (made by its name, as a local client).
+   *  The scoping is done here, around the same core operations the AI tools
+   *  and the app use, so the service stays unaware of extensions. */
+  async function runLookoutsOp(
+    e: Entry,
+    op: string,
+    payload: unknown,
+  ): Promise<unknown> {
+    const ops = deps.lookouts!.coreOps;
+    const bundled = e.origin === 'bundled';
+    const caller = {
+      client: e.manifest.name,
+      // An extension that ships with the app is the app; an outside one is a
+      // client, so what it sets up leaves the quiet "added" item the person
+      // can see.
+      transport: bundled ? ('app' as const) : ('local' as const),
+    };
+    const run = (name: string, args: unknown) =>
+      ops.run(name as CoreOpName, args, caller);
+    if (bundled) return run(op, payload);
+    const mine = (l: unknown): boolean => {
+      const by = (
+        l as { createdBy?: { client?: unknown; transport?: unknown } }
+      )?.createdBy;
+      return by?.client === e.manifest.name && by?.transport === 'local';
+    };
+    if (op === 'lookouts.list') {
+      const all = (await run(op, payload)) as unknown[];
+      return all.filter(mine);
+    }
+    if (op === 'lookouts.get' || op === 'lookouts.manage') {
+      const id = (payload as { id?: unknown } | null)?.id;
+      const found = (await run('lookouts.get', { id })) as {
+        lookout?: unknown;
+      } | null;
+      if (found && !mine(found.lookout)) {
+        if (op === 'lookouts.get') return null;
+        throw new Error(`This lookout was not set up by ${e.manifest.name}.`);
+      }
+    }
+    return run(op, payload);
+  }
+
   /** At most this many lookout blocks, and as many recipes, per extension. */
   const MAX_LOOKOUT_DECLS = 20;
 
   /** Adds the extension's lookout blocks and recipes to the registry and
    *  returns what takes them out again. The manifest's lists are the filter;
-   *  what fails the registry's own checks is skipped with a warning and never
-   *  stops the activation or the other blocks. */
+   *  what fails the registry's own checks is skipped with a warning that
+   *  names it and says why, and never stops the activation or the other
+   *  blocks. */
   function registerLookouts(e: Entry, c: Contributions): () => void {
     const registry = deps.lookouts?.blocks;
     if (!registry) return () => {};
     const extId = e.manifest.id;
-    const warn = (message: string) =>
-      deps.logSink.log(`extension:${extId}`, 'warn', message);
+    const skipped = (kind: 'block' | 'recipe', name: string, why: string) =>
+      deps.logSink.log(
+        `extension:${extId}`,
+        'warn',
+        `${extId}: lookout ${kind} "${name}" skipped: ${why}`,
+      );
     const isObject = (v: unknown): v is Record<string, unknown> =>
       typeof v === 'object' && v !== null && !Array.isArray(v);
+    for (const m of c.lookoutSkipped ?? []) skipped(m.kind, m.name, m.reason);
     const declaredBlocks = new Set(lookoutBlockContributions(e.manifest));
     const declaredRecipes = new Set(lookoutRecipeContributions(e.manifest));
     const blocks: LookoutBlockDecl[] = [];
     for (const b of c.lookoutBlocks ?? []) {
       if (!declaredBlocks.has(b.name)) {
-        warn(
-          `lookout block '${b.name}' is not declared in the manifest, skipping`,
-        );
+        skipped('block', b.name, 'it is not declared in the manifest');
         continue;
       }
       if (!isObject(b.decl) || !isObject(b.decl.params)) {
-        warn(
-          `lookout block '${b.name}' has no parameters description, skipping`,
-        );
+        skipped('block', b.name, 'it has no parameters description');
         continue;
       }
       if (blocks.length >= MAX_LOOKOUT_DECLS) {
-        warn(
-          `lookout block '${b.name}' is over the limit of ${MAX_LOOKOUT_DECLS} blocks, skipping`,
+        skipped(
+          'block',
+          b.name,
+          `over the limit of ${MAX_LOOKOUT_DECLS} blocks`,
         );
         continue;
       }
@@ -988,20 +1037,18 @@ export function createExtensionPlatform(
     const recipes: LookoutRecipeDecl[] = [];
     for (const r of c.lookoutRecipes ?? []) {
       if (!declaredRecipes.has(r.name)) {
-        warn(
-          `lookout recipe '${r.name}' is not declared in the manifest, skipping`,
-        );
+        skipped('recipe', r.name, 'it is not declared in the manifest');
         continue;
       }
       if (!isObject(r.decl) || !isObject(r.decl.params)) {
-        warn(
-          `lookout recipe '${r.name}' has no parameters description, skipping`,
-        );
+        skipped('recipe', r.name, 'it has no parameters description');
         continue;
       }
       if (recipes.length >= MAX_LOOKOUT_DECLS) {
-        warn(
-          `lookout recipe '${r.name}' is over the limit of ${MAX_LOOKOUT_DECLS} recipes, skipping`,
+        skipped(
+          'recipe',
+          r.name,
+          `over the limit of ${MAX_LOOKOUT_DECLS} recipes`,
         );
         continue;
       }
@@ -1019,15 +1066,30 @@ export function createExtensionPlatform(
         },
         blocks,
         recipes,
-        (name, input, options) =>
-          e.host
-            ? e.host.callLookoutBlock(name, input, options)
-            : Promise.reject(new Error(`extension ${extId} is not running`)),
+        async (name, input, options) => {
+          try {
+            if (!e.host) throw new Error('extension is not running');
+            return await e.host.callLookoutBlock(name, input, options);
+          } catch (error) {
+            // The extension's process exited, was stopped or is not running:
+            // the block is unavailable, which is not the lookout's fault.
+            // Same mechanism as a block that is not registered.
+            if (error instanceof Error && isHostGone(error)) {
+              throw new BlockMissing(`${extId}/${name}`);
+            }
+            throw error;
+          }
+        },
       );
-      for (const r of refused) warn(`lookout ${r.name} refused: ${r.why}`);
+      for (const r of refused) {
+        const kind = recipes.some((x) => x.id === r.name) ? 'recipe' : 'block';
+        skipped(kind, r.name.slice(extId.length + 1), r.why);
+      }
     } catch (error) {
-      warn(
-        `lookouts refused: ${error instanceof Error ? error.message : String(error)}`,
+      deps.logSink.log(
+        `extension:${extId}`,
+        'warn',
+        `${extId}: lookouts refused: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
     return () => {
@@ -1455,16 +1517,7 @@ export function createExtensionPlatform(
             },
             attention: deps.attention,
             lookouts: deps.lookouts
-              ? {
-                  run: (op, payload) =>
-                    deps.lookouts!.coreOps.run(op as CoreOpName, payload, {
-                      client: e.manifest.name,
-                      // An extension that ships with the app is the app; an
-                      // outside one is a client, so what it sets up leaves
-                      // the quiet "added" item the person can see.
-                      transport: e.origin === 'bundled' ? 'app' : 'local',
-                    }),
-                }
+              ? { run: (op, payload) => runLookoutsOp(e, op, payload) }
               : undefined,
             sync: deps.sync,
             prefs: deps.prefs,

@@ -36,6 +36,9 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const CHILD_ENTRY = path.resolve(__dirname, '../extension-host-entry.ts');
 const SOURCE = path.join(__dirname, 'fixtures', 'ext-lookout-source');
 const NET = path.join(__dirname, 'fixtures', 'ext-lookout-net');
+const BAD = path.join(__dirname, 'fixtures', 'ext-lookout-bad');
+const MANY = path.join(__dirname, 'fixtures', 'ext-lookout-many');
+const BUNDLED = path.join(__dirname, 'fixtures', 'ext-lookout-bundled');
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-07T08:00:00.000Z');
 
@@ -62,6 +65,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
   let now: number;
   let extraFile: string;
   let slowDone: string;
+  let crashFile: string;
 
   const call = (tool: string, args: Record<string, unknown>) =>
     tools.get(tool)!.call(args) as Promise<Record<string, unknown>>;
@@ -83,6 +87,11 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kia-lookout-e2e-'));
     extraFile = path.join(tmp, 'extra-keys.json');
     slowDone = path.join(tmp, 'slow.done');
+    crashFile = path.join(tmp, 'crash.flag');
+    process.env.KIA_LOOKOUT_CRASH_FILE = crashFile;
+    fs.cpSync(BUNDLED, path.join(tmp, 'bundled', 'ext-lookout-bundled'), {
+      recursive: true,
+    });
     process.env.KIA_LOOKOUT_EXTRA_FILE = extraFile;
     process.env.KIA_LOOKOUT_SLOW_DONE = slowDone;
     db = await openDb(path.join(tmp, 'kiagent.db'));
@@ -151,6 +160,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     const senders = new Map<string, Sender>();
     platform = createExtensionPlatform({
       extDir: path.join(tmp, 'extensions'),
+      bundledDir: path.join(tmp, 'bundled'),
       store,
       attention,
       lookouts: { blocks: registry, coreOps },
@@ -210,11 +220,15 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     await platform.start();
     await install(SOURCE);
     await install(NET);
+    await install(BAD);
+    await install(MANY);
+    await waitFor(() => status('ext.lookout-bundled') === 'activated');
   });
 
   afterAll(async () => {
     delete process.env.KIA_LOOKOUT_EXTRA_FILE;
     delete process.env.KIA_LOOKOUT_SLOW_DONE;
+    delete process.env.KIA_LOOKOUT_CRASH_FILE;
     await runner?.stop();
     await platform?.stop().catch(() => {});
     await attention?.dispose().catch(() => {});
@@ -259,7 +273,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     );
     expect(ids).not.toContain('ext.lookout-source/ghost');
     expect(logs).toContain(
-      "lookout block 'ghost' is not declared in the manifest, skipping",
+      'ext.lookout-source: lookout block "ghost" skipped: it is not declared in the manifest',
     );
     expect(registry.catalog().recipes.map((r) => r.id)).toContain(
       'ext.lookout-source/watch-ticks',
@@ -270,15 +284,9 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     const ids = registry.catalog().blocks.map((b) => b.id);
     expect(ids).toContain('ext.lookout-net/tidy');
     expect(ids).not.toContain('ext.lookout-net/leaky');
-    expect(
-      logs.some(
-        (l) =>
-          l.includes('ext.lookout-net/leaky') &&
-          l.includes(
-            'an extension with network access must say what leaves the device',
-          ),
-      ),
-    ).toBe(true);
+    expect(logs).toContain(
+      'ext.lookout-net: lookout block "leaky" skipped: an extension with network access must say what leaves the device (egress)',
+    );
   });
 
   it('host.lookouts is not offered to an extension without the cap', async () => {
@@ -379,5 +387,136 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     });
     // The ledger survived: "b" was told once and is not told again.
     expect((await told()).length).toBe(before + 1);
+  });
+
+  it('a malformed block or recipe is skipped with its reason and the good block still registers', () => {
+    const ids = registry.catalog().blocks.map((b) => b.id);
+    expect(ids.filter((id) => id.startsWith('ext.lookout-bad/'))).toEqual([
+      'ext.lookout-bad/fine',
+    ]);
+    expect(registry.catalog().recipes.map((r) => r.id)).not.toContain(
+      'ext.lookout-bad/notobject',
+    );
+    for (const line of [
+      'ext.lookout-bad: lookout block "nulldecl" skipped: its description is missing',
+      'ext.lookout-bad: lookout block "nopoll" skipped: it has no poll function',
+      'ext.lookout-bad: lookout recipe "notobject" skipped: it is not an object',
+      'ext.lookout-bad: lookout block "a/b" skipped: name must be 1 to 40 characters of a-z, 0-9 and -',
+      'ext.lookout-bad: lookout block ".." skipped: name must be 1 to 40 characters of a-z, 0-9 and -',
+    ]) {
+      expect(logs).toContain(line);
+    }
+    expect(status('ext.lookout-bad')).toBe('activated');
+  });
+
+  it('the first 20 blocks of an extension register and the 21st is skipped with a warning', () => {
+    const ids = registry
+      .catalog()
+      .blocks.map((b) => b.id)
+      .filter((id) => id.startsWith('ext.lookout-many/'));
+    expect(ids).toHaveLength(20);
+    expect(ids).toContain('ext.lookout-many/b20');
+    expect(ids).not.toContain('ext.lookout-many/b21');
+    expect(logs).toContain(
+      'ext.lookout-many: lookout block "b21" skipped: over the limit of 20 blocks',
+    );
+  });
+
+  it('an extension that is not bundled sees and manages only the lookouts it set up', async () => {
+    const preview = (await coreOps.run(
+      'lookouts.preview',
+      {
+        request: 'the app watches ticks',
+        definition: definition('ext.lookout-source/ticks', ['z']),
+      },
+      APP,
+    )) as { draftId: string };
+    const appOwn = (await coreOps.run(
+      'lookouts.create',
+      { draftId: preview.draftId },
+      APP,
+    )) as { id: string };
+
+    const listed = (await viaSource('list')) as unknown as { id: string }[];
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.map((l) => l.id)).not.toContain(appOwn.id);
+    expect(await viaSource('get', appOwn.id)).toBeNull();
+    expect(await viaSource('manage', appOwn.id, 'pause')).toMatchObject({
+      message: 'This lookout was not set up by Lookout source fixture.',
+    });
+    expect((await lookouts()).find((l) => l.id === appOwn.id)?.state).toBe(
+      'active',
+    );
+
+    // Its own: it can list, get and pause it.
+    const mine = listed[0];
+    expect(await viaSource('get', mine.id)).toMatchObject({
+      lookout: { id: mine.id },
+    });
+    expect(await viaSource('manage', mine.id, 'pause')).toMatchObject({
+      id: mine.id,
+      state: 'paused',
+    });
+    await viaSource('manage', mine.id, 'resume');
+  });
+
+  it('a bundled extension creates a lookout without the quiet added item and lists one the app made', async () => {
+    const bundled = (method: string, ...args: unknown[]) =>
+      call('bundled.call', { method, args });
+    const before = (await attention.list()).filter((i) =>
+      i.id.startsWith('core.lookouts:added:'),
+    ).length;
+    const preview = (await bundled('preview', {
+      request: 'a bundled feature watches ticks',
+      definition: definition('ext.lookout-source/ticks', ['q']),
+    })) as { problems: string[]; draftId: string };
+    expect(preview.problems).toEqual([]);
+    const created = (await bundled('create', preview.draftId)) as {
+      id: string;
+    };
+    const after = (await attention.list()).filter((i) =>
+      i.id.startsWith('core.lookouts:added:'),
+    ).length;
+    expect(after).toBe(before);
+    const all = (await bundled('list')) as unknown as {
+      id: string;
+      name: string;
+    }[];
+    expect(all.map((l) => l.id)).toContain(created.id);
+    // It also sees what the app and another extension set up.
+    expect(all.length).toBe((await lookouts()).length);
+  });
+
+  it('a crash of the extension in the middle of a poll is not a strike', async () => {
+    const preview = (await viaSource('preview', {
+      request: 'tell me about crashy ticks',
+      definition: definition('ext.lookout-source/crashy', ['a']),
+    })) as { problems: string[]; draftId: string };
+    expect(preview.problems).toEqual([]);
+    const { id } = (await viaSource('create', preview.draftId)) as {
+      id: string;
+    };
+    const errors = () =>
+      (
+        lookoutDb
+          .prepare('SELECT errors FROM lookout_runtime WHERE lookout_id = ?')
+          .get(id) as { errors: number } | undefined
+      )?.errors;
+    fs.writeFileSync(crashFile, 'crash');
+    for (let i = 0; i < 3; i += 1) {
+      // The host is back (and the block registered) before each poll dies.
+      await waitFor(
+        () =>
+          status('ext.lookout-source') === 'activated' &&
+          registry.block('ext.lookout-source/crashy') !== null,
+      );
+      await pass();
+      expect((await lookouts()).find((l) => l.id === id)).toMatchObject({
+        state: 'active',
+        lastResult: 'needs Lookout source fixture',
+      });
+      expect(errors()).toBe(0);
+    }
+    fs.rmSync(crashFile);
   });
 });

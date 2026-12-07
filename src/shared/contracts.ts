@@ -1957,9 +1957,11 @@ export type Cap =
   | 'inference'
   | 'events'
   | 'attention'
-  /** Sets up, lists and manages the person's lookouts (standing requests the
-   *  app checks on a schedule and tells them about once), through the same
-   *  operations the AI tools and the app use (platform 2.26.0). */
+  /** Sets up lookouts (standing requests the app checks on a schedule and
+   *  tells the person about once), through the same operations the AI tools
+   *  and the app use (platform 2.26.0). An extension that is not bundled
+   *  lists, reads, pauses, resumes, stops and deletes only the lookouts it
+   *  set up itself; a bundled extension can do all of that for every lookout. */
   | 'lookouts'
   /** Reads and writes this extension's own settings, which follow the user to
    *  every device (alpha-cent spec 7.9). */
