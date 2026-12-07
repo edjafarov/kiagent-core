@@ -1,6 +1,8 @@
 /** How often one AI app may send a heads-up: 10 in 10 minutes and 60 in a
  *  day, counted per client name (apps that give no name share one count).
  *  Kept in memory on the leading device; a restart starts the count over. */
+/** Names tracked at once; past this the one seen longest ago is dropped. */
+const MAX_CLIENTS = 200;
 const WINDOWS = [
   { ms: 10 * 60_000, max: 10 },
   { ms: 24 * 60 * 60_000, max: 60 },
@@ -21,6 +23,18 @@ export function createHeadsUpLimits(d: { now(): number }): HeadsUpLimits {
   const lastAt = new Map<string, number>();
   const longest = WINDOWS[WINDOWS.length - 1].ms;
 
+  const forgetOldest = (): void => {
+    while (lastAt.size > MAX_CLIENTS) {
+      let oldest: string | null = null;
+      for (const [name, at] of lastAt)
+        if (oldest === null || at < (lastAt.get(oldest) as number))
+          oldest = name;
+      if (oldest === null) return;
+      lastAt.delete(oldest);
+      calls.delete(oldest);
+    }
+  };
+
   return {
     take(client) {
       const now = d.now();
@@ -36,6 +50,7 @@ export function createHeadsUpLimits(d: { now(): number }): HeadsUpLimits {
         }
       }
       calls.set(client, all);
+      forgetOldest();
       if (waitMs > 0)
         return { ok: false, retryAfterS: Math.ceil(waitMs / 1000) };
       all.push(now);

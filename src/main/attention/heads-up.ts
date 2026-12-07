@@ -18,7 +18,8 @@ export interface HeadsUpInput {
 }
 
 export interface HeadsUp {
-  add(input: HeadsUpInput): Promise<{ added: boolean }>;
+  /** `rejected` says why the attention service refused the item. */
+  add(input: HeadsUpInput): Promise<{ added: boolean; rejected?: string }>;
 }
 
 /** An attention item that tells this device and bundled extensions once, the
@@ -86,7 +87,9 @@ export function createHeadsUp(d: {
           }),
         );
       }
-      return { added: result.added };
+      return result.rejected
+        ? { added: false, rejected: result.rejected }
+        : { added: result.added };
     },
   };
 }

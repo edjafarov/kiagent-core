@@ -4,6 +4,8 @@
  * the `headsup.add` operation does the checking, the limits, the mute and the
  * heads-up itself, on the leading device.
  */
+import { mutedClientNames } from '@shared/user-pref-keys';
+import { safeText } from '../../../attention/validate';
 import type { CorePrefs } from '../../prefs';
 import type { CoreOps } from '../../ops';
 import type { HeadsUp } from '../../../attention/heads-up';
@@ -41,20 +43,19 @@ export function makeNotifyMeTool(deps: {
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
-const MAX_MUTED = 50;
-/** Answers already given, so a delivery repeated with the same opId is
- *  answered again without counting against the limits a second time. */
+const FROM_MAX = 60;
+/** Answers already given or being worked out, so a delivery repeated with the
+ *  same opId (even at the same moment) is answered by the first one and
+ *  counts against the limits once. */
 const REMEMBERED_OPS = 200;
 
-/** The clients the person muted: `{ muted: string[] }`, anything else is none. */
-export function mutedClients(raw: unknown): string[] {
-  const muted =
-    raw && typeof raw === 'object' ? (raw as { muted?: unknown }).muted : null;
-  if (!Array.isArray(muted)) return [];
-  return muted
-    .filter((m): m is string => typeof m === 'string')
-    .slice(0, MAX_MUTED);
-}
+const characters = (s: string): number => Array.from(s).length;
+/** Control characters of the C1 range, which the attention check lets by. */
+const hasC1 = (s: string): boolean => /[\u0080-\u009f]/.test(s);
+const plain = (s: string, max: number): boolean =>
+  safeText(s, max) && !hasC1(s);
+
+type Answer = { delivered: 'notified' | 'shown' };
 
 export function registerHeadsUpOp(d: {
   coreOps: Pick<CoreOps, 'handle'>;
@@ -63,25 +64,28 @@ export function registerHeadsUpOp(d: {
   prefs: Pick<CorePrefs, 'getCore'>;
   now(): number;
 }): void {
-  const answered = new Map<string, { delivered: 'notified' | 'shown' }>();
-  d.coreOps.handle('headsup.add', async (args, ctx) => {
-    const earlier = answered.get(ctx.opId);
-    if (earlier) return earlier;
+  const answers = new Map<string, Promise<Answer>>();
+
+  const work = async (
+    args: unknown,
+    ctx: { client: string | null; opId: string },
+  ): Promise<Answer> => {
     const a = (args && typeof args === 'object' ? args : {}) as Record<
       string,
       unknown
     >;
-    const { title } = a;
-    if (typeof title !== 'string' || title.length < 1 || title.length > 80)
-      throw new Error('The title must be 1 to 80 characters.');
-    const { body } = a;
+    const { title, body } = a;
     if (
-      body !== undefined &&
-      (typeof body !== 'string' || body.length > 160 || /[\r\n]/.test(body))
+      typeof title !== 'string' ||
+      characters(title) < 1 ||
+      characters(title) > 80
     )
-      throw new Error('The body must be one line of at most 160 characters.');
-    if (/[\r\n]/.test(title))
       throw new Error('The title must be 1 to 80 characters.');
+    if (!plain(title, 80))
+      throw new Error('The title must be one line of plain text.');
+    if (title.trim() === '') throw new Error('The title must not be blank.');
+    if (body !== undefined && (typeof body !== 'string' || !plain(body, 160)))
+      throw new Error('The body must be one line of at most 160 characters.');
 
     const taken = d.limits.take(ctx.client);
     if (!taken.ok)
@@ -91,22 +95,36 @@ export function registerHeadsUpOp(d: {
 
     const muted =
       ctx.client !== null &&
-      mutedClients(d.prefs.getCore('core.headsup')).includes(ctx.client);
-    await d.headsUp.add({
+      mutedClientNames(d.prefs.getCore('core.headsup')).includes(ctx.client);
+    const from =
+      ctx.client === null || ctx.client === ''
+        ? 'An AI app'
+        : Array.from(ctx.client).slice(0, FROM_MAX).join('');
+    const result = await d.headsUp.add({
       id: `core.heads-up:${ctx.opId}`,
       producer: 'core.heads-up',
       title,
       detail: body === undefined || body === '' ? null : body,
-      from: ctx.client ?? 'An AI app',
+      from,
       notify: !muted,
       expiresAt: d.now() + WEEK_MS,
     });
-    const out = {
-      delivered: muted ? ('shown' as const) : ('notified' as const),
-    };
-    answered.set(ctx.opId, out);
-    if (answered.size > REMEMBERED_OPS)
-      answered.delete(answered.keys().next().value as string);
-    return out;
+    if (result.rejected)
+      throw new Error(`The heads-up could not be added: ${result.rejected}`);
+    return { delivered: muted ? 'shown' : 'notified' };
+  };
+
+  d.coreOps.handle('headsup.add', (args, ctx) => {
+    const earlier = answers.get(ctx.opId);
+    if (earlier) return earlier;
+    const mine = work(args, ctx);
+    answers.set(ctx.opId, mine);
+    mine.catch(() => {
+      // A refused or invalid delivery is judged afresh when retried.
+      if (answers.get(ctx.opId) === mine) answers.delete(ctx.opId);
+    });
+    if (answers.size > REMEMBERED_OPS)
+      answers.delete(answers.keys().next().value as string);
+    return mine;
   });
 }

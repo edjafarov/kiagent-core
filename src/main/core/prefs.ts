@@ -8,7 +8,11 @@ import type {
   Prefs,
 } from '@shared/contracts';
 
-import { USER_PREF_KEYS, type UserPrefKey } from '@shared/user-pref-keys';
+import {
+  mutedClientNames,
+  USER_PREF_KEYS,
+  type UserPrefKey,
+} from '@shared/user-pref-keys';
 import type { AppDb } from '../db/app-db';
 import { SyncNoMaster } from './sync/forward-core';
 // eslint-disable-next-line import/no-cycle -- runtime cycle with settings-sync (pickUserKeys); both are only called after load, so it is safe
@@ -47,16 +51,7 @@ function isoOrNull(v: unknown): string | null {
 }
 
 function sanitizeHeadsUp(v: unknown): AppPrefs['headsup'] {
-  const muted =
-    v && typeof v === 'object' ? (v as { muted?: unknown }).muted : null;
-  if (!Array.isArray(muted)) return { muted: [] };
-  return {
-    muted: [
-      ...new Set(
-        muted.filter((m): m is string => typeof m === 'string' && m !== ''),
-      ),
-    ].slice(0, 50),
-  };
+  return { muted: mutedClientNames(v) };
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/;

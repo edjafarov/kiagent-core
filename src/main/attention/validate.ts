@@ -106,7 +106,7 @@ function stringLength(value: string): number {
   return Array.from(value).length;
 }
 
-function safeText(value: string, max: number): boolean {
+export function safeText(value: string, max: number): boolean {
   if (stringLength(value) > max) return false;
   for (const character of value) {
     const code = character.codePointAt(0) as number;

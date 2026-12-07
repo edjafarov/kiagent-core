@@ -209,6 +209,117 @@ describe('notify_me', () => {
     }
   });
 
+  it('counts characters, not UTF-16 units: 80 emoji are accepted, 81 refused', async () => {
+    await expect(
+      notifyAs('Claude Code', { title: '\u{1F600}'.repeat(80) }),
+    ).resolves.toEqual({ delivered: 'notified' });
+    await expect(
+      notifyAs('Claude Code', { title: '\u{1F600}'.repeat(81) }),
+    ).rejects.toThrow('The title must be 1 to 80 characters.');
+    await expect(
+      notifyAs('Claude Code', {
+        title: 'Done',
+        body: '\u{1F600}'.repeat(160),
+      }),
+    ).resolves.toEqual({ delivered: 'notified' });
+    await expect(
+      notifyAs('Claude Code', {
+        title: 'Done',
+        body: '\u{1F600}'.repeat(161),
+      }),
+    ).rejects.toThrow('The body must be one line of at most 160 characters.');
+  });
+
+  it.each([
+    ['a tab', 'a\tb'],
+    ['a NUL', 'a\u0000b'],
+    ['an escape', 'a\u001bb'],
+    ['a line separator', 'a\u2028b'],
+    ['a next-line control', 'a\u0085b'],
+  ])('%s in the title or body is refused', async (_name, text) => {
+    await expect(notifyAs('Claude Code', { title: text })).rejects.toThrow(
+      'The title must be one line of plain text.',
+    );
+    await expect(
+      notifyAs('Claude Code', { title: 'Done', body: text }),
+    ).rejects.toThrow('The body must be one line of at most 160 characters.');
+    expect(await attention.list()).toHaveLength(0);
+  });
+
+  it('a newline in the title says so, and a blank title is refused', async () => {
+    await expect(
+      notifyAs('Claude Code', { title: 'one\ntwo' }),
+    ).rejects.toThrow('The title must be one line of plain text.');
+    await expect(notifyAs('Claude Code', { title: '   ' })).rejects.toThrow(
+      'The title must not be blank.',
+    );
+  });
+
+  it('a client name longer than 60 characters is cut for the item', async () => {
+    const long = '\u{1F600}'.repeat(70);
+    await expect(notifyAs(long)).resolves.toEqual({ delivered: 'notified' });
+    expect((await attention.list())[0]).toMatchObject({
+      from: '\u{1F600}'.repeat(60),
+    });
+  });
+
+  it('an item the attention service rejects fails in words, not as notified', async () => {
+    await expect(
+      leader.runForwarded({
+        op: 'headsup.add',
+        args: { title: 'Done' },
+        opId: 'OP-UPPER',
+        client: 'Claude Code',
+        transport: 'remote',
+      }),
+    ).rejects.toThrow('The heads-up could not be added:');
+    expect(shown).toEqual([]);
+  });
+
+  it('two simultaneous deliveries of one opId add one item, notify once and use one slot', async () => {
+    for (let i = 0; i < 8; i += 1) {
+      await notifyAs('Claude Code', { title: `Job ${i}` });
+    }
+    const req = {
+      op: 'headsup.add',
+      args: { title: 'Once' },
+      opId: 'op-8',
+      client: 'Claude Code',
+      transport: 'remote',
+    };
+    const [a, b] = await Promise.all([
+      leader.runForwarded(req),
+      leader.runForwarded(req),
+    ]);
+    expect(a).toEqual({ delivered: 'notified' });
+    expect(b).toEqual({ delivered: 'notified' });
+    expect(await attention.list()).toHaveLength(9);
+    expect(shown).toHaveLength(9);
+    // 9 slots used, so exactly one more fits in the ten
+    await expect(notifyAs('Claude Code')).resolves.toEqual({
+      delivered: 'notified',
+    });
+    await expect(notifyAs('Claude Code')).rejects.toThrow('Too many');
+  });
+
+  it('a refused delivery is judged again on retry with the same opId', async () => {
+    const req = {
+      op: 'headsup.add',
+      args: { title: 'Retry' },
+      opId: 'op-9',
+      client: 'Claude Code',
+      transport: 'remote',
+    };
+    for (let i = 0; i < 10; i += 1) {
+      await notifyAs('Claude Code', { title: `Job ${i}` });
+    }
+    await expect(leader.runForwarded(req)).rejects.toThrow('Too many');
+    clock = T0 + 10 * MIN;
+    await expect(leader.runForwarded(req)).resolves.toEqual({
+      delivered: 'notified',
+    });
+  });
+
   it('a body with a newline is refused', async () => {
     await expect(
       notifyAs('Claude Code', { title: 'Done', body: 'one\ntwo' }),

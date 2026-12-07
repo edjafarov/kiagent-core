@@ -9,3 +9,18 @@ export const USER_PREF_KEYS = [
   'headsup',
 ] as const;
 export type UserPrefKey = (typeof USER_PREF_KEYS)[number];
+
+export const MAX_MUTED_CLIENTS = 50;
+
+/** The muted heads-up apps from a stored `{ muted: string[] }`: names only,
+ *  no blanks or repeats, at most 50. Anything else means nobody is muted. */
+export function mutedClientNames(raw: unknown): string[] {
+  const muted =
+    raw && typeof raw === 'object' ? (raw as { muted?: unknown }).muted : null;
+  if (!Array.isArray(muted)) return [];
+  return [
+    ...new Set(
+      muted.filter((m): m is string => typeof m === 'string' && m !== ''),
+    ),
+  ].slice(0, MAX_MUTED_CLIENTS);
+}
