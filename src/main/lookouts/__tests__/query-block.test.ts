@@ -20,8 +20,9 @@ describe('core/query', () => {
   let dir: string;
   let sqlh: SqlExecutorHandle;
   let account: string;
-  const input = (params: Record<string, unknown>) => ({
+  const input = (params: Record<string, unknown>, everyMin = 5) => ({
     params,
+    everyMin,
     now: 1_000,
     lookoutStartedAt: 0,
     state: null,
@@ -138,13 +139,9 @@ describe('core/query', () => {
     const exec = jest.fn(sqlh.exec);
     const freshness = jest.fn(async () => 'Gmail is still syncing');
     const { poll } = createQueryBlock({ exec, freshness });
-    const r = await poll({
-      ...input({
-        sql: "SELECT 'k' AS key",
-        dependsOn: [account],
-        everyMin: 15,
-      }),
-    });
+    const r = await poll(
+      input({ sql: "SELECT 'k' AS key", dependsOn: [account] }, 15),
+    );
     expect(r).toEqual({
       status: 'unavailable',
       reason: 'Gmail is still syncing',
@@ -165,12 +162,14 @@ describe('core/query', () => {
   it('a fresh dependency lets the query run', async () => {
     const { poll, freshness } = block();
     const r = await poll(
-      input({
-        sql: 'SELECT id AS key, title AS value FROM documents WHERE account_id = :acct',
-        bind: { acct: account },
-        dependsOn: [account],
-        everyMin: 10,
-      }),
+      input(
+        {
+          sql: 'SELECT id AS key, title AS value FROM documents WHERE account_id = :acct',
+          bind: { acct: account },
+          dependsOn: [account],
+        },
+        10,
+      ),
     );
     expect(freshness).toHaveBeenCalledWith([account], 10, 1_000);
     if (r.status !== 'ok') throw new Error('expected ok');
@@ -203,14 +202,22 @@ describe('core/query', () => {
 
   describe('checkQueryParams', () => {
     const good = { sql: 'SELECT 1 AS key', dependsOn: ['none'] };
-    it('accepts a good set, with bind and everyMin', () => {
-      expect(
-        checkQueryParams({ ...good, bind: { a: 'x', b: 1 }, everyMin: 5 }),
-      ).toEqual([]);
+    it('accepts a good set, with bind', () => {
+      expect(checkQueryParams({ ...good, bind: { a: 'x', b: 1 } })).toEqual([]);
+    });
+    it('everyMin is not a parameter: it is refused as unknown', () => {
+      expect(checkQueryParams({ ...good, everyMin: 15 })).toEqual([
+        'unknown parameter "everyMin"',
+      ]);
+    });
+    it('bind must be an object of plain values', () => {
+      expect(checkQueryParams({ ...good, bind: 'x' })).toEqual([
+        'bind must be an object',
+      ]);
     });
     it('uses the same sentences as the generic checker for the declared part', () => {
       const { decl } = block();
-      const bad = { sql: 5, dependsOn: 'none', everyMin: 1, other: 1 };
+      const bad = { sql: 5, dependsOn: 'none', other: 1 };
       expect(checkQueryParams(bad)).toEqual(checkParams(decl.params, bad));
       expect(checkQueryParams({})).toEqual([
         'sql is required',

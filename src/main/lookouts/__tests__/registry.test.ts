@@ -25,7 +25,13 @@ const decl = (
   cost: 'cheap',
   ...extra,
 });
-const input = { params: {}, now: 1, lookoutStartedAt: 1, state: null };
+const input = {
+  params: {},
+  everyMin: 15,
+  now: 1,
+  lookoutStartedAt: 1,
+  state: null,
+};
 const noCall = async () => null;
 
 const okItem = { key: 'k', data: {} };
@@ -329,6 +335,22 @@ describe('registry', () => {
     const err = await r.poll('ext/zzz', input).catch((e) => e);
     expect(err).toBeInstanceOf(BlockMissing);
     expect(err.name).toBe('BlockMissing');
+  });
+
+  it('checks the parameters against the current declaration before calling the block', async () => {
+    const r = createBlockRegistry();
+    const poll = jest.fn(async () => ({ status: 'ok' as const, items: [] }));
+    r.registerCore(decl('core/checked'), poll);
+    await expect(
+      r.poll('core/checked', { ...input, params: { q: 5 } }),
+    ).rejects.toThrow('block core/checked: q must be text');
+    await expect(
+      r.poll('core/checked', { ...input, params: { other: 1 } }),
+    ).rejects.toThrow('block core/checked: unknown parameter "other"');
+    expect(poll).not.toHaveBeenCalled();
+    await expect(
+      r.poll('core/checked', { ...input, params: { q: 'ok' } }),
+    ).resolves.toEqual({ status: 'ok', items: [] });
   });
 
   it('times out a core block that never answers and aborts its signal', async () => {

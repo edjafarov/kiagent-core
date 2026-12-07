@@ -14,6 +14,8 @@ import {
 } from '@main/core/store/schema';
 import { ATTENTION_ACTION_POLICY } from '@main/attention/action-policy';
 import { createAttentionTx } from '@main/attention/attention-tx';
+import { createLookoutPass } from '@main/lookouts/pass';
+import { lookoutPassProcs } from '@main/lookouts/pass-client';
 import {
   createWriteTx,
   type AccountWriteOp,
@@ -172,11 +174,18 @@ async function runSyncRole(): Promise<void> {
     });
     // Construct only after openDb has migrated the v4 schema. The worker and
     // in-process service both use the same real policy module (design §6 R6).
+    const copyIsReadOnly = () => fenced || gateFrom(readGateSync(db._conn!));
     const attentionTx = createAttentionTx(db._conn!, {
       policy: ATTENTION_ACTION_POLICY,
       now: Date.now,
-      readOnly: () => fenced || gateFrom(readGateSync(db._conn!)),
+      readOnly: copyIsReadOnly,
     });
+    // Lookout passes: three transactions that decide and write where the
+    // connection is. A read-only copy refuses them (SyncReadOnly travels back
+    // as data).
+    const lookoutProcs = lookoutPassProcs(
+      createLookoutPass(db._conn!, { readOnly: copyIsReadOnly, now: Date.now }),
+    );
     const pluginConnections = new Map<
       string,
       Awaited<ReturnType<typeof openPluginConnection>>
@@ -295,6 +304,7 @@ async function runSyncRole(): Promise<void> {
           attentionTx.tick(args as Parameters<typeof attentionTx.tick>[0]),
         'attention.list': (args) =>
           attentionTx.list(args as Parameters<typeof attentionTx.list>[0]),
+        ...lookoutProcs,
       },
       {
         coordinator,

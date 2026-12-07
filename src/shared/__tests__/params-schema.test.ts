@@ -39,6 +39,26 @@ describe('checkSchema', () => {
       checkSchema({ type: 'object', properties: { a: { type: 'object' } } }),
     ).toBe('type "object" is not supported in block parameters');
   });
+  it('a flat object of plain values is a core-only parameter type', () => {
+    const objSchema = {
+      type: 'object' as const,
+      properties: { bind: { type: 'object' as const, maxProperties: 2 } },
+    };
+    expect(checkSchema(objSchema, { core: true })).toBeNull();
+    expect(
+      checkSchema({ type: 'object', properties: { bind: { type: 'object' } } }),
+    ).toBe('type "object" is not supported in block parameters');
+    expect(checkParams(objSchema, { bind: { a: 'x', b: null } })).toEqual([]);
+    expect(checkParams(objSchema, { bind: 'x' })).toEqual([
+      'bind must be an object',
+    ]);
+    expect(checkParams(objSchema, { bind: { a: 1, b: 2, c: 3 } })).toEqual([
+      'bind must have at most 2 entries',
+    ]);
+    expect(checkParams(objSchema, { bind: { a: { deep: 1 } } })).toEqual([
+      'bind.a must be text, a number, true/false or null',
+    ]);
+  });
   it('refuses a non-object root and additionalProperties: true', () => {
     expect(checkSchema({ type: 'string' })).toMatch(/not supported/);
     expect(

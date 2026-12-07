@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import v8 from 'node:v8';
 
 import Database from 'better-sqlite3';
 
@@ -15,6 +16,12 @@ import type {
 } from '../../../shared/lookout-blocks';
 import { createEvaluator } from '../evaluate';
 import { createBlockRegistry } from '../registry';
+import { createLookoutPass } from '../pass';
+import {
+  createLookoutPassClient,
+  lookoutPassProcs,
+  type LookoutPassClient,
+} from '../pass-client';
 import { createLookoutStore, type LookoutStore } from '../store';
 import type { LookoutDefinition, LookoutItem } from '../types';
 
@@ -27,7 +34,7 @@ const decl: LookoutBlockDecl = {
   role: 'source',
   title: 'Test source',
   description: 'A source the test controls',
-  params: { type: 'object', properties: {} },
+  params: { type: 'object', properties: { q: { type: 'string' } } },
   summary: 'Watches the test',
   egress: null,
   cost: 'cheap',
@@ -63,6 +70,7 @@ describe('evaluator', () => {
   let appDb: AppDb;
   let db: Database.Database;
   let store: LookoutStore;
+  let client: LookoutPassClient;
   let readOnly: boolean;
   let now: number;
   let nextId: number;
@@ -81,11 +89,11 @@ describe('evaluator', () => {
   });
 
   const evaluatorFor = (
-    s: LookoutStore = store,
     h: HeadsUp = headsUp,
+    c: LookoutPassClient = client,
   ): ReturnType<typeof createEvaluator> =>
     createEvaluator({
-      store: s,
+      pass: c,
       blocks: registry,
       headsUp: h,
       emitFired: (p) => fired.push(p),
@@ -151,6 +159,10 @@ describe('evaluator', () => {
       readOnly: () => readOnly,
       now: () => now,
     });
+    client = createLookoutPassClient(
+      { _conn: db },
+      { readOnly: () => readOnly, now: () => now },
+    );
     registry = createBlockRegistry();
     registry.registerCore(decl, async (input) => {
       polls.push(input);
@@ -184,16 +196,14 @@ describe('evaluator', () => {
     expect(store.get(id)?.state).toBe('active');
   });
 
-  it('polls with the lookout cadence as everyMin, its saved state and the source params', async () => {
+  it('polls with the lookout cadence as everyMin (not a parameter), its saved state and the source params', async () => {
     const id = create(definition({ when: { everyMin: 45 } }));
     answer = { status: 'ok', items: [], state: { cursor: 1 } };
     await evaluator.pass(id, live);
     answer = ok();
     await evaluator.pass(id, live);
-    expect(polls.map((p) => p.params)).toEqual([
-      { q: 'x', everyMin: 45 },
-      { q: 'x', everyMin: 45 },
-    ]);
+    expect(polls.map((p) => p.params)).toEqual([{ q: 'x' }, { q: 'x' }]);
+    expect(polls.map((p) => p.everyMin)).toEqual([45, 45]);
     expect(polls.map((p) => p.state)).toEqual([null, { cursor: 1 }]);
     expect(polls[0].now).toBe(T0);
   });
@@ -210,11 +220,11 @@ describe('evaluator', () => {
     expect(result).toEqual({
       outcome: 'fired',
       note: 'told about 1 item',
-      firingId: 'f1',
+      firingId: 'f2',
     });
     expect(store.firings(id, 5)).toEqual([
       {
-        id: 'f1',
+        id: 'f2',
         lookoutId: id,
         version: 1,
         at: T0,
@@ -229,24 +239,24 @@ describe('evaluator', () => {
         ],
         title: 'Invoice from Acme',
         body: null,
-        attentionId: 'core.lookouts:f1',
+        attentionId: 'core.lookouts:f2',
         note: null,
       },
     ]);
-    expect(await listed()).toEqual(['core.lookouts:f1']);
+    expect(await listed()).toEqual(['core.lookouts:f2']);
     expect(shown).toEqual([
       {
         title: 'Lookout: Reply watch',
         body: 'Invoice from Acme — due Friday',
       },
     ]);
-    expect(fired).toEqual([{ lookoutId: id, firingId: 'f1', told: 'push' }]);
+    expect(fired).toEqual([{ lookoutId: id, firingId: 'f2', told: 'push' }]);
     const [stored] = await attention.list();
     expect(stored.actions).toEqual([
       {
         id: 'open',
         label: 'Open',
-        target: { view: 'lookouts', params: { lookoutId: id, firingId: 'f1' } },
+        target: { view: 'lookouts', params: { lookoutId: id, firingId: 'f2' } },
       },
     ]);
     expect(stored.expiresAt).toBe(T0 + 7 * 24 * HOUR);
@@ -370,14 +380,14 @@ describe('evaluator', () => {
       },
     };
     answer = ok('a');
-    const first = await evaluatorFor(store, flaky).pass(id, live);
+    const first = await evaluatorFor(flaky).pass(id, live);
     expect(first).toMatchObject({ outcome: 'error', firingId: 'f1' });
     expect(store.pendingFirings().map((f) => f.id)).toEqual(['f1']);
     expect(store.get(id)?.state).toBe('active');
     expect(await listed()).toEqual([]);
 
     crash = false;
-    const second = evaluatorFor(store, flaky);
+    const second = evaluatorFor(flaky);
     await second.recover(live);
     await second.recover(live);
     expect(await listed()).toEqual(['core.lookouts:f1']);
@@ -402,7 +412,7 @@ describe('evaluator', () => {
       },
     };
     answer = ok('a');
-    await evaluatorFor(store, addThenCrash).pass(id, live);
+    await evaluatorFor(addThenCrash).pass(id, live);
     expect(store.pendingFirings()).toHaveLength(1);
     await evaluator.recover(live);
     expect(shown).toHaveLength(1);
@@ -419,7 +429,7 @@ describe('evaluator', () => {
         throw new Error('down');
       },
     };
-    await evaluatorFor(store, flaky).pass(id, live);
+    await evaluatorFor(flaky).pass(id, live);
     store.softDelete(id);
     await evaluator.recover(live);
     expect(store.firings(id, 5)[0]).toMatchObject({
@@ -448,15 +458,16 @@ describe('evaluator', () => {
 
     // Lead lost right after the commit: the firing stays pending.
     const lost2 = new AbortController();
-    const afterCommit: LookoutStore = {
-      ...store,
-      commitPass: (i) => {
-        store.commitPass(i);
+    const afterCommit: LookoutPassClient = {
+      ...client,
+      settle: async (input) => {
+        const out = await client.settle(input);
         lost2.abort();
+        return out;
       },
     };
     registry.registerCore(decl, async () => ok('a'));
-    await evaluatorFor(afterCommit).pass(id, lost2.signal);
+    await evaluatorFor(headsUp, afterCommit).pass(id, lost2.signal);
     expect(store.pendingFirings().map((f) => f.id)).toEqual(['f1']);
     expect(shown).toEqual([]);
 
@@ -594,6 +605,91 @@ describe('evaluator', () => {
     ]);
   });
 
+  it('a quiet firing does not use the cap: the cap counts only firings that notified', async () => {
+    const id = create(
+      definition({
+        when: { stopAfterFirstFiring: false },
+        tell: { capPerDay: 1 },
+      }),
+    );
+    await evaluator.pass(id, live);
+    answer = ok('a');
+    now += 10 * MIN; // push at +10 min
+    await evaluator.pass(id, live);
+    answer = ok('b');
+    now += 10 * MIN; // over the cap: quiet at +20 min
+    await evaluator.pass(id, live);
+    // At +24 h 15 min the push has left the window; the quiet one has not.
+    answer = ok('c');
+    now = T0 + 24 * HOUR + 15 * MIN;
+    await evaluator.pass(id, live);
+    expect(store.firings(id, 5).map((f) => f.told)).toEqual([
+      'push',
+      'quiet',
+      'push',
+    ]);
+  });
+
+  it('a quiet firing does not restart the cooldown', async () => {
+    const id = create(
+      definition({
+        when: { stopAfterFirstFiring: false },
+        tell: { cooldownMin: 60 },
+      }),
+    );
+    await evaluator.pass(id, live);
+    answer = ok('a');
+    now += 10 * MIN; // push at +10
+    await evaluator.pass(id, live);
+    answer = ok('b');
+    now += 30 * MIN; // quiet at +40
+    await evaluator.pass(id, live);
+    answer = ok('c');
+    now += 40 * MIN; // +80: the push is 70 min old; the quiet one is 40
+    await evaluator.pass(id, live);
+    expect(store.firings(id, 5).map((f) => f.told)).toEqual([
+      'push',
+      'quiet',
+      'push',
+    ]);
+  });
+
+  it('with other keys still waiting, a fired lookout keeps running', async () => {
+    const id = create(definition({ when: { waitMin: 60 } }));
+    await evaluator.pass(id, live);
+    answer = ok('a');
+    await evaluator.pass(id, live); // a waits until +60
+    now += 30 * MIN;
+    answer = ok('a', 'b');
+    await evaluator.pass(id, live); // b waits until +90
+    now += 30 * MIN; // +60: a fires, b still waits
+    await evaluator.pass(id, live);
+    expect(store.firings(id, 5)).toHaveLength(1);
+    expect(store.get(id)?.state).toBe('active');
+    now += 30 * MIN; // +90: b fires, nothing waits any more
+    await evaluator.pass(id, live);
+    expect(store.firings(id, 5)).toHaveLength(2);
+    expect(store.get(id)).toMatchObject({
+      state: 'stopped',
+      stateReason: 'Told you once, then stopped',
+    });
+  });
+
+  it('stopAfterFirstFiring true stops even with keys still waiting', async () => {
+    const id = create(
+      definition({ when: { waitMin: 60, stopAfterFirstFiring: true } }),
+    );
+    await evaluator.pass(id, live);
+    answer = ok('a');
+    await evaluator.pass(id, live);
+    now += 30 * MIN;
+    answer = ok('a', 'b');
+    await evaluator.pass(id, live);
+    now += 30 * MIN;
+    await evaluator.pass(id, live);
+    expect(store.get(id)?.state).toBe('stopped');
+  });
+
   it('a quiet lookout tells nothing on the desktop', async () => {
     const id = create(definition({ tell: { notify: 'quiet' } }));
     await evaluator.pass(id, live);
@@ -629,7 +725,7 @@ describe('evaluator', () => {
       add: async () => ({ added: false, rejected: 'item refused: too long' }),
     };
     answer = ok('a');
-    const result = await evaluatorFor(store, refusing).pass(id, live);
+    const result = await evaluatorFor(refusing).pass(id, live);
     expect(result).toMatchObject({ outcome: 'fired', firingId: 'f1' });
     expect(store.firings(id, 1)[0]).toMatchObject({
       status: 'skipped',
@@ -638,7 +734,10 @@ describe('evaluator', () => {
     });
     expect(fired).toEqual([]);
     expect(store.keys(id)[0].status).toBe('fired');
-    expect(store.get(id)?.state).toBe('stopped');
+    expect(store.get(id)).toMatchObject({
+      state: 'stopped',
+      stateReason: 'Could not tell you: item refused: too long',
+    });
   });
 
   it('a title with a newline is made one line', async () => {
@@ -685,6 +784,103 @@ describe('evaluator', () => {
     expect(shown).toEqual([]);
     expect(store.get(id)?.state).toBe('active');
     await expect(evaluator.recover(live)).resolves.toBeUndefined();
+  });
+
+  it('a failing broken-heads-up does not hide the poll error', async () => {
+    const id = create();
+    const logged: string[] = [];
+    const down: HeadsUp = {
+      add: async () => {
+        throw new Error('attention is down');
+      },
+    };
+    const ev = createEvaluator({
+      pass: client,
+      blocks: registry,
+      headsUp: down,
+      emitFired: () => {},
+      now: () => now,
+      log: (m) => logged.push(m),
+    });
+    answer = new Error('no such table: foo');
+    await ev.pass(id, live);
+    await ev.pass(id, live);
+    await expect(ev.pass(id, live)).resolves.toEqual({
+      outcome: 'error',
+      note: 'no such table: foo',
+    });
+    expect(store.get(id)?.state).toBe('broken');
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('attention is down');
+  });
+
+  it('a parameter failure counts as an error', async () => {
+    const id = create();
+    store.setState(id, 'paused'); // keep the draft's version, change the source
+    store.setState(id, 'active');
+    const bad = create(
+      { ...definition(), source: { block: 'core/test', params: { q: 5 } } },
+      undefined,
+      'lk-bad',
+    );
+    await expect(evaluator.pass(bad, live)).resolves.toEqual({
+      outcome: 'error',
+      note: 'block core/test: q must be text',
+    });
+    expect(store.runtime(bad)?.errors).toBe(1);
+  });
+
+  it('a lookout paused while the source was being asked is left alone', async () => {
+    const id = create();
+    await evaluator.pass(id, live);
+    registry.registerCore(decl, async () => {
+      store.setState(id, 'paused');
+      return ok('a');
+    });
+    await expect(evaluator.pass(id, live)).resolves.toEqual({
+      outcome: 'nothing',
+      note: 'not active',
+    });
+    expect(store.keys(id)).toEqual([]);
+    expect(store.pendingFirings()).toEqual([]);
+  });
+
+  describe('through the worker procedures', () => {
+    // What the worker boundary does to arguments and results.
+    const clone = <T>(v: T): T => v8.deserialize(v8.serialize(v)) as T;
+    const viaProc = (): LookoutPassClient => {
+      const procs = lookoutPassProcs(
+        createLookoutPass(db, { readOnly: () => readOnly, now: () => now }),
+      );
+      return createLookoutPassClient({
+        proc: async (name, args) => clone(procs[name](clone(args))),
+      });
+    };
+
+    it('tells a new item once', async () => {
+      const id = create();
+      const ev = evaluatorFor(headsUp, viaProc());
+      await ev.pass(id, live);
+      answer = ok('a');
+      await expect(ev.pass(id, live)).resolves.toMatchObject({
+        outcome: 'fired',
+      });
+      expect(shown).toHaveLength(1);
+      expect(store.get(id)?.state).toBe('stopped');
+    });
+
+    it('a read-only copy still ends the pass quietly', async () => {
+      const id = create();
+      const ev = evaluatorFor(headsUp, viaProc());
+      readOnly = true;
+      answer = ok('a');
+      await expect(ev.pass(id, live)).resolves.toEqual({
+        outcome: 'nothing',
+        note: 'not the leading device',
+      });
+      await expect(ev.recover(live)).resolves.toBeUndefined();
+      expect(polls).toEqual([]);
+    });
   });
 
   it('a lookout that is not active is not polled', async () => {

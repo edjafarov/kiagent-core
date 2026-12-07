@@ -73,6 +73,7 @@ export interface LookoutStore {
       note?: string | null;
     },
   ): void;
+  firing(id: string): LookoutFiring | null;
   pendingFirings(): LookoutFiring[];
   firings(lookoutId: string, limit: number): LookoutFiring[];
   runtime(id: string): LookoutRuntime | null;
@@ -363,6 +364,13 @@ export function createLookoutStore(
       db.prepare(
         `UPDATE lookout_firings SET status = ?, attention_id = ?, note = ? WHERE id = ?`,
       ).run(patch.status, patch.attentionId ?? null, patch.note ?? null, id);
+    },
+
+    firing(id) {
+      const r = db
+        .prepare(`SELECT * FROM lookout_firings WHERE id = ?`)
+        .get(id) as FiringRow | undefined;
+      return r ? toFiring(r) : null;
     },
 
     pendingFirings() {

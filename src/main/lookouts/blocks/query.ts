@@ -16,7 +16,6 @@ import {
 import type { LookoutItem } from '../types';
 
 export const QUERY_BLOCK_ID = 'core/query';
-const DEFAULT_EVERY_MIN = 5;
 const MAX_VALUE = 500;
 const MAX_DATA_TEXT = 1000;
 
@@ -42,7 +41,12 @@ const decl: LookoutBlockDecl = {
         description:
           'Account ids whose sync the answer depends on, or ["none"] when it depends on none.',
       },
-      everyMin: { type: 'integer', minimum: 5 },
+      bind: {
+        type: 'object',
+        maxProperties: 30,
+        description:
+          'Values for the :name parameters of the SQL: text, numbers or null.',
+      },
     },
     required: ['sql', 'dependsOn'],
   },
@@ -57,18 +61,20 @@ const EMPTY_DEPENDS =
   'core/query needs dependsOn: the accounts the answer depends on, or ["none"]';
 
 /** Problems with the parameters of a core/query source; empty = usable.
- *  `bind` is an object, which the declared schema subset cannot express, so
- *  it is checked here (with the executor's own rules). */
+ *  The declared schema checks the shape; `bind`'s names and values are then
+ *  checked with the executor's own rules. */
 export function checkQueryParams(params: unknown): string[] {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     return ['parameters must be an object'];
   }
-  const { bind, ...rest } = params as Record<string, unknown>;
-  const out = checkParams(decl.params, rest);
-  if (Array.isArray(rest.dependsOn) && rest.dependsOn.length === 0) {
+  const { bind, dependsOn } = params as Record<string, unknown>;
+  const out = checkParams(decl.params, params);
+  if (Array.isArray(dependsOn) && dependsOn.length === 0) {
     out.push(EMPTY_DEPENDS);
   }
-  if (bind !== undefined) out.push(...checkBind(bind));
+  if (bind !== undefined && out.every((m) => !m.startsWith('bind'))) {
+    out.push(...checkBind(bind));
+  }
   return out;
 }
 
@@ -126,15 +132,10 @@ export function createQueryBlock(d: {
         sql: string;
         bind?: Record<string, string | number | null>;
         dependsOn: string[];
-        everyMin?: number;
       };
       const none = p.dependsOn.length === 1 && p.dependsOn[0] === 'none';
       if (!none) {
-        const reason = await d.freshness(
-          p.dependsOn,
-          p.everyMin ?? DEFAULT_EVERY_MIN,
-          i.now,
-        );
+        const reason = await d.freshness(p.dependsOn, i.everyMin, i.now);
         if (reason !== null) return { status: 'unavailable', reason };
       }
       const res = await d.exec(p.sql, p.bind);

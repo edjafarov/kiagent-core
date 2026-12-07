@@ -16,6 +16,7 @@ export type ParamsProperty = Described &
         enum?: number[];
       }
     | { type: 'boolean' }
+    | { type: 'object'; maxProperties?: number }
     | {
         type: 'array';
         items: { type: 'string'; maxLength?: number };
@@ -41,6 +42,12 @@ const ALLOWED: Record<string, string[]> = {
   array: [...COMMON, 'items', 'maxItems'],
 };
 
+/** Core's own blocks may also declare a flat object of plain values (the
+ *  query's `bind`); extension blocks may not. */
+const CORE_ONLY: Record<string, string[]> = {
+  object: [...COMMON, 'maxProperties'],
+};
+
 const has = (o: object, k: string): boolean =>
   Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -53,17 +60,20 @@ const isNum = (v: unknown): v is number =>
 const unsupportedKeyword = (k: string): string =>
   `"${k}" is not supported in block parameters`;
 
-function checkProperty(name: string, p: unknown): string | null {
+function checkProperty(name: string, p: unknown, core: boolean): string | null {
   if (!isObj(p)) return `parameter ${name} must be an object`;
   const { type } = p;
-  if (typeof type !== 'string' || !has(ALLOWED, type)) {
+  const allowed: Record<string, string[]> = core
+    ? { ...ALLOWED, ...CORE_ONLY }
+    : ALLOWED;
+  if (typeof type !== 'string' || !has(allowed, type)) {
     const known = new Set(Object.values(ALLOWED).flat());
     const stray = Object.keys(p).find((k) => !known.has(k));
     if (stray) return unsupportedKeyword(stray);
     return `type ${JSON.stringify(type)} is not supported in block parameters`;
   }
   for (const k of Object.keys(p)) {
-    if (!ALLOWED[type].includes(k)) return unsupportedKeyword(k);
+    if (!allowed[type].includes(k)) return unsupportedKeyword(k);
   }
   for (const k of ['title', 'description']) {
     if (k in p && typeof p[k] !== 'string') {
@@ -73,7 +83,7 @@ function checkProperty(name: string, p: unknown): string | null {
   for (const k of ['minimum', 'maximum']) {
     if (k in p && !isNum(p[k])) return `${k} of ${name} must be a number`;
   }
-  for (const k of ['maxLength', 'maxItems']) {
+  for (const k of ['maxLength', 'maxItems', 'maxProperties']) {
     if (k in p && !isCount(p[k]))
       return `${k} of ${name} must be a whole number of at least 0`;
   }
@@ -107,7 +117,10 @@ function checkProperty(name: string, p: unknown): string | null {
 }
 
 /** null = usable; otherwise one sentence naming the first unsupported thing. */
-export function checkSchema(schema: unknown): string | null {
+export function checkSchema(
+  schema: unknown,
+  opts: { core?: boolean } = {},
+): string | null {
   if (!isObj(schema)) return 'the schema must be an object';
   if (schema.type !== 'object') {
     return `type ${JSON.stringify(schema.type)} is not supported at the top of block parameters`;
@@ -134,7 +147,7 @@ export function checkSchema(schema: unknown): string | null {
     return 'additionalProperties may only be false in block parameters';
   }
   for (const [name, p] of Object.entries(schema.properties)) {
-    const bad = checkProperty(name, p);
+    const bad = checkProperty(name, p, opts.core === true);
     if (bad) return bad;
   }
   if ('required' in schema) {
@@ -178,6 +191,27 @@ function checkValue(name: string, p: ParamsProperty, v: unknown): string[] {
       }
       if (p.maximum !== undefined && v > p.maximum) {
         out.push(`${name} must be at most ${p.maximum}`);
+      }
+      return out;
+    }
+    case 'object': {
+      // Values are scalars: text, a finite number, true/false or null.
+      if (!isObj(v)) return [`${name} must be an object`];
+      const out: string[] = [];
+      const entries = Object.entries(v);
+      if (p.maxProperties !== undefined && entries.length > p.maxProperties) {
+        out.push(`${name} must have at most ${p.maxProperties} entries`);
+      }
+      for (const [k, x] of entries) {
+        const scalar =
+          x === null ||
+          typeof x === 'string' ||
+          typeof x === 'boolean' ||
+          (typeof x === 'number' && Number.isFinite(x));
+        if (!scalar) {
+          out.push(`${name}.${k} must be text, a number, true/false or null`);
+          break;
+        }
       }
       return out;
     }

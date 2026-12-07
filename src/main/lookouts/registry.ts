@@ -4,7 +4,7 @@ import type {
   SourcePollInput,
   SourcePollResult,
 } from '../../shared/lookout-blocks';
-import { checkSchema } from '../../shared/params-schema';
+import { checkParams, checkSchema } from '../../shared/params-schema';
 
 const CORE_TIMEOUT_MS = 5_000;
 const EXTENSION_TIMEOUT_MS = 30_000;
@@ -236,7 +236,7 @@ export function createBlockRegistry(
       if (!decl.id.startsWith('core/')) {
         throw new Error(`core block id ${decl.id} must start with core/`);
       }
-      const bad = checkSchema(decl.params);
+      const bad = checkSchema(decl.params, { core: true });
       if (bad)
         throw new Error(`core block ${decl.id} has bad parameters: ${bad}`);
       core.set(decl.id, {
@@ -348,6 +348,8 @@ export function createBlockRegistry(
     async poll(id, input) {
       const e = find(id);
       if (!e) throw new BlockMissing(id);
+      const [problem] = checkParams(e.decl.params, input.params);
+      if (problem) throw new Error(`block ${id}: ${problem}`);
       const answer = validateAnswer(await e.run(input));
       if (typeof answer === 'string') {
         throw new Error(`block ${id} returned a malformed answer: ${answer}`);

@@ -35,6 +35,8 @@ export interface LookoutRecipeDecl {
 
 export type SourcePollInput = {
   params: Record<string, unknown>;
+  /** The lookout's cadence in minutes (`when.everyMin`); not a block parameter. */
+  everyMin: number;
   now: number;
   lookoutStartedAt: number;
   state: unknown;
