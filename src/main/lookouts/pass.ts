@@ -197,7 +197,7 @@ export function createLookoutPass(
         const told = decideTold(lookoutId, def.tell, now);
         const title =
           d.fire.length === 1
-            ? oneLine(d.fire[0].value ?? '', TITLE_MAX) ||
+            ? oneLine(d.fire[0].title ?? '', TITLE_MAX) ||
               oneLine(a.lookout.name, TITLE_MAX)
             : oneLine(`${d.fire.length} things: ${a.lookout.name}`, TITLE_MAX);
         const firing: Omit<LookoutFiring, 'attentionId' | 'note'> = {

@@ -22,13 +22,15 @@ import type { LookoutItem } from '../types';
 export const QUERY_BLOCK_ID = 'core/query';
 const MAX_VALUE = 500;
 const MAX_DATA_TEXT = 1000;
+const MAX_TITLE = 200;
+const MAX_DETAIL = 400;
 
 const decl: LookoutBlockDecl = {
   id: QUERY_BLOCK_ID,
   role: 'source',
   title: 'Saved query on your memory',
   description:
-    'Runs one saved read-only SQL query against your memory and turns each row into an item. Every row needs a key column; at, value and doc_id are lifted, other columns become data. Values go in as bound parameters (:name), never into the SQL text.',
+    'Runs one saved read-only SQL query against your memory and turns each row into an item. Every row needs a key column. The columns key, title (the line you are told), detail (a second line), at, value and doc_id are read as such; every other column becomes data. Values go in as bound parameters (:name), never into the SQL text.',
   params: {
     type: 'object',
     properties: {
@@ -88,6 +90,9 @@ export function checkQueryParams(params: unknown): string[] {
   return out;
 }
 
+const cutPoints = (s: string, n: number): string =>
+  Array.from(s).slice(0, n).join('');
+
 const cut = (s: string, n: number): string =>
   s.length > n ? s.slice(0, n) : s;
 
@@ -106,12 +111,25 @@ function mapRow(row: Record<string, unknown>): LookoutItem {
     const t = Date.parse(at);
     if (!Number.isNaN(t)) item.at = t;
   }
+  if (typeof row.title === 'string') {
+    item.title = cutPoints(row.title, MAX_TITLE);
+  }
+  if (typeof row.detail === 'string') {
+    item.detail = cutPoints(row.detail, MAX_DETAIL);
+  }
   if (typeof value === 'string') item.value = cut(value, MAX_VALUE);
   if (typeof row.doc_id === 'string' && row.doc_id !== '') {
     item.docIds = [row.doc_id];
   }
   for (const [col, v] of Object.entries(row)) {
-    if (col === 'key' || col === 'at' || col === 'value' || col === 'doc_id') {
+    if (
+      col === 'key' ||
+      col === 'at' ||
+      col === 'value' ||
+      col === 'doc_id' ||
+      col === 'title' ||
+      col === 'detail'
+    ) {
       continue;
     }
     if (typeof v === 'string') item.data[col] = cut(v, MAX_DATA_TEXT);

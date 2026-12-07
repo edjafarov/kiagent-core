@@ -103,6 +103,37 @@ describe('core/query', () => {
     });
   });
 
+  it('lifts title and detail columns (cut at 200 and 400 code points), not into data', async () => {
+    const { poll } = block();
+    const r = await poll(
+      input({
+        sql: `SELECT 'k' AS key, 'Invoice' AS title, 'due Friday' AS detail, 'v' AS value, 'x' AS other`,
+        dependsOn: ['none'],
+      }),
+    );
+    expect(r).toEqual({
+      status: 'ok',
+      items: [
+        {
+          key: 'k',
+          title: 'Invoice',
+          detail: 'due Friday',
+          value: 'v',
+          data: { other: 'x' },
+        },
+      ],
+    });
+    const long = await poll(
+      input({
+        sql: `SELECT 'k' AS key, printf('%300s', 'a') AS title, printf('%500s', 'b') AS detail`,
+        dependsOn: ['none'],
+      }),
+    );
+    if (long.status !== 'ok') throw new Error('expected ok');
+    expect(Array.from(long.items[0].title ?? '')).toHaveLength(200);
+    expect(Array.from(long.items[0].detail ?? '')).toHaveLength(400);
+  });
+
   it('cuts long data text at 1000 and value at 500', async () => {
     const { poll } = block();
     const r = await poll(

@@ -3,6 +3,14 @@ import type { ParamsSchema } from './params-schema';
 export interface LookoutItem {
   key: string;
   at?: number;
+  /** The one line the person is told (the heads-up title). At most 200 code
+   *  points. When missing, the lookout's name is used. */
+  title?: string;
+  /** A second line under the title (the heads-up detail). At most 400 code
+   *  points. When missing, there is none. */
+  detail?: string;
+  /** The item's current value, for a later slice's change comparison. It is
+   *  never shown as text. */
   value?: string;
   docIds?: string[];
   data: Record<string, string | number | boolean | null>;

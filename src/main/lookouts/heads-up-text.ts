@@ -27,8 +27,7 @@ export function firingHeadsUp(
   firing: LookoutFiring,
   now: number,
 ): HeadsUpInput {
-  const first = firing.items[0]?.data.detail;
-  const detail = typeof first === 'string' ? oneLine(first, DETAIL_MAX) : '';
+  const detail = oneLine(firing.items[0]?.detail ?? '', DETAIL_MAX);
   return {
     id: `core.lookouts:${firing.id}`,
     producer: 'core.lookouts',

@@ -11,6 +11,8 @@ const EXTENSION_TIMEOUT_MS = 30_000;
 const MAX_ITEMS = 500;
 const MAX_KEY = 300;
 const MAX_VALUE = 500;
+const MAX_TITLE = 200;
+const MAX_DETAIL = 400;
 const MAX_DATA_ENTRIES = 30;
 const MAX_DATA_STRING = 1000;
 const MAX_DATA_KEY = 60;
@@ -91,6 +93,18 @@ function validateAnswer(a: unknown): SourcePollResult | string {
     if (typeof it.value === 'string' && it.value.length > MAX_VALUE) {
       return `item ${i} has a value longer than ${MAX_VALUE} characters`;
     }
+    for (const [field, max] of [
+      ['title', MAX_TITLE],
+      ['detail', MAX_DETAIL],
+    ] as const) {
+      const v = it[field];
+      if (v !== undefined && typeof v !== 'string') {
+        return `item ${i} has a bad "${field}"`;
+      }
+      if (typeof v === 'string' && Array.from(v).length > max) {
+        return `item ${i} has a ${field} longer than ${max} characters`;
+      }
+    }
     if (
       it.docIds !== undefined &&
       !(
@@ -132,6 +146,8 @@ function validateAnswer(a: unknown): SourcePollResult | string {
     items.push({
       key: it.key,
       ...(it.at !== undefined ? { at: it.at as number } : {}),
+      ...(it.title !== undefined ? { title: it.title as string } : {}),
+      ...(it.detail !== undefined ? { detail: it.detail as string } : {}),
       ...(it.value !== undefined ? { value: it.value as string } : {}),
       ...(it.docIds !== undefined ? { docIds: it.docIds as string[] } : {}),
       data: data as Record<string, string | number | boolean | null>,

@@ -215,7 +215,11 @@ describe('evaluator', () => {
     await evaluator.pass(id, live);
     answer = ok(
       'a',
-      item('b', { value: 'Invoice from Acme', data: { detail: 'due Friday' } }),
+      item('b', {
+        title: 'Invoice from Acme',
+        detail: 'due Friday',
+        value: 'ignored',
+      }),
     );
     const result = await evaluator.pass(id, live);
     expect(result).toEqual({
@@ -234,8 +238,10 @@ describe('evaluator', () => {
         items: [
           {
             key: 'b',
-            value: 'Invoice from Acme',
-            data: { detail: 'due Friday' },
+            title: 'Invoice from Acme',
+            detail: 'due Friday',
+            value: 'ignored',
+            data: {},
           },
         ],
         title: 'Invoice from Acme',
@@ -746,8 +752,8 @@ describe('evaluator', () => {
     await evaluator.pass(id, live);
     answer = ok(
       item('a', {
-        value: 'Line one\n\n  line\ttwo\u0007',
-        data: { detail: 'first\r\nsecond' },
+        title: 'Line one\n\n  line\ttwo\u0007',
+        detail: 'first\r\nsecond',
       }),
     );
     await evaluator.pass(id, live);
@@ -757,13 +763,26 @@ describe('evaluator', () => {
     expect(store.firings(id, 1)[0].title).toBe('Line one line two');
   });
 
+  it('without a title the heads-up uses the lookout name; value and data.detail are not text', async () => {
+    const id = create();
+    await evaluator.pass(id, live);
+    answer = ok(
+      item('a', { value: 'not a title', data: { detail: 'not a detail' } }),
+    );
+    await evaluator.pass(id, live);
+    const [stored] = await attention.list();
+    expect(stored.title).toBe('Reply watch');
+    expect(stored.detail).toBeNull();
+    expect(store.firings(id, 1)[0].title).toBe('Reply watch');
+  });
+
   it('cuts a long title to 80 and a long detail to 160 code points', async () => {
     const id = create();
     await evaluator.pass(id, live);
     answer = ok(
       item('a', {
-        value: '\u{1F600}'.repeat(100),
-        data: { detail: 'd'.repeat(300) },
+        title: '\u{1F600}'.repeat(100),
+        detail: 'd'.repeat(300),
       }),
     );
     await evaluator.pass(id, live);

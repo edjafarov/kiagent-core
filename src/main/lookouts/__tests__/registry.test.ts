@@ -43,6 +43,10 @@ const answerWith = (over: Record<string, unknown>) => ({
 describe('answer caps', () => {
   const cases: [string, unknown, RegExp][] = [
     ['value', answerWith({ value: 'x'.repeat(501) }), /500/],
+    ['title', answerWith({ title: 'x'.repeat(201) }), /title.*200/],
+    ['detail', answerWith({ detail: 'x'.repeat(401) }), /detail.*400/],
+    ['title that is not text', answerWith({ title: 5 }), /bad "title"/],
+    ['detail that is not text', answerWith({ detail: {} }), /bad "detail"/],
     [
       'data entries',
       answerWith({
@@ -74,6 +78,20 @@ describe('answer caps', () => {
     await expect(r.poll('core/x', input)).rejects.toThrow(re);
     await expect(r.poll('core/x', input)).rejects.toThrow(/malformed answer/);
   });
+  it('counts title and detail in code points and keeps them', async () => {
+    const r = createBlockRegistry();
+    const title = '\u{1F600}'.repeat(200);
+    const detail = '\u{1F600}'.repeat(400);
+    r.registerCore(
+      decl('core/x'),
+      async () => answerWith({ title, detail }) as never,
+    );
+    await expect(r.poll('core/x', input)).resolves.toEqual({
+      status: 'ok',
+      items: [{ key: 'k', title, detail, data: {} }],
+    });
+  });
+
   it('stores plain JSON for state', async () => {
     const r = createBlockRegistry();
     r.registerCore(decl('core/x'), async () => ({
