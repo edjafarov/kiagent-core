@@ -24,18 +24,21 @@ describe('createHeadsUp', () => {
     ...overrides,
   });
 
-  const build = (views: readonly string[] = []) =>
+  const logged: string[] = [];
+  const build = (over: Partial<Parameters<typeof createHeadsUp>[0]> = {}) =>
     createHeadsUp({
       attention,
-      policy: { views, paramKeys: [] },
       showDesktop: (n) => shown.push(n),
       emit: (event, payload) => emitted.push({ event, payload }),
       now: () => 1000,
+      log: (m) => logged.push(m),
+      ...over,
     });
 
   beforeEach(async () => {
     shown.length = 0;
     emitted.length = 0;
+    logged.length = 0;
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heads-up-'));
     db = await openDb(path.join(dir, 'test.db'));
     attention = createAttentionService({
@@ -101,9 +104,33 @@ describe('createHeadsUp', () => {
     expect(shown).toEqual([{ title: 'Claude', body: 'Parcel arrived' }]);
   });
 
+  it('a throwing desktop notification still emits, resolves added and logs', async () => {
+    const headsUp = build({
+      showDesktop: () => {
+        throw new Error('no notifications here');
+      },
+    });
+    await expect(headsUp.add(input())).resolves.toEqual({ added: true });
+    expect(emitted).toHaveLength(1);
+    expect(logged).toEqual([
+      'heads-up desktop notification failed: no notifications here',
+    ]);
+  });
+
+  it('a throwing emit still resolves added, keeps the desktop notification and logs', async () => {
+    const headsUp = build({
+      emit: () => {
+        throw new Error('bus down');
+      },
+    });
+    await expect(headsUp.add(input())).resolves.toEqual({ added: true });
+    expect(shown).toHaveLength(1);
+    expect(logged).toEqual(['heads-up event failed: bus down']);
+  });
+
   it('an action for a view the product does not allow is dropped, the item is still added', async () => {
     await expect(
-      build(['home']).add(
+      build().add(
         input({
           action: { id: 'open', label: 'Open', target: { view: 'secret' } },
         }),
@@ -114,7 +141,7 @@ describe('createHeadsUp', () => {
   });
 
   it('an action for an allowed view is kept', async () => {
-    await build(['home']).add(
+    await build().add(
       input({
         action: { id: 'open', label: 'Open', target: { view: 'home' } },
       }),

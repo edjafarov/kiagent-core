@@ -1,0 +1,12 @@
+{
+  "id": "test.bundled-notify",
+  "name": "Bundled Notify Test Extension",
+  "version": "1.0.0",
+  "engine": "^2.0.0",
+  "entry": "index.js",
+  "caps": ["events"],
+  "contributes": {
+    "tools": ["bundledNotify.seen"],
+    "senders": []
+  }
+}

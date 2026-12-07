@@ -72,7 +72,6 @@ import { wireOutboxPush } from './outbox-push';
 import { wireSyncAppliedPush } from './sync-applied-push';
 import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
-import { ATTENTION_ACTION_POLICY } from './attention/action-policy';
 import { createCoreOps, type CoreOps } from './core/ops';
 import { createHeadsUp, type HeadsUp } from './attention/heads-up';
 import { wireAttentionPush } from './attention/push';
@@ -855,7 +854,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
     });
     const headsUp = createHeadsUp({
       attention,
-      policy: ATTENTION_ACTION_POLICY,
+      log: (message) => p.logSink.log('attention', 'warn', message),
       showDesktop: (n) => host.notifyDesktop(n),
       emit: (event, payload) => extensions.emitPlatformEvent(event, payload),
       now: Date.now,

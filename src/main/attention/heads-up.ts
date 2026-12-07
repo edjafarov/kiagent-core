@@ -4,7 +4,6 @@ import {
   type AttentionNotifyPayload,
 } from '@shared/contracts';
 
-import type { AttentionActionPolicy } from './action-policy';
 import type { AttentionService } from './service';
 
 export interface HeadsUpInput {
@@ -25,17 +24,19 @@ export interface HeadsUp {
 /** An attention item that tells this device and bundled extensions once, the
  *  first time its id is seen. */
 export function createHeadsUp(d: {
-  attention: Pick<AttentionService, 'add'>;
-  policy: AttentionActionPolicy;
+  /** The service's own policy decides which actions survive. */
+  attention: Pick<AttentionService, 'add' | 'policy'>;
   showDesktop(n: { title: string; body: string }): void;
   emit(event: 'attention.notify', payload: AttentionNotifyPayload): void;
   now(): number;
+  log?: (message: string) => void;
 }): HeadsUp {
   return {
     async add(input) {
       const at = d.now();
       const action =
-        input.action && d.policy.views.includes(input.action.target.view)
+        input.action &&
+        d.attention.policy.views.includes(input.action.target.view)
           ? [input.action]
           : [];
       const item: AttentionItemWire = {
@@ -57,16 +58,33 @@ export function createHeadsUp(d: {
       };
       const result = await d.attention.add(input.producer, item);
       if (result.added && input.notify) {
-        d.showDesktop({
-          title: input.from,
-          body: input.detail ? `${input.title} — ${input.detail}` : input.title,
-        });
-        d.emit(ATTENTION_NOTIFY, {
-          id: input.id,
-          title: input.title,
-          detail: input.detail,
-          from: input.from,
-        });
+        // The item is stored: neither side effect may undo that or hide the
+        // other one.
+        const attempt = (what: string, run: () => void) => {
+          try {
+            run();
+          } catch (error) {
+            d.log?.(
+              `heads-up ${what} failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        };
+        attempt('desktop notification', () =>
+          d.showDesktop({
+            title: input.from,
+            body: input.detail
+              ? `${input.title} — ${input.detail}`
+              : input.title,
+          }),
+        );
+        attempt('event', () =>
+          d.emit(ATTENTION_NOTIFY, {
+            id: input.id,
+            title: input.title,
+            detail: input.detail,
+            from: input.from,
+          }),
+        );
       }
       return { added: result.added };
     },

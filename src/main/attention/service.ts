@@ -43,6 +43,8 @@ export interface AttentionAddResult {
 }
 
 export interface AttentionService {
+  /** The navigation allow-list this service applies to every item. */
+  readonly policy: AttentionActionPolicy;
   /** Writes one item for a core producer and leaves the producer's other items alone. */
   add(producer: string, rawItem: unknown): Promise<AttentionAddResult>;
   publish(producer: string, rawItems: unknown): Promise<AttentionPublishResult>;
@@ -267,6 +269,7 @@ export function createAttentionService(
   }, TICK_MS);
 
   return {
+    policy,
     publish(producer, rawItems) {
       if (disposed) return disposedMutation();
       const validation = validateBatch(producer, rawItems, policy);

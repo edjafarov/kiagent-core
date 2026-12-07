@@ -12,6 +12,7 @@ import { openDb } from '@main/db/app-db';
 import { createAttentionService } from '@main/attention/service';
 
 import { buildSurfaces, CapError, createEventBus } from '../host-surfaces';
+import { waitFor } from './helpers/platform-harness';
 
 const fakeQuery = {
   document: jest.fn(async () => null),
@@ -926,9 +927,7 @@ describe('buildSurfaces', () => {
     const { surfaces, close } = buildSurfaces(deps);
     surfaces.events.on('attention.notify');
     bus.emit('platform', 'attention.notify', { id: 'x' });
-    await new Promise((r) => {
-      setTimeout(r, 5);
-    });
+    await waitFor(() => events.length > 0);
     expect(events).toEqual([
       {
         name: 'attention.notify',

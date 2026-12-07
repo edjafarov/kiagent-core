@@ -171,4 +171,33 @@ describe('extension platform boot split (#140)', () => {
     expect(status('test.bundled')).toBe('activating');
     expect(h.counts.registerTool).toBe(0);
   });
+
+  it('a bundled extension receives attention.notify from emitPlatformEvent, stamped from platform', async () => {
+    platform = h.make({ bundledDir: h.copyBundled('ext-bundled-notify') });
+    await platform.start();
+    await waitFor(() => h.tools.has('bundledNotify.seen'), 10_000);
+    const payload = {
+      id: 'core.heads-up:x',
+      title: 'Hi',
+      detail: null,
+      from: 'Claude',
+    };
+    platform.emitPlatformEvent('attention.notify', payload);
+    const read = async () =>
+      (
+        (await h.tools.get('bundledNotify.seen')!.call({})) as {
+          seen: unknown[];
+        }
+      ).seen;
+    const end = Date.now() + 5000;
+    while ((await read()).length === 0 && Date.now() < end) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => {
+        setTimeout(r, 20);
+      });
+    }
+    expect(await read()).toEqual([
+      { payload, meta: { from: 'platform', at: expect.any(Number) } },
+    ]);
+  });
 });
