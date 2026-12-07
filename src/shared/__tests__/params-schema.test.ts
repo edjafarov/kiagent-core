@@ -1,0 +1,102 @@
+import { checkParams, checkSchema } from '../params-schema';
+import type { ParamsSchema } from '../params-schema';
+
+const schema: ParamsSchema = {
+  type: 'object',
+  properties: {
+    subject: { type: 'string', maxLength: 10, title: 'Subject' },
+    mode: { type: 'string', enum: ['a', 'b'] },
+    days: { type: 'integer', minimum: 1, maximum: 60 },
+    ratio: { type: 'number' },
+    flag: { type: 'boolean' },
+    tags: {
+      type: 'array',
+      items: { type: 'string', maxLength: 3 },
+      maxItems: 2,
+    },
+  },
+  required: ['subject'],
+  additionalProperties: false,
+};
+
+describe('checkSchema', () => {
+  it('accepts the subset', () => {
+    expect(checkSchema(schema)).toBeNull();
+  });
+  it('names the first unsupported keyword', () => {
+    expect(
+      checkSchema({ type: 'object', properties: { a: { oneOf: [] } } }),
+    ).toBe('"oneOf" is not supported in block parameters');
+    expect(
+      checkSchema({
+        type: 'object',
+        properties: { a: { type: 'string', pattern: 'x' } },
+      }),
+    ).toBe('"pattern" is not supported in block parameters');
+  });
+  it('names an unsupported type', () => {
+    expect(
+      checkSchema({ type: 'object', properties: { a: { type: 'object' } } }),
+    ).toBe('type "object" is not supported in block parameters');
+  });
+  it('refuses a non-object root and additionalProperties: true', () => {
+    expect(checkSchema({ type: 'string' })).toMatch(/not supported/);
+    expect(
+      checkSchema({
+        type: 'object',
+        properties: {},
+        additionalProperties: true,
+      }),
+    ).toMatch(/additionalProperties/);
+  });
+});
+
+describe('checkParams', () => {
+  it('accepts valid values', () => {
+    expect(
+      checkParams(schema, {
+        subject: 'hi',
+        mode: 'a',
+        days: 5,
+        flag: true,
+        tags: ['x'],
+      }),
+    ).toEqual([]);
+  });
+  it('reports required, unknown and bounds', () => {
+    expect(checkParams(schema, {})).toEqual(['subject is required']);
+    expect(checkParams(schema, { subject: 's', foo: 1 })).toEqual([
+      'unknown parameter "foo"',
+    ]);
+    expect(checkParams(schema, { subject: 's', days: 61 })).toEqual([
+      'days must be at most 60',
+    ]);
+    expect(checkParams(schema, { subject: 's', days: 0 })).toEqual([
+      'days must be at least 1',
+    ]);
+  });
+  it('refuses unknown parameters without additionalProperties: false', () => {
+    const loose: ParamsSchema = { type: 'object', properties: {} };
+    expect(checkParams(loose, { x: 1 })).toEqual(['unknown parameter "x"']);
+  });
+  it('separates integer from number', () => {
+    expect(checkParams(schema, { subject: 's', days: 1.5 })).toEqual([
+      'days must be a whole number',
+    ]);
+    expect(checkParams(schema, { subject: 's', ratio: 1.5 })).toEqual([]);
+  });
+  it('checks maxLength, enum and arrays', () => {
+    expect(checkParams(schema, { subject: 'x'.repeat(11) })).toEqual([
+      'subject must be at most 10 characters',
+    ]);
+    expect(checkParams(schema, { subject: 's', mode: 'c' })).toEqual([
+      'mode must be one of a, b',
+    ]);
+    expect(
+      checkParams(schema, { subject: 's', tags: ['a', 'b', 'c'] }),
+    ).toEqual(['tags must have at most 2 items']);
+    expect(checkParams(schema, { subject: 's', tags: [1] })).toEqual([
+      'tags must be a list of text',
+    ]);
+  });
+});

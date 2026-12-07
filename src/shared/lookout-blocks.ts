@@ -1,0 +1,38 @@
+import type { LookoutItem } from '../main/lookouts/types';
+import type { ParamsSchema } from './params-schema';
+
+export interface LookoutBlockDecl {
+  id: string;
+  role: 'source' | 'step' | 'ending';
+  title: string;
+  description: string;
+  params: ParamsSchema;
+  /** One sentence; `{{param}}` is filled from the lookout's parameters. */
+  summary: string;
+  /** What leaves this device, in words; null when nothing does. */
+  egress: string | null;
+  cost: 'cheap' | 'model';
+  minEveryMin?: number;
+  wakesOnCorpus?: boolean;
+  effect?: 'private' | 'draft';
+}
+
+export interface LookoutRecipeDecl {
+  id: string;
+  title: string;
+  description: string;
+  params: ParamsSchema;
+  /** "{{name}}" string values are parameter references. */
+  definition: unknown;
+}
+
+export type SourcePollInput = {
+  params: Record<string, unknown>;
+  now: number;
+  lookoutStartedAt: number;
+  state: unknown;
+};
+
+export type SourcePollResult =
+  | { status: 'ok'; items: LookoutItem[]; state?: unknown }
+  | { status: 'unavailable'; reason: string };
