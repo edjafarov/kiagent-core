@@ -33,6 +33,7 @@ export const DEFAULT_PREFS: AppPrefs = {
   outbound: { defaultMode: 'review' },
   calendar: { defaultCalendar: null, workingHours: null, timeZone: null },
   features: {},
+  headsup: { muted: [] },
   onboarding: {
     sourceBackfilledAt: null,
     mcpConnectedAt: null,
@@ -43,6 +44,19 @@ export const DEFAULT_PREFS: AppPrefs = {
 
 function isoOrNull(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+function sanitizeHeadsUp(v: unknown): AppPrefs['headsup'] {
+  const muted =
+    v && typeof v === 'object' ? (v as { muted?: unknown }).muted : null;
+  if (!Array.isArray(muted)) return { muted: [] };
+  return {
+    muted: [
+      ...new Set(
+        muted.filter((m): m is string => typeof m === 'string' && m !== ''),
+      ),
+    ].slice(0, 50),
+  };
 }
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/;
@@ -136,6 +150,7 @@ function sanitize(raw: unknown): AppPrefs {
         r.features && typeof r.features === 'object' ? r.features : {},
       ).filter(([, v]) => typeof v === 'boolean'),
     ) as Record<string, boolean>,
+    headsup: sanitizeHeadsUp(r.headsup),
     onboarding: {
       sourceBackfilledAt: isoOrNull(r.onboarding?.sourceBackfilledAt),
       mcpConnectedAt: isoOrNull(r.onboarding?.mcpConnectedAt),
@@ -480,6 +495,7 @@ export function createPrefs(dir: string, user?: UserPrefsStore): CorePrefs {
           calendar: { ...current.calendar, ...(p.calendar ?? {}) },
           onboarding: { ...current.onboarding, ...(p.onboarding ?? {}) },
           features: { ...current.features, ...(p.features ?? {}) },
+          headsup: p.headsup ?? current.headsup,
         });
         if (!store) {
           fromFile = next;

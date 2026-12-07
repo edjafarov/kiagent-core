@@ -41,12 +41,25 @@ describe('user prefs', () => {
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+  it('headsup comes from the table as a list of names, or as an empty list when malformed', async () => {
+    const good = createPrefs(
+      dir,
+      fakeStore({ 'core.headsup': { muted: ['Cursor', 7, 'Cursor', ''] } }),
+    );
+    await good.ready;
+    expect(good.get().headsup).toEqual({ muted: ['Cursor'] });
+    const bad = createPrefs(dir, fakeStore({ 'core.headsup': { muted: 'x' } }));
+    await bad.ready;
+    expect(bad.get().headsup).toEqual({ muted: [] });
+  });
+
   it('splitPatch separates keys exactly by USER_PREF_KEYS', () => {
     expect([...USER_PREF_KEYS]).toEqual([
       'outbound',
       'calendar',
       'features',
       'theme',
+      'headsup',
     ]);
     const { user, device } = splitPatch({
       launchAtLogin: false,

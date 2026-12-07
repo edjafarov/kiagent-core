@@ -10,18 +10,14 @@ import type {
 } from '../../shared/contracts';
 import type { McpTransport } from './mcp/transport-context';
 
-export type CoreOpName =
-  | 'headsup.add'
-  | 'lookouts.preview'
-  | 'lookouts.create'
-  | 'lookouts.manage';
-
-const OP_NAMES: readonly string[] = [
+const OP_NAMES = [
   'headsup.add',
   'lookouts.preview',
   'lookouts.create',
   'lookouts.manage',
-];
+] as const;
+
+export type CoreOpName = (typeof OP_NAMES)[number];
 
 const TRANSPORTS: readonly string[] = ['local', 'remote', 'agent', 'app'];
 
@@ -109,7 +105,7 @@ export function createCoreOps(d: {
     async runForwarded(req) {
       if (!isRequest(req))
         throw new Error('core:op needs { op, args, opId, client, transport }');
-      if (!OP_NAMES.includes(req.op))
+      if (!(OP_NAMES as readonly string[]).includes(req.op))
         throw new Error(`unknown core operation: ${String(req.op)}`);
       return runHere(req);
     },

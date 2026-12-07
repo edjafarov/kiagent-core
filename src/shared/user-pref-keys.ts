@@ -6,5 +6,6 @@ export const USER_PREF_KEYS = [
   'calendar',
   'features',
   'theme',
+  'headsup',
 ] as const;
 export type UserPrefKey = (typeof USER_PREF_KEYS)[number];

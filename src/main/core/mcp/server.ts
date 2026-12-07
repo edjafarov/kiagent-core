@@ -46,6 +46,7 @@ import {
   type ToolCallOutcome,
 } from './registry';
 import { attachResourceHandlers } from './resources';
+import type { CoreOps } from '../ops';
 import { buildBuiltinTools } from './tools';
 import { collectOverviews } from './tools/digital-memory-info';
 import type { LocalPathOf } from './tools/local-path';
@@ -84,6 +85,8 @@ export interface McpDeps {
    *  engine, plus whether an account runs on this device. Absent in tests;
    *  the tool then reports itself unavailable. */
   sync?: McpSyncApi;
+  /** The app's core operations; `notify_me` is offered only with them. */
+  core?: { coreOps: Pick<CoreOps, 'run'> };
   /** Defaults to `PORT_CANDIDATES`. Tests that start a REAL server (as
    *  opposed to driving handlers in-process) should override this to `[0]`
    *  so the OS assigns an ephemeral port instead of racing every other
@@ -323,6 +326,7 @@ export async function startMcp(deps: McpDeps): Promise<McpServerHandle> {
         collectOverviews(registry.values(), (message, meta) =>
           deps.logSink.log('mcp', 'warn', message, meta),
         ),
+      deps.core,
     ),
     ...rawSql.tools,
   ]);

@@ -74,6 +74,8 @@ import { guardDraftTools } from './outbound/follower-tools';
 import { followerLookup } from './core/sync/role';
 import { createCoreOps, type CoreOps } from './core/ops';
 import { createHeadsUp, type HeadsUp } from './attention/heads-up';
+import { createHeadsUpLimits } from './attention/heads-up-limits';
+import { registerHeadsUpOp } from './core/mcp/tools/notify-me';
 import { wireAttentionPush } from './attention/push';
 import {
   createAttentionService,
@@ -567,7 +569,13 @@ export function createRuntime(host: RuntimeHost): Runtime {
       ].find((f) => fs.existsSync(f)) ?? path.join(__dirname, 'sqlRunner.js');
     // Late-bound: the shared-folders service is built further down.
     let sharedSourceHost: SharedFolderHost | null = null;
+    const coreOps = createCoreOps({
+      readOnly: () => p.sync.readOnly(),
+      forward: (req) => p.sync.forward(req),
+      masterName: () => p.sync.masterName(),
+    });
     const mcpServer = await startMcp({
+      core: { coreOps },
       query: p.readsFor('mcp'),
       sqlExecutor: createSqlRunner({
         spawn: () =>
@@ -847,16 +855,18 @@ export function createRuntime(host: RuntimeHost): Runtime {
     sharedSourceHost = { db: p.db, sharedFolders };
     closeSharedFolders = () => sharedFolders.close();
     check();
-    const coreOps = createCoreOps({
-      readOnly: () => p.sync.readOnly(),
-      forward: (req) => p.sync.forward(req),
-      masterName: () => p.sync.masterName(),
-    });
     const headsUp = createHeadsUp({
       attention,
       log: (message) => p.logSink.log('attention', 'warn', message),
       showDesktop: (n) => host.notifyDesktop(n),
       emit: (event, payload) => extensions.emitPlatformEvent(event, payload),
+      now: Date.now,
+    });
+    registerHeadsUpOp({
+      coreOps,
+      headsUp,
+      limits: createHeadsUpLimits({ now: Date.now }),
+      prefs: p.prefs,
       now: Date.now,
     });
     const extensions = createExtensionPlatform({

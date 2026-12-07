@@ -7,6 +7,7 @@ const CORE_LABELS: Record<UserPrefKey, string> = {
   outbound: 'Outbound mode',
   calendar: 'Calendar defaults',
   features: 'Feature switches',
+  headsup: 'Muted heads-up apps',
 };
 
 export const FOLLOWS_USER: readonly { label: string; keys: string[] }[] = [

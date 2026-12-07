@@ -40,6 +40,7 @@ function makeAppState(): AppState {
       outbound: { defaultMode: 'review' },
       calendar: { defaultCalendar: null, workingHours: null, timeZone: null },
       features: {},
+      headsup: { muted: [] },
       onboarding: {
         sourceBackfilledAt: null,
         mcpConnectedAt: null,

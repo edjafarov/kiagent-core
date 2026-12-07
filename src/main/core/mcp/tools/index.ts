@@ -11,6 +11,8 @@ import type { McpTool, Query } from '@shared/contracts';
 import type { CalendarToolApi } from '@main/calendar-out/service';
 import type { OutboundToolApi } from '@main/outbound/service';
 
+import type { CoreOps } from '../../ops';
+
 import type { LocalPathOf } from './local-path';
 import {
   makeRefreshTool,
@@ -77,6 +79,11 @@ import {
   reviseDraftInputSchema,
 } from './revise-draft';
 import {
+  makeNotifyMeTool,
+  notifyMeDescription,
+  notifyMeInputSchema,
+} from './notify-me';
+import {
   makeScheduleDraftsTool,
   scheduleDraftsDescription,
   scheduleDraftsInputSchema,
@@ -130,6 +137,9 @@ export function buildBuiltinTools(
   sync?: McpSyncApi,
   /** Overviews of other tools, read at CALL time (see collectOverviews). */
   overviews?: () => Promise<Record<string, unknown>>,
+  /** Core operations of the app; without them `notify_me` is not offered
+   *  (a stdio sibling process has none). */
+  core?: { coreOps: Pick<CoreOps, 'run'> },
 ): McpTool[] {
   const out = outbound ?? unavailableOutbound;
   const cal = calendar ?? unavailableCalendar;
@@ -248,6 +258,17 @@ export function buildBuiltinTools(
       tier: 'standard',
       call: makeDraftEventTool(cal),
     },
+    ...(core
+      ? [
+          {
+            name: 'notify_me',
+            description: notifyMeDescription,
+            inputSchema: notifyMeInputSchema,
+            tier: 'standard' as const,
+            call: makeNotifyMeTool(core),
+          },
+        ]
+      : []),
   ];
 }
 

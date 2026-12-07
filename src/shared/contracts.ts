@@ -2609,6 +2609,9 @@ export interface AppPrefs {
   /** Product feature switches. A missing key means "not decided": the
    *  product applies its own default. Core knows no feature names. */
   features: Record<string, boolean>;
+  /** Heads-ups from AI apps: the client names the person muted (at most 50).
+   *  A muted app's heads-up is still listed, but tells nobody. */
+  headsup: { muted: string[] };
 }
 
 export interface Prefs {
