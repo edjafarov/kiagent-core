@@ -67,6 +67,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
   let extraFile: string;
   let slowDone: string;
   let crashFile: string;
+  let throwFile: string;
 
   const call = (tool: string, args: Record<string, unknown>) =>
     tools.get(tool)!.call(args) as Promise<Record<string, unknown>>;
@@ -89,6 +90,8 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     extraFile = path.join(tmp, 'extra-keys.json');
     slowDone = path.join(tmp, 'slow.done');
     crashFile = path.join(tmp, 'crash.flag');
+    throwFile = path.join(tmp, 'throw.flag');
+    process.env.KIA_LOOKOUT_THROW_FILE = throwFile;
     process.env.KIA_LOOKOUT_CRASH_FILE = crashFile;
     fs.cpSync(BUNDLED, path.join(tmp, 'bundled', 'ext-lookout-bundled'), {
       recursive: true,
@@ -231,6 +234,7 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     delete process.env.KIA_LOOKOUT_EXTRA_FILE;
     delete process.env.KIA_LOOKOUT_SLOW_DONE;
     delete process.env.KIA_LOOKOUT_CRASH_FILE;
+    delete process.env.KIA_LOOKOUT_THROW_FILE;
     await runner?.stop();
     await platform?.stop().catch(() => {});
     await attention?.dispose().catch(() => {});
@@ -520,6 +524,29 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     // It also sees what the app and another extension set up.
     expect(all.length).toBe((await lookouts()).length);
   });
+
+  it.each(['abortish', 'claimsgone'])(
+    'a poll that throws an error carrying a stop code (%s) is the extension’s own error and breaks the lookout',
+    async (block) => {
+      const preview = (await viaSource('preview', {
+        request: `tell me about ${block} ticks`,
+        definition: definition(`ext.lookout-source/${block}`, ['a']),
+      })) as { problems: string[]; draftId: string };
+      expect(preview.problems).toEqual([]);
+      const { id } = (await viaSource('create', preview.draftId)) as {
+        id: string;
+      };
+      fs.writeFileSync(throwFile, 'throw');
+      try {
+        for (let i = 0; i < 3; i += 1) await pass();
+      } finally {
+        fs.rmSync(throwFile);
+      }
+      expect((await lookouts()).find((l) => l.id === id)).toMatchObject({
+        state: 'broken',
+      });
+    },
+  );
 
   it('a crash of the extension in the middle of a poll is not a strike', async () => {
     const preview = (await viaSource('preview', {

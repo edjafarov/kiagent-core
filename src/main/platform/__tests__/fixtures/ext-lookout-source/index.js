@@ -85,6 +85,29 @@ module.exports = {
             };
           },
         },
+        // An extension can put any code on an error it throws: these two
+        // claim to be the platform's own stop of the host, and must still
+        // count as the extension's own errors.
+        abortish: {
+          decl: decl('Abortish ticks'),
+          async poll() {
+            const flag = process.env.KIA_LOOKOUT_THROW_FILE;
+            if (flag && fs.existsSync(flag)) {
+              throw Object.assign(new Error('x'), { code: 'RPC_ABORTED' });
+            }
+            return { status: 'ok', items: [] };
+          },
+        },
+        claimsgone: {
+          decl: decl('Claims gone ticks'),
+          async poll() {
+            const flag = process.env.KIA_LOOKOUT_THROW_FILE;
+            if (flag && fs.existsSync(flag)) {
+              throw Object.assign(new Error('y'), { code: 'EXTENSION_GONE' });
+            }
+            return { status: 'ok', items: [] };
+          },
+        },
         ghost: {
           decl: decl('Ghost'),
           async poll() {

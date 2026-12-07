@@ -17,7 +17,9 @@
     "lookoutBlocks": [
       "ticks",
       "slow",
-      "crashy"
+      "crashy",
+      "abortish",
+      "claimsgone"
     ],
     "lookoutRecipes": [
       "watch-ticks"

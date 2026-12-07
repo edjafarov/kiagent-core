@@ -110,7 +110,8 @@ import {
   writeInstalled,
   type InstalledRecord,
 } from './extensions';
-import { createExtensionHost, isHostGone } from './host-process';
+import { markGone, isHostGone } from './host-gone';
+import { createExtensionHost } from './host-process';
 import {
   buildSurfaces,
   createEventBus,
@@ -1043,7 +1044,7 @@ export function createExtensionPlatform(
         recipes,
         async (name, input, options) => {
           try {
-            if (!e.host) throw new Error('extension is not running');
+            if (!e.host) throw markGone(new Error('extension is not running'));
             return await e.host.callLookoutBlock(name, input, options);
           } catch (error) {
             // The extension's process exited, was stopped or is not running:

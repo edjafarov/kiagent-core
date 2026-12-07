@@ -10,6 +10,7 @@ import type { ChildToMain } from '@shared/extension-rpc';
 import { wireErrorCode, type WireErrorCode } from '@shared/source-errors';
 
 import { demoteHost } from '../core/child-priority';
+import { markGone } from './host-gone';
 
 export interface WireChannel {
   send(msg: unknown): void;
@@ -472,11 +473,7 @@ export function createRpcEndpoint(channel: WireChannel): RpcEndpoint {
   return {
     call(ns, method, args, options) {
       if (disposed)
-        return Promise.reject(
-          Object.assign(new Error('endpoint disposed'), {
-            code: 'EXTENSION_GONE',
-          }),
-        );
+        return Promise.reject(markGone(new Error('endpoint disposed')));
       if (options?.signal?.aborted) {
         return Promise.reject(
           Object.assign(new Error('operation aborted'), {
