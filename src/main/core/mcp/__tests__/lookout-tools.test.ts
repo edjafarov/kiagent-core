@@ -195,9 +195,10 @@ describe('lookout tools', () => {
       createdBy: { client: 'Claude Desktop', transport: 'remote' },
     });
     const listed = (await callAs(null, 'list_lookouts')) as {
-      lookouts: { id: string }[];
+      lookouts: { id: string; lastOutcome: unknown }[];
     };
     expect(listed.lookouts.map((l) => l.id)).toEqual([draftId]);
+    expect(listed.lookouts[0].lastOutcome).toBeNull();
   });
 
   it('list_lookouts with an id returns the request, description, firings and last check', async () => {
@@ -214,7 +215,12 @@ describe('lookout tools', () => {
       'Watches rent. Checks every 30 minutes. Tells you once, quietly on Home.',
     );
     expect(one.firings).toEqual([]);
-    expect(one.check).toEqual({ lastAt: null, result: null, nextAt: null });
+    expect(one.check).toEqual({
+      lastAt: null,
+      result: null,
+      lastOutcome: null,
+      nextAt: null,
+    });
   });
 
   it('list_lookouts on a device that does not check says where it is checked, in words', async () => {

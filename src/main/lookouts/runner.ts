@@ -165,6 +165,7 @@ export function createLookoutRunner(d: {
           nextRunAt: startedAt + everyMin * MIN,
           lastCheckAt: startedAt,
           lastResult: result.note,
+          lastOutcome: result.outcome,
           line: `${result.outcome}: ${result.note}`,
         });
         hintPass();

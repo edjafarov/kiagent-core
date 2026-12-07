@@ -603,6 +603,11 @@ describe('describeLookout', () => {
       'Watches x. Checks every 15 minutes, and at once when your memory changes. Tells you once, quietly on Home.',
     );
   });
+  it('says so when the lookout stops by itself', () => {
+    expect(describeLookout(def({ waitMin: 2880, stopWhenGone: true }), r)).toBe(
+      'Watches x. Checks every hour, and at once when your memory changes. Waits 2 days before telling you. Stops by itself when there is nothing left to wait for. Tells you once, on your phone and computer.',
+    );
+  });
   it('joins arrays and words the cadence', () => {
     const d = def({ everyMin: 1440 }, 'push', { q: ['a', 'b'] });
     d.source.block = 'core/plain';

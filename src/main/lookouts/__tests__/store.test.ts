@@ -305,6 +305,7 @@ describe('lookout store', () => {
       nextRunAt: T0 + 3 * HOUR,
       lastCheckAt: null,
       lastResult: 'ok',
+      lastOutcome: null,
       errors: 0,
     });
     expect(store.earliestDue()).toBe(T0 + HOUR);
@@ -543,17 +544,24 @@ describe('lookout store', () => {
     const { store } = open();
     draft(store);
     store.activate('lk1', 1);
+    expect(store.runtime('lk1')).toBeNull();
     store.recordRun('lk1', {
       nextRunAt: T0 + 60_000,
       lastCheckAt: T0,
       lastResult: 'nothing new',
+      lastOutcome: 'nothing',
       line: 'nothing new',
     });
     expect(store.runtime('lk1')).toEqual({
       nextRunAt: T0 + 60_000,
       lastCheckAt: T0,
       lastResult: 'nothing new',
+      lastOutcome: 'nothing',
       errors: 0,
+    });
+    expect(store.overview()[0]).toMatchObject({
+      lastResult: 'nothing new',
+      lastOutcome: 'nothing',
     });
     expect(store.runs('lk1', 5)).toEqual([{ at: T0, line: 'nothing new' }]);
     readOnly = true;
@@ -562,6 +570,7 @@ describe('lookout store', () => {
         nextRunAt: 1,
         lastCheckAt: 1,
         lastResult: 'x',
+        lastOutcome: 'error',
         line: 'x',
       }),
     ).toThrow(SyncReadOnly);

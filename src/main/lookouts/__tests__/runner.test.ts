@@ -260,6 +260,7 @@ describe('lookout runner', () => {
       nextRunAt: T0 + 45 * MIN,
       lastCheckAt: T0,
       lastResult: 'nothing new',
+      lastOutcome: 'nothing',
       errors: 0,
     });
     expect(store.runs('a', 5)).toEqual([
@@ -282,10 +283,12 @@ describe('lookout runner', () => {
     expect(store.runtime('u')).toMatchObject({
       nextRunAt: T0 + 30 * MIN,
       lastResult: 'still syncing',
+      lastOutcome: 'unavailable',
     });
     expect(store.runtime('e')).toMatchObject({
       nextRunAt: T0 + 20 * MIN,
       lastResult: 'boom',
+      lastOutcome: 'error',
       errors: 1,
     });
     expect(polls).toHaveLength(2);

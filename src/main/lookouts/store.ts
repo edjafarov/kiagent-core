@@ -4,6 +4,7 @@ import { SyncReadOnly } from '../core/sync/role';
 import type {
   KeyStatus,
   Lookout,
+  LookoutCheckOutcome,
   LookoutDefinition,
   LookoutFiring,
   LookoutItem,
@@ -29,6 +30,7 @@ export interface LookoutRuntime {
   nextRunAt: number | null;
   lastCheckAt: number | null;
   lastResult: string | null;
+  lastOutcome: LookoutCheckOutcome | null;
   errors: number;
 }
 
@@ -56,6 +58,7 @@ export type ManageResult =
 export interface LookoutOverviewRow extends Lookout {
   description: string;
   lastResult: string | null;
+  lastOutcome: LookoutCheckOutcome | null;
   lastToldAt: number | null;
 }
 
@@ -107,6 +110,7 @@ export interface LookoutStore {
       nextRunAt: number;
       lastCheckAt: number;
       lastResult: string;
+      lastOutcome: LookoutCheckOutcome;
       line: string;
     },
   ): void;
@@ -363,6 +367,7 @@ export function createLookoutStore(
           .prepare(
             `SELECT l.*, COALESCE(v.description, '') AS description,
                     r.last_result AS last_result,
+                    r.last_outcome AS last_outcome,
                     (SELECT MAX(f.at) FROM lookout_firings f
                       WHERE f.lookout_id = l.id AND f.status = 'told') AS last_told_at
                FROM lookouts l
@@ -375,12 +380,14 @@ export function createLookoutStore(
           .all() as (LookoutRow & {
           description: string;
           last_result: string | null;
+          last_outcome: LookoutCheckOutcome | null;
           last_told_at: number | null;
         })[]
       ).map((r) => ({
         ...toLookout(r),
         description: r.description,
         lastResult: r.last_result,
+        lastOutcome: r.last_outcome,
         lastToldAt: r.last_told_at,
       }));
     },
@@ -461,6 +468,7 @@ export function createLookoutStore(
           nextRunAt: run.nextRunAt,
           lastCheckAt: run.lastCheckAt,
           lastResult: run.lastResult,
+          lastOutcome: run.lastOutcome,
         });
         store.logRun(id, run.line);
       })();
@@ -662,6 +670,7 @@ export function createLookoutStore(
             next_run_at: number | null;
             last_check_at: number | null;
             last_result: string | null;
+            last_outcome: LookoutCheckOutcome | null;
             errors: number;
           }
         | undefined;
@@ -670,6 +679,7 @@ export function createLookoutStore(
             nextRunAt: r.next_run_at,
             lastCheckAt: r.last_check_at,
             lastResult: r.last_result,
+            lastOutcome: r.last_outcome,
             errors: r.errors,
           }
         : null;
@@ -685,6 +695,7 @@ export function createLookoutStore(
           ['nextRunAt', 'next_run_at'],
           ['lastCheckAt', 'last_check_at'],
           ['lastResult', 'last_result'],
+          ['lastOutcome', 'last_outcome'],
           ['errors', 'errors'],
         ];
         for (const [k, col] of cols) {

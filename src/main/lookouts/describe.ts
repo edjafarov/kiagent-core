@@ -47,6 +47,9 @@ export function describeLookout(
   if (def.when.waitMin) {
     parts.push(`Waits ${duration(def.when.waitMin)} before telling you`);
   }
+  if (def.when.stopWhenGone === true) {
+    parts.push('Stops by itself when there is nothing left to wait for');
+  }
   parts.push(
     def.tell.notify === 'push'
       ? 'Tells you once, on your phone and computer'

@@ -198,6 +198,23 @@ describe('lookouts service', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  describe('stopWhenGone', () => {
+    it('is accepted by preview and kept in the saved definition', async () => {
+      answer = ok();
+      const r = await service.preview(
+        {
+          request: 'r',
+          definition: definition({ when: { stopWhenGone: true } }),
+        },
+        ctx(AI),
+      );
+      expect(r.problems).toEqual([]);
+      await service.create(r.draftId!, ctx(AI));
+      const detail = await service.get((await service.list())[0].id, ctx(AI));
+      expect(detail?.version?.definition.when.stopWhenGone).toBe(true);
+    });
+  });
+
   describe('preview', () => {
     it('a recipe preview returns the rendered description, a sample and a draft id', async () => {
       answer = ok('a', 'b', 'c', 'd', 'e', 'f', 'g');
@@ -324,6 +341,11 @@ describe('lookouts service', () => {
         'an unknown key',
         { ...definition(), extra: 1 },
         ['The definition has a part it does not know: "extra".'],
+      ],
+      [
+        'a stopWhenGone that is not a boolean',
+        definition({ when: { stopWhenGone: 'yes' as never } }),
+        ['when.stopWhenGone must be true or false.'],
       ],
       [
         'a baseline that is neither choice',
@@ -750,9 +772,45 @@ describe('lookouts service', () => {
           description:
             'Watches x. Checks every 15 minutes. Tells you once, on your phone and computer.',
           lastResult: 'nothing new',
+          lastOutcome: null,
           lastToldAt: null,
         }),
       ]);
+    });
+
+    it('says how the last check ended as data: unavailable, error, or never checked', async () => {
+      const a = await makeLive('one', APP);
+      expect((await service.list())[0].lastOutcome).toBeNull();
+      expect(
+        (await service.get(a))?.check as { lastOutcome: unknown },
+      ).toMatchObject({
+        lastOutcome: null,
+      });
+      store.recordRun(a, {
+        nextRunAt: T0 + 15 * MIN,
+        lastCheckAt: T0,
+        lastResult: 'mail from me@example.com has not finished syncing',
+        lastOutcome: 'unavailable',
+        line: 'unavailable: x',
+      });
+      expect(await service.list()).toEqual([
+        expect.objectContaining({
+          lastResult: 'mail from me@example.com has not finished syncing',
+          lastOutcome: 'unavailable',
+        }),
+      ]);
+      store.recordRun(a, {
+        nextRunAt: T0 + 30 * MIN,
+        lastCheckAt: T0 + 15 * MIN,
+        lastResult: 'no such table: x',
+        lastOutcome: 'error',
+        line: 'error: x',
+      });
+      expect((await service.list())[0]).toMatchObject({ lastOutcome: 'error' });
+      expect((await service.get(a))?.check).toMatchObject({
+        result: 'no such table: x',
+        lastOutcome: 'error',
+      });
     });
 
     it('gets the detail with version, firings and the check bookkeeping', async () => {
@@ -761,6 +819,7 @@ describe('lookouts service', () => {
         nextRunAt: T0 + 15 * MIN,
         lastCheckAt: T0,
         lastResult: 'nothing new',
+        lastOutcome: 'nothing',
         line: 'nothing new',
       });
       const d = await service.get(id);
@@ -770,6 +829,7 @@ describe('lookouts service', () => {
       expect(d?.check).toEqual({
         lastAt: T0,
         result: 'nothing new',
+        lastOutcome: 'nothing',
         nextAt: T0 + 15 * MIN,
       });
       expect(await service.get('ghost')).toBeNull();

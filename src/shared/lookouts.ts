@@ -24,6 +24,9 @@ export interface LookoutDefinition {
     waitMin?: number;
     everyMin: number;
     stopAfterFirstFiring?: boolean;
+    /** End the lookout once nothing is left to wait for: no key is waiting,
+     *  nothing fires, and at least one key has existed. */
+    stopWhenGone?: boolean;
   };
   steps: [];
   endings: [];
@@ -93,18 +96,29 @@ export interface PreviewResult {
     | { unavailable: string };
 }
 
+/** How a pass ended; what the runner recorded for the last one. */
+export type LookoutCheckOutcome = 'nothing' | 'fired' | 'unavailable' | 'error';
+
 export interface LookoutDetail {
   lookout: Lookout;
   version: LookoutVersion | null;
   firings: LookoutFiring[];
   check:
-    | { lastAt: number | null; result: string | null; nextAt: number | null }
+    | {
+        lastAt: number | null;
+        result: string | null;
+        /** null until a pass has been recorded. */
+        lastOutcome: LookoutCheckOutcome | null;
+        nextAt: number | null;
+      }
     | { onDevice: string };
 }
 
 export type LookoutListEntry = Lookout & {
   description: string;
   lastResult: string | null;
+  /** How the last recorded check ended; null if it was never checked. */
+  lastOutcome: LookoutCheckOutcome | null;
   lastToldAt: number | null;
 };
 

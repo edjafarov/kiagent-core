@@ -184,6 +184,14 @@ export function createLookoutPass(
             keyChanges: d.changes,
             sourceState: result.state,
           });
+          if (
+            def.when.stopWhenGone === true &&
+            d.waiting === 0 &&
+            (ledger.length > 0 || d.changes.length > 0)
+          ) {
+            store.setState(lookoutId, 'stopped', 'Nothing left to wait for');
+            return { outcome: 'nothing', note: 'nothing left to wait for' };
+          }
           return {
             outcome: 'nothing',
             note:

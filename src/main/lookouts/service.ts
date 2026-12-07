@@ -19,6 +19,7 @@ import type { ManageAction } from './store';
 import type { LookoutStoreClient } from './store-client';
 import type {
   Lookout,
+  LookoutCheckOutcome,
   LookoutDefinition,
   LookoutDetail,
   PreviewInput,
@@ -44,6 +45,7 @@ export interface LookoutsService {
     (Lookout & {
       description: string;
       lastResult: string | null;
+      lastOutcome: LookoutCheckOutcome | null;
       lastToldAt: number | null;
     })[]
   >;
@@ -101,7 +103,14 @@ function shapeProblems(raw: unknown): string[] {
   else {
     unknown(
       when,
-      ['fire', 'baseline', 'waitMin', 'everyMin', 'stopAfterFirstFiring'],
+      [
+        'fire',
+        'baseline',
+        'waitMin',
+        'everyMin',
+        'stopAfterFirstFiring',
+        'stopWhenGone',
+      ],
       'when',
     );
     if (when.fire !== 'once') out.push('when.fire must be "once".');
@@ -127,6 +136,12 @@ function shapeProblems(raw: unknown): string[] {
       typeof when.stopAfterFirstFiring !== 'boolean'
     ) {
       out.push('when.stopAfterFirstFiring must be true or false.');
+    }
+    if (
+      when.stopWhenGone !== undefined &&
+      typeof when.stopWhenGone !== 'boolean'
+    ) {
+      out.push('when.stopWhenGone must be true or false.');
     }
   }
   for (const part of ['steps', 'endings'] as const) {
@@ -174,6 +189,9 @@ function toDefinition(raw: Record<string, unknown>): LookoutDefinition {
       ...(when.waitMin !== undefined ? { waitMin: when.waitMin } : {}),
       ...(when.stopAfterFirstFiring !== undefined
         ? { stopAfterFirstFiring: when.stopAfterFirstFiring }
+        : {}),
+      ...(when.stopWhenGone !== undefined
+        ? { stopWhenGone: when.stopWhenGone }
         : {}),
     },
     steps: [],
@@ -548,6 +566,7 @@ export function createLookoutsService(d: {
             : {
                 lastAt: found.runtime?.lastCheckAt ?? null,
                 result: found.runtime?.lastResult ?? null,
+                lastOutcome: found.runtime?.lastOutcome ?? null,
                 nextAt:
                   found.lookout.state === 'active'
                     ? (found.runtime?.nextRunAt ?? null)

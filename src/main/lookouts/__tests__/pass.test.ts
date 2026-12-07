@@ -118,4 +118,94 @@ describe('pass operations', () => {
     ).toThrow(SyncReadOnly);
     expect(ops.pending()).toEqual([]);
   });
+
+  describe('stopWhenGone', () => {
+    const WAIT = 60;
+    const open = (when: Partial<LookoutDefinition['when']>) => {
+      const d: LookoutDefinition = {
+        ...def,
+        when: { ...def.when, waitMin: WAIT, ...when },
+      };
+      store.saveDraft({
+        id: 'sw',
+        name: 'Nobody replied',
+        request: 'r',
+        createdBy: { client: null, transport: 'stdio' },
+        endAt: null,
+        version: { definition: d, description: 'd', blocks: [], egress: [] },
+      });
+      store.activate('sw', 1);
+    };
+    const settle = (items: string[], now: number, firingId?: string) =>
+      ops.settle({
+        lookoutId: 'sw',
+        version: 1,
+        result: answer(...items),
+        now,
+        ...(firingId ? { firingId } : {}),
+      });
+
+    it('a waiting key that goes gone stops the lookout with its reason, telling nothing', () => {
+      open({ stopWhenGone: true });
+      settle(['a'], T0, 'f1'); // waits
+      expect(store.keys('sw')[0].status).toBe('waiting');
+      expect(settle([], T0 + 10 * 60_000, 'f2')).toEqual({
+        outcome: 'nothing',
+        note: 'nothing left to wait for',
+      });
+      expect(store.keys('sw')[0].status).toBe('gone');
+      expect(store.get('sw')).toMatchObject({
+        state: 'stopped',
+        stateReason: 'Nothing left to wait for',
+      });
+      expect(store.pendingFirings()).toEqual([]);
+    });
+
+    it('without the flag it stays active', () => {
+      open({});
+      settle(['a'], T0);
+      expect(settle([], T0 + 10 * 60_000)).toEqual({
+        outcome: 'nothing',
+        note: 'nothing new',
+      });
+      expect(store.get('sw')?.state).toBe('active');
+    });
+
+    it('an old key going gone while a new key starts waiting keeps it active', () => {
+      open({ stopWhenGone: true });
+      settle(['a'], T0);
+      expect(settle(['b'], T0 + 10 * 60_000)).toEqual({
+        outcome: 'nothing',
+        note: 'waiting on 1 item',
+      });
+      expect(store.get('sw')?.state).toBe('active');
+    });
+
+    it('a first pass that returns no rows keeps it active', () => {
+      open({ stopWhenGone: true });
+      expect(settle([], T0).outcome).toBe('nothing');
+      expect(store.get('sw')?.state).toBe('active');
+    });
+
+    it('an unavailable pass keeps it active even with a gone key behind it', () => {
+      open({ stopWhenGone: true });
+      settle(['a'], T0);
+      expect(
+        ops.settle({
+          lookoutId: 'sw',
+          version: 1,
+          result: { kind: 'unavailable', note: 'mail has not synced' },
+          now: T0 + 10 * 60_000,
+        }),
+      ).toEqual({ outcome: 'unavailable', note: 'mail has not synced' });
+      expect(store.get('sw')?.state).toBe('active');
+    });
+
+    it('a pass that fires does not stop it for this reason', () => {
+      open({ stopWhenGone: true, stopAfterFirstFiring: false });
+      settle(['a'], T0);
+      expect(settle(['a'], T0 + WAIT * 60_000, 'f1').outcome).toBe('fired');
+      expect(store.get('sw')?.state).toBe('active');
+    });
+  });
 });

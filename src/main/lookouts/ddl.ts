@@ -58,6 +58,7 @@ export const LOOKOUTS_DDL = `
     next_run_at INTEGER,
     last_check_at INTEGER,
     last_result TEXT,
+    last_outcome TEXT,
     errors INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS lookout_runs (
