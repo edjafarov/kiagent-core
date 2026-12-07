@@ -50,6 +50,7 @@ import {
   validateAttentionActRequest,
   validateAttentionListRequest,
 } from './attention/ipc-request';
+import { lookoutsInvokeHandlers } from './lookouts/ipc';
 import { createTrustedRendererPredicate, guardIpcHandler } from './ipc-sender';
 import { createUpdater } from './updater/updater';
 import { createUpdaterLogger } from './updater/logger';
@@ -473,6 +474,8 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
     outbound,
     calendarOut,
     attention,
+    coreOps,
+    headsUpLimits,
     refreshWaiting,
     mcp,
     activity,
@@ -814,6 +817,11 @@ export function registerIpc(h: RuntimeHandles, updater: UpdaterManager): void {
       },
     }),
     ...calendarOutInvokeHandlers({ service: calendarOut, store: p.store }),
+    ...lookoutsInvokeHandlers({
+      coreOps,
+      prefs: p.prefs,
+      limits: headsUpLimits,
+    }),
   };
 
   // Multi-device sync (step 3): on a follower the writing channels run on the

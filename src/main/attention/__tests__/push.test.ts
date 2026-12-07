@@ -29,4 +29,17 @@ describe('wireAttentionPush', () => {
 
     expect(broadcast).not.toHaveBeenCalled();
   });
+
+  it('the lookouts push coalesces on its own channel', () => {
+    jest.useFakeTimers();
+    const broadcast = jest.fn();
+    const push = wireAttentionPush(broadcast, 'push:lookouts-changed');
+
+    push.hint();
+    push.hint();
+    jest.advanceTimersByTime(50);
+
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(broadcast).toHaveBeenCalledWith('push:lookouts-changed', undefined);
+  });
 });

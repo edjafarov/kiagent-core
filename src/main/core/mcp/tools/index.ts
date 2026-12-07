@@ -83,6 +83,7 @@ import {
   notifyMeDescription,
   notifyMeInputSchema,
 } from './notify-me';
+import { makeLookoutTools } from './lookouts';
 import {
   makeScheduleDraftsTool,
   scheduleDraftsDescription,
@@ -277,6 +278,7 @@ export function buildBuiltinTools({
             tier: 'standard' as const,
             call: makeNotifyMeTool({ coreOps }),
           },
+          ...makeLookoutTools({ coreOps }),
         ]
       : []),
   ];

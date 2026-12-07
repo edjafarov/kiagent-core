@@ -20,39 +20,12 @@ import type { LookoutStoreClient } from './store-client';
 import type {
   Lookout,
   LookoutDefinition,
-  LookoutFiring,
-  LookoutItem,
-  LookoutVersion,
+  LookoutDetail,
+  PreviewInput,
+  PreviewResult,
 } from './types';
 
-export type PreviewInput = { request: string; name?: string } & (
-  | { recipe: string; params: Record<string, unknown> }
-  | { definition: unknown }
-);
-
-export interface PreviewResult {
-  problems: string[];
-  draftId?: string;
-  name?: string;
-  description?: string;
-  egress?: string[];
-  sample?:
-    | {
-        count: number;
-        items: LookoutItem[];
-        note: 'these already exist and will not be told' | 'these will be told';
-      }
-    | { unavailable: string };
-}
-
-export interface LookoutDetail {
-  lookout: Lookout;
-  version: LookoutVersion | null;
-  firings: LookoutFiring[];
-  check:
-    | { lastAt: number | null; result: string | null; nextAt: number | null }
-    | { onDevice: string };
-}
+export type { LookoutDetail, PreviewInput, PreviewResult };
 
 export interface LookoutsService {
   catalog(): ReturnType<BlockRegistry['catalog']>;

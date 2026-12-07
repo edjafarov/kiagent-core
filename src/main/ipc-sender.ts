@@ -4,6 +4,16 @@ import { pathToFileURL } from 'node:url';
 export const SENDER_VALIDATED_CHANNELS = new Set([
   'attention:list',
   'attention:act',
+  // A lookout watches the person's memory and tells them; the mute list
+  // decides which AI apps may notify. Only the app's own renderer.
+  'lookouts:catalog',
+  'lookouts:list',
+  'lookouts:get',
+  'lookouts:preview',
+  'lookouts:create',
+  'lookouts:manage',
+  'headsup:clients',
+  'headsup:mute',
   'logs:report-error',
   // B1 backstop only: `ext:invoke` is registered in main.ts through
   // `createExtInvokeHandler` directly, NOT through `guardIpcHandler`, so

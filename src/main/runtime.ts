@@ -291,6 +291,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
   let extensionsPlatform: ExtensionPlatform | null = null;
   let attentionService: AttentionService | null = null;
   let attentionPush: ReturnType<typeof wireAttentionPush> | null = null;
+  let lookoutsPush: ReturnType<typeof wireAttentionPush> | null = null;
   /** The renderer's app-state projection, once started (a follower's applied
    *  deltas read it again). */
   let appProjection: ProjectionHandle | null = null;
@@ -336,6 +337,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       extensionsPlatform,
       closeSharedFolders,
       attentionPush,
+      lookoutsPush,
       attentionService,
       platform,
     };
@@ -348,6 +350,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
     extensionsPlatform = null;
     closeSharedFolders = null;
     attentionPush = null;
+    lookoutsPush = null;
     attentionService = null;
     platform = null;
     held.stopActivityWatch?.();
@@ -371,6 +374,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       }),
     ]);
     held.attentionPush?.dispose();
+    held.lookoutsPush?.dispose();
     await held.attentionService?.dispose().catch(() => {});
     await held.platform?.shutdown().catch(() => {});
   };
@@ -440,7 +444,10 @@ export function createRuntime(host: RuntimeHost): Runtime {
     attentionPush = wireAttentionPush(broadcast);
     // A follower's pages read again when a delta from the leader lands.
     wireSyncAppliedPush(p.sync, {
-      attentionHint: () => attentionPush?.hint(),
+      attentionHint: () => {
+        attentionPush?.hint();
+        lookoutsPush?.hint();
+      },
       broadcast,
       reproject: () => appProjection?.reinit(),
     });
@@ -932,6 +939,9 @@ export function createRuntime(host: RuntimeHost): Runtime {
       log: (message) => p.logSink.log('lookouts', 'warn', message),
     });
     registerLookoutOps(coreOps, lookouts);
+    const pushLookouts = wireAttentionPush(broadcast, 'push:lookouts-changed');
+    lookoutsPush = pushLookouts;
+    lookouts.onChanged(pushLookouts.hint);
     const lookoutRunner = createLookoutRunner({
       store: lookoutStore,
       evaluator: createEvaluator({

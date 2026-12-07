@@ -11,6 +11,9 @@ export interface AttentionPush {
 /** Coalesces attention invalidation hints using outbox's leading-edge window. */
 export function wireAttentionPush(
   broadcast: <C extends PushChannel>(channel: C, payload: Pushes[C]) => void,
+  channel:
+    | 'push:attention-changed'
+    | 'push:lookouts-changed' = 'push:attention-changed',
 ): AttentionPush {
   let pending: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -19,7 +22,7 @@ export function wireAttentionPush(
       if (disposed || pending) return;
       pending = setTimeout(() => {
         pending = null;
-        if (!disposed) broadcast('push:attention-changed', undefined);
+        if (!disposed) broadcast(channel, undefined);
       }, COALESCE_MS);
     },
     dispose() {

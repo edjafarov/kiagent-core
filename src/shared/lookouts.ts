@@ -1,0 +1,109 @@
+import type {
+  LookoutBlockDecl,
+  LookoutItem,
+  LookoutRecipeDecl,
+} from './lookout-blocks';
+
+export type { LookoutItem };
+
+export type LookoutState =
+  | 'active'
+  | 'paused'
+  | 'stopped'
+  | 'broken'
+  | 'expired';
+
+export interface LookoutDefinition {
+  source: { block: string; params: Record<string, unknown> };
+  when: {
+    fire: 'once';
+    baseline: 'ignore_existing' | 'include_existing';
+    waitMin?: number;
+    everyMin: number;
+    stopAfterFirstFiring?: boolean;
+  };
+  steps: [];
+  endings: [];
+  tell: { notify: 'push' | 'quiet'; cooldownMin?: number; capPerDay: number };
+}
+
+export interface Lookout {
+  id: string;
+  name: string;
+  request: string;
+  state: LookoutState;
+  stateReason: string | null;
+  endAt: number | null;
+  createdBy: { client: string | null; transport: string };
+  activeVersion: number | null;
+  createdAt: number;
+  deletedAt: number | null;
+}
+
+export interface LookoutVersion {
+  lookoutId: string;
+  version: number;
+  createdAt: number;
+  definition: LookoutDefinition;
+  description: string;
+  blocks: { id: string; owner: string; title: string }[];
+  egress: string[];
+}
+
+export interface LookoutFiring {
+  id: string;
+  lookoutId: string;
+  version: number;
+  at: number;
+  status: 'pending' | 'told' | 'skipped';
+  told: 'push' | 'quiet';
+  items: LookoutItem[];
+  title: string;
+  body: string | null;
+  attentionId: string | null;
+  note: string | null;
+}
+
+export type KeyStatus = 'baseline' | 'waiting' | 'fired' | 'gone';
+
+/** What the renderer and the AI tools send and read; the main process
+ *  re-exports these from lookouts/service.ts. */
+export type PreviewInput = { request: string; name?: string } & (
+  | { recipe: string; params: Record<string, unknown> }
+  | { definition: unknown }
+);
+
+export interface PreviewResult {
+  problems: string[];
+  draftId?: string;
+  name?: string;
+  description?: string;
+  egress?: string[];
+  sample?:
+    | {
+        count: number;
+        items: LookoutItem[];
+        note: 'these already exist and will not be told' | 'these will be told';
+      }
+    | { unavailable: string };
+}
+
+export interface LookoutDetail {
+  lookout: Lookout;
+  version: LookoutVersion | null;
+  firings: LookoutFiring[];
+  check:
+    | { lastAt: number | null; result: string | null; nextAt: number | null }
+    | { onDevice: string };
+}
+
+export type LookoutListEntry = Lookout & {
+  description: string;
+  lastResult: string | null;
+  lastToldAt: number | null;
+};
+
+export interface LookoutCatalog {
+  blocks: (LookoutBlockDecl & { owner: string })[];
+  recipes: (LookoutRecipeDecl & { owner: string })[];
+}

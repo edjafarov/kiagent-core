@@ -140,6 +140,21 @@ describe('core operations over the stdio transport', () => {
     });
   });
 
+  it('a lookout tool over stdio runs its operation in the app, as the stdio client', async () => {
+    coreOps.handle('lookouts.catalog', async () => ({
+      blocks: [{ id: 'core/query' }],
+      recipes: [],
+    }));
+    const tool = buildBuiltinTools({
+      query: {} as Query,
+      coreOps: createCoreOpsProxy(undefined, [handle.port as number]),
+    }).find((t) => t.name === 'lookout_catalog');
+    if (!tool) throw new Error('lookout_catalog is not offered over stdio');
+    await expect(
+      runWithClient('Claude Desktop', () => tool.call({})),
+    ).resolves.toMatchObject({ blocks: [{ id: 'core/query' }], recipes: [] });
+  });
+
   it('a refusal from the app reaches the stdio caller as the same sentence', async () => {
     await expect(
       runWithClient('Claude Desktop', () =>

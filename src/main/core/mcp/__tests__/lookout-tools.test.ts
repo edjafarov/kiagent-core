@@ -1,0 +1,276 @@
+/** @jest-environment node */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import Database from 'better-sqlite3';
+
+import type { McpTool, Query } from '@shared/contracts';
+
+import { createHeadsUp } from '../../../attention/heads-up';
+import { createAttentionService } from '../../../attention/service';
+import { openDb, type AppDb } from '../../../db/app-db';
+import { createQueryBlock } from '../../../lookouts/blocks/query';
+import { registerLookoutOps } from '../../../lookouts/ops';
+import { createBlockRegistry } from '../../../lookouts/registry';
+import {
+  createLookoutsService,
+  type LookoutsService,
+} from '../../../lookouts/service';
+import { createLookoutStoreClient } from '../../../lookouts/store-client';
+import { createCoreOps, type CoreOps } from '../../ops';
+import { migrate } from '../../store/schema';
+import { buildBuiltinTools } from '../tools';
+import { collectOverviews } from '../tools/digital-memory-info';
+import { runWithClient, runWithTransport } from '../transport-context';
+
+const T0 = Date.parse('2026-12-07T08:00:00.000Z');
+
+describe('lookout tools', () => {
+  let dir: string;
+  let appDb: AppDb;
+  let db: Database.Database;
+  let service: LookoutsService;
+  let ops: CoreOps;
+  let tools: McpTool[];
+  let attention: ReturnType<typeof createAttentionService>;
+  let now: number;
+
+  const tool = (name: string, t: McpTool[] = tools): McpTool => {
+    const found = t.find((x) => x.name === name);
+    if (!found) throw new Error(`${name} is not offered`);
+    return found;
+  };
+  const callAs = (
+    client: string | null,
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<unknown> =>
+    runWithTransport('remote', () =>
+      runWithClient(client, () => tool(name).call(args)),
+    );
+
+  const preview = async (): Promise<string> => {
+    const r = (await callAs('Claude Desktop', 'preview_lookout', {
+      request: 'tell me when the landlord answers',
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+    })) as { problems: string[]; draft_id: string };
+    expect(r.problems).toEqual([]);
+    return r.draft_id;
+  };
+
+  beforeEach(async () => {
+    now = T0;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lookout-tools-'));
+    appDb = await openDb(path.join(dir, 'attention.db'));
+    attention = createAttentionService({
+      db: appDb,
+      onChanged: jest.fn(),
+      policy: { views: ['lookouts'], paramKeys: ['lookoutId', 'firingId'] },
+    });
+    db = new Database(':memory:');
+    migrate(db);
+    const blocks = createBlockRegistry();
+    const query = createQueryBlock({
+      exec: async () => {
+        throw new Error('not used here');
+      },
+      freshness: async () => null,
+    });
+    blocks.registerCore(query.decl, (input) => query.poll(input));
+    blocks.registerCore(
+      {
+        id: 'core/test',
+        role: 'source',
+        title: 'Test source',
+        description: 'A source the test controls',
+        params: {
+          type: 'object',
+          properties: { q: { type: 'string' } },
+          required: ['q'],
+        },
+        summary: 'Watches {{q}}',
+        egress: null,
+        cost: 'cheap',
+        minEveryMin: 5,
+      },
+      async () => ({ status: 'ok', items: [{ key: 'a', data: {} }] }),
+    );
+    blocks.setExtension(
+      'ext',
+      { title: 'Example', hasNet: false },
+      [],
+      [
+        {
+          id: 'ext/watch',
+          title: 'Watch a thing',
+          description: 'Watches a thing',
+          params: {
+            type: 'object',
+            properties: { q: { type: 'string' } },
+            required: ['q'],
+          },
+          definition: {
+            source: { block: 'core/test', params: { q: '{{q}}' } },
+            when: { fire: 'once', baseline: 'include_existing', everyMin: 30 },
+            steps: [],
+            endings: [],
+            tell: { notify: 'quiet', capPerDay: 3 },
+          },
+        },
+      ],
+      async () => ({}),
+    );
+    service = createLookoutsService({
+      store: createLookoutStoreClient({ _conn: db }, { now: () => now }),
+      blocks,
+      headsUp: createHeadsUp({
+        attention,
+        showDesktop: jest.fn(),
+        emit: () => undefined,
+        now: () => now,
+      }),
+      attention,
+      now: () => now,
+      checksOn: () => null,
+    });
+    ops = createCoreOps({
+      readOnly: () => false,
+      forward: async () => {
+        throw new Error('the leader never forwards');
+      },
+      masterName: () => null,
+    });
+    registerLookoutOps(ops, service);
+    tools = buildBuiltinTools({ query: {} as Query, coreOps: ops });
+  });
+
+  afterEach(async () => {
+    await service.stop();
+    await attention.dispose();
+    await appDb.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('lookout_catalog lists core/query and appears under digital_memory_info "more"', async () => {
+    const answer = (await callAs(null, 'lookout_catalog')) as {
+      blocks: { id: string }[];
+      recipes: { id: string }[];
+      limits: unknown;
+      how: string;
+    };
+    expect(answer.blocks.map((b) => b.id)).toEqual(['core/query', 'core/test']);
+    expect(answer.recipes.map((r) => r.id)).toEqual(['ext/watch']);
+    expect(answer.limits).toEqual({ maxLive: 20 });
+    expect(answer.how.match(/[.!?](\s|$)/g)).toHaveLength(3);
+    expect(answer.how).toMatch(/preview_lookout first/);
+
+    const more = await collectOverviews(tools);
+    expect(Object.keys(more)).toEqual(['lookout_catalog']);
+  });
+
+  it('preview then create through the tools makes an active lookout created by that client', async () => {
+    const draftId = await preview();
+    const made = (await callAs('Claude Desktop', 'create_lookout', {
+      draft_id: draftId,
+    })) as { id: string; state: string; createdBy: unknown };
+    expect(made).toMatchObject({
+      id: draftId,
+      state: 'active',
+      createdBy: { client: 'Claude Desktop', transport: 'remote' },
+    });
+    const listed = (await callAs(null, 'list_lookouts')) as {
+      lookouts: { id: string }[];
+    };
+    expect(listed.lookouts.map((l) => l.id)).toEqual([draftId]);
+  });
+
+  it('list_lookouts with an id returns the request, description, firings and last check', async () => {
+    const id = await preview();
+    await callAs('Claude Desktop', 'create_lookout', { draft_id: id });
+    const one = (await callAs(null, 'list_lookouts', { id })) as {
+      lookout: { request: string };
+      description: string;
+      firings: unknown[];
+      check: unknown;
+    };
+    expect(one.lookout.request).toBe('tell me when the landlord answers');
+    expect(one.description).toBe(
+      'Watches rent. Checks every 30 minutes. Tells you once, quietly on Home.',
+    );
+    expect(one.firings).toEqual([]);
+    expect(one.check).toEqual({ lastAt: null, result: null, nextAt: null });
+  });
+
+  it('list_lookouts on a device that does not check says where it is checked, in words', async () => {
+    const id = await preview();
+    await callAs('Claude Desktop', 'create_lookout', { draft_id: id });
+    const follower = createCoreOps({
+      readOnly: () => true,
+      forward: async () => {
+        throw new Error('list and get never forward');
+      },
+      masterName: () => 'Desktop',
+    });
+    registerLookoutOps(
+      follower,
+      createLookoutsService({
+        store: createLookoutStoreClient({ _conn: db }, { now: () => now }),
+        blocks: createBlockRegistry(),
+        headsUp: createHeadsUp({
+          attention,
+          showDesktop: jest.fn(),
+          emit: () => undefined,
+          now: () => now,
+        }),
+        attention,
+        now: () => now,
+        checksOn: () => 'Desktop',
+      }),
+    );
+    const onFollower = buildBuiltinTools({
+      query: {} as Query,
+      coreOps: follower,
+    });
+    const one = (await tool('list_lookouts', onFollower).call({ id })) as {
+      check: unknown;
+      checked: string;
+    };
+    expect(one.check).toEqual({ onDevice: 'Desktop' });
+    expect(one.checked).toBe('Checked on Desktop.');
+  });
+
+  it('list_lookouts for an unknown id says so', async () => {
+    await expect(callAs(null, 'list_lookouts', { id: 'nope' })).rejects.toThrow(
+      'There is no such lookout.',
+    );
+  });
+
+  it('manage_lookout pauses and resumes', async () => {
+    const id = await preview();
+    await callAs('Claude Desktop', 'create_lookout', { draft_id: id });
+    await expect(
+      callAs(null, 'manage_lookout', { id, action: 'pause' }),
+    ).resolves.toMatchObject({ id, state: 'paused' });
+    await expect(
+      callAs(null, 'manage_lookout', { id, action: 'resume' }),
+    ).resolves.toMatchObject({ id, state: 'active' });
+  });
+
+  it('manage_lookout with an unknown action is refused in words', async () => {
+    await expect(
+      callAs(null, 'manage_lookout', { id: 'x', action: 'explode' }),
+    ).rejects.toThrow('The action must be pause, resume, stop or delete.');
+  });
+
+  it('create_lookout with an expired or unknown draft is refused in a sentence', async () => {
+    await expect(
+      callAs(null, 'create_lookout', { draft_id: 'gone' }),
+    ).rejects.toThrow('This preview has expired. Preview it again.');
+    await expect(
+      callAs(null, 'create_lookout', { draft_id: 42 }),
+    ).rejects.toThrow('The draft_id must be the id you were given.');
+  });
+});

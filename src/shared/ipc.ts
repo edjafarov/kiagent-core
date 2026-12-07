@@ -28,6 +28,14 @@ import type {
   UiContribution,
 } from './contracts';
 import type { AttentionItemWire } from './attention';
+import type {
+  Lookout,
+  LookoutCatalog,
+  LookoutDetail,
+  LookoutListEntry,
+  PreviewInput,
+  PreviewResult,
+} from './lookouts';
 import {
   PRODUCT_INVOKE_CHANNELS,
   PRODUCT_PUSH_CHANNELS,
@@ -603,6 +611,23 @@ export interface Invokes extends ProductInvokes {
     res: void;
   };
 
+  'lookouts:catalog': { req: void; res: LookoutCatalog };
+  'lookouts:list': { req: void; res: LookoutListEntry[] };
+  'lookouts:get': { req: { id: string }; res: LookoutDetail | null };
+  'lookouts:preview': { req: PreviewInput; res: PreviewResult };
+  'lookouts:create': { req: { draftId: string }; res: Lookout };
+  'lookouts:manage': {
+    req: { id: string; action: 'pause' | 'resume' | 'stop' | 'delete' };
+    res: Lookout;
+  };
+  /** AI apps that asked to tell the person something (`notify_me`) since the
+   *  app started, plus every muted name. */
+  'headsup:clients': {
+    req: void;
+    res: { clients: { name: string; lastAt: number; muted: boolean }[] };
+  };
+  'headsup:mute': { req: { client: string; muted: boolean }; res: void };
+
   'prefs:get': { req: void; res: AppPrefs };
   'prefs:patch': { req: Partial<AppPrefs>; res: AppPrefs };
 
@@ -895,6 +920,9 @@ export interface Pushes extends ProductPushes {
    *  never a statement that a specific row changed. */
   'push:outbox-changed': void;
   'push:attention-changed': void;
+  /** Lookouts may have changed (made, managed, fired). Coalesced to one
+   *  broadcast per 50 ms; no payload: re-read `lookouts:list`. */
+  'push:lookouts-changed': void;
   /** Event drafts may have changed (calendar spec §5.6). Coalesced to one
    *  broadcast per 50 ms; no payload — re-read `calendar-out:list` and
    *  `outbox:pending-count`. */
@@ -978,6 +1006,14 @@ const INVOKE_CHANNEL_MAP = {
   'docs:children': 0,
   'attention:list': 0,
   'attention:act': 0,
+  'lookouts:catalog': 0,
+  'lookouts:list': 0,
+  'lookouts:get': 0,
+  'lookouts:preview': 0,
+  'lookouts:create': 0,
+  'lookouts:manage': 0,
+  'headsup:clients': 0,
+  'headsup:mute': 0,
   'prefs:get': 0,
   'prefs:patch': 0,
   'identity:get': 0,
@@ -1057,6 +1093,7 @@ const PUSH_CHANNEL_MAP = {
   'push:update-state': 0,
   'push:outbox-changed': 0,
   'push:attention-changed': 0,
+  'push:lookouts-changed': 0,
   'push:calendar-out-changed': 0,
   'push:install-link': 0,
   'ext:push': 0,
