@@ -168,15 +168,35 @@ function validateAnswer(a: unknown): SourcePollResult | string {
 
 const DANGEROUS = ['__proto__', 'constructor', 'prototype'];
 
+const ONLY_SOURCES = 'only source blocks can be contributed in this version';
+
+/** Non-empty text of at most `max` characters (code points), or the reason. */
+function textProblem(v: unknown, name: string, max: number): string | null {
+  return typeof v === 'string' && v !== '' && Array.from(v).length <= max
+    ? null
+    : `${name} must be 1 to ${max} characters`;
+}
+
 function recipeProblem(decl: LookoutRecipeDecl): string | null {
   const declared = Object.keys(decl.params.properties);
+  const required = decl.params.required ?? [];
   let problem: string | null = null;
+  // Steps and endings are not contributed in this version.
+  const given = decl.definition;
+  if (
+    isObj(given) &&
+    ['steps', 'endings'].some((k) => Array.isArray(given[k]) && given[k].length)
+  ) {
+    return ONLY_SOURCES;
+  }
   const walk = (v: unknown): void => {
     if (problem) return;
     if (typeof v === 'string') {
       const m = /^\{\{([A-Za-z0-9_]+)\}\}$/.exec(v);
       if (m && !declared.includes(m[1])) {
         problem = `recipe ${decl.id} uses {{${m[1]}}}, which is not one of its parameters`;
+      } else if (m && !required.includes(m[1])) {
+        problem = `recipe references optional parameter "${m[1]}"`;
       }
     } else if (Array.isArray(v)) {
       v.forEach(walk);
@@ -287,15 +307,22 @@ export function createBlockRegistry(
         seen.add(decl.id);
         const why =
           idProblem(decl.id, extensionId) ??
-          (decl.role !== 'source'
-            ? 'only source blocks are supported'
-            : null) ??
+          (decl.role !== 'source' ? ONLY_SOURCES : null) ??
           (decl.effect !== undefined &&
           decl.effect !== 'private' &&
           decl.effect !== 'draft'
             ? 'effect must be private or draft'
             : null) ??
           checkSchema(decl.params) ??
+          textProblem(decl.title, 'title', 80) ??
+          textProblem(decl.description, 'description', 1000) ??
+          textProblem(decl.summary, 'summary', 200) ??
+          (decl.cost !== 'cheap' && decl.cost !== 'model'
+            ? 'cost must be cheap or model'
+            : null) ??
+          (decl.egress !== null && typeof decl.egress !== 'string'
+            ? 'egress must be text or null'
+            : null) ??
           (owner.hasNet && decl.egress === null
             ? 'an extension with network access must say what leaves the device (egress)'
             : null);
@@ -327,6 +354,8 @@ export function createBlockRegistry(
           dup ??
           idProblem(decl.id, extensionId) ??
           checkSchema(decl.params) ??
+          textProblem(decl.title, 'title', 80) ??
+          textProblem(decl.description, 'description', 1000) ??
           recipeProblem(decl);
         if (why) {
           refused.push({ name: decl.id, why });

@@ -187,7 +187,7 @@ describe('registration sanity', () => {
       id,
       title: 't',
       description: 'd',
-      params,
+      params: { ...params, required: ['q'] },
       definition,
     });
     const { refused } = r.setExtension(
@@ -214,6 +214,151 @@ describe('registration sanity', () => {
       {
         name: 'ext/c',
         why: 'recipe ext/c uses the key "constructor", which is not allowed',
+      },
+    ]);
+  });
+});
+
+describe('what an extension may contribute', () => {
+  const ext = { title: 'E', hasNet: false };
+  const reasons = (
+    blocks: LookoutBlockDecl[],
+    recipes: LookoutRecipeDecl[] = [],
+  ) => {
+    const r = createBlockRegistry();
+    const { refused } = r.setExtension('ext', ext, blocks, recipes, noCall);
+    return { r, refused };
+  };
+  const recipe = (
+    definition: unknown,
+    over: Partial<LookoutRecipeDecl> = {},
+  ): LookoutRecipeDecl => ({
+    id: 'ext/r',
+    title: 't',
+    description: 'd',
+    params: { ...params, required: ['q'] },
+    definition,
+    ...over,
+  });
+
+  it('a block that is not a source is refused with the one sentence', () => {
+    const { refused } = reasons([
+      decl('ext/step', { role: 'step' }),
+      decl('ext/end', { role: 'ending' }),
+    ]);
+    expect(refused).toEqual([
+      {
+        name: 'ext/step',
+        why: 'only source blocks can be contributed in this version',
+      },
+      {
+        name: 'ext/end',
+        why: 'only source blocks can be contributed in this version',
+      },
+    ]);
+  });
+
+  it('core can still register what it likes: the rule is for extensions', () => {
+    const r = createBlockRegistry();
+    r.registerCore(decl('core/x'), async () => ({ status: 'ok', items: [] }));
+    expect(r.block('core/x')).not.toBeNull();
+  });
+
+  it('a recipe with steps or endings is refused the same way', () => {
+    const base = {
+      source: { block: 'ext/a', params: {} },
+      when: { fire: 'once', baseline: 'ignore_existing', everyMin: 15 },
+      tell: { notify: 'push', capPerDay: 1 },
+    };
+    const { refused, r } = reasons(
+      [],
+      [
+        recipe(
+          { ...base, steps: [{ block: 'x' }], endings: [] },
+          { id: 'ext/s' },
+        ),
+        recipe(
+          { ...base, steps: [], endings: [{ block: 'x' }] },
+          { id: 'ext/e' },
+        ),
+        recipe({ ...base, steps: [], endings: [] }, { id: 'ext/fine' }),
+      ],
+    );
+    expect(refused).toEqual([
+      {
+        name: 'ext/s',
+        why: 'only source blocks can be contributed in this version',
+      },
+      {
+        name: 'ext/e',
+        why: 'only source blocks can be contributed in this version',
+      },
+    ]);
+    expect(r.recipe('ext/fine')).not.toBeNull();
+  });
+
+  it.each([
+    ['title', { title: '' }, /title must be 1 to 80 characters/],
+    ['title', { title: 'x'.repeat(81) }, /title must be 1 to 80 characters/],
+    ['title', { title: 7 as never }, /title must be 1 to 80 characters/],
+    [
+      'description',
+      { description: '' },
+      /description must be 1 to 1000 characters/,
+    ],
+    [
+      'description',
+      { description: 'x'.repeat(1001) },
+      /description must be 1 to 1000 characters/,
+    ],
+    [
+      'summary',
+      { summary: undefined as never },
+      /summary must be 1 to 200 characters/,
+    ],
+    [
+      'summary',
+      { summary: 'x'.repeat(201) },
+      /summary must be 1 to 200 characters/,
+    ],
+    ['cost', { cost: 'free' as never }, /cost must be cheap or model/],
+    ['egress', { egress: 5 as never }, /egress must be text or null/],
+  ])('a block with a bad %s is refused at registration', (_n, over, why) => {
+    const { refused, r } = reasons([decl('ext/a', over)]);
+    expect(refused).toHaveLength(1);
+    expect(refused[0].why).toMatch(why);
+    expect(r.block('ext/a')).toBeNull();
+  });
+
+  it('counts characters, not UTF-16 units, for the caps', () => {
+    const { refused } = reasons([
+      decl('ext/a', { title: '😀'.repeat(80), summary: '😀'.repeat(200) }),
+    ]);
+    expect(refused).toEqual([]);
+  });
+
+  it('a block without a summary never reaches describeLookout', () => {
+    const { r, refused } = reasons([
+      decl('ext/nosum', { summary: undefined as never }),
+    ]);
+    expect(refused).toHaveLength(1);
+    const d = def();
+    d.source.block = 'ext/nosum';
+    expect(() => describeLookout(d, r)).not.toThrow();
+  });
+
+  it('a recipe that fills a parameter that is not required is refused', () => {
+    const { refused } = reasons(
+      [],
+      [
+        recipe({ x: '{{q}}' }, { id: 'ext/opt', params }),
+        recipe({ x: '{{q}}' }, { id: 'ext/req' }),
+      ],
+    );
+    expect(refused).toEqual([
+      {
+        name: 'ext/opt',
+        why: 'recipe references optional parameter "q"',
       },
     ]);
   });
