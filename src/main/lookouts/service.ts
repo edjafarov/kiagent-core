@@ -143,6 +143,9 @@ function shapeProblems(raw: unknown): string[] {
     ) {
       out.push('when.stopWhenGone must be true or false.');
     }
+    if (when.stopWhenGone === true && when.waitMin === undefined) {
+      out.push('stopWhenGone needs a wait (waitMin).');
+    }
   }
   for (const part of ['steps', 'endings'] as const) {
     const v = raw[part];

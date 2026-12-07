@@ -201,6 +201,61 @@ describe('pass operations', () => {
       expect(store.get('sw')?.state).toBe('active');
     });
 
+    it('baseline-only keys never trigger it: ignore_existing + wait stays active, a later new row waits and then goes gone', () => {
+      open({ stopWhenGone: true, baseline: 'ignore_existing' });
+      settle(['old1', 'old2'], T0);
+      expect(store.keys('sw').map((k) => k.status)).toEqual([
+        'baseline',
+        'baseline',
+      ]);
+      expect(store.get('sw')?.state).toBe('active');
+      settle(['old1', 'old2'], T0 + 10 * 60_000);
+      expect(store.get('sw')?.state).toBe('active');
+      settle(['old1', 'old2', 'new'], T0 + 20 * 60_000); // new waits
+      expect(store.get('sw')?.state).toBe('active');
+      expect(settle(['old1', 'old2'], T0 + 30 * 60_000)).toEqual({
+        outcome: 'nothing',
+        note: 'nothing left to wait for',
+      });
+      expect(store.get('sw')).toMatchObject({
+        state: 'stopped',
+        stateReason: 'Nothing left to wait for',
+      });
+    });
+
+    it('a fired key never triggers it, whether the row stays or goes', () => {
+      open({ stopWhenGone: true, stopAfterFirstFiring: false });
+      settle(['a'], T0);
+      expect(settle(['a'], T0 + WAIT * 60_000, 'f1').outcome).toBe('fired');
+      expect(settle(['a'], T0 + 70 * 60_000).note).toBe('nothing new');
+      expect(settle([], T0 + 80 * 60_000).note).toBe('nothing new');
+      expect(store.get('sw')?.state).toBe('active');
+    });
+
+    it('without stopWhenGone a firing pass that leaves nothing waiting stops with the fired reason', () => {
+      open({});
+      settle(['a'], T0);
+      expect(settle(['a'], T0 + WAIT * 60_000, 'f1').outcome).toBe('fired');
+      expect(ops.finish({ firingId: 'f1', status: 'told', now: T0 })).toEqual({
+        stopped: true,
+      });
+      expect(store.get('sw')).toMatchObject({
+        state: 'stopped',
+        stateReason: 'Told you once, then stopped',
+      });
+    });
+
+    it('with stopWhenGone, a firing pass stopped by finish keeps the fired reason', () => {
+      open({ stopWhenGone: true });
+      settle(['a'], T0);
+      expect(settle(['a'], T0 + WAIT * 60_000, 'f1').outcome).toBe('fired');
+      ops.finish({ firingId: 'f1', status: 'told', now: T0 });
+      expect(store.get('sw')).toMatchObject({
+        state: 'stopped',
+        stateReason: 'Told you once, then stopped',
+      });
+    });
+
     it('a pass that fires does not stop it for this reason', () => {
       open({ stopWhenGone: true, stopAfterFirstFiring: false });
       settle(['a'], T0);

@@ -25,7 +25,8 @@ export interface LookoutDefinition {
     everyMin: number;
     stopAfterFirstFiring?: boolean;
     /** End the lookout once nothing is left to wait for: no key is waiting,
-     *  nothing fires, and at least one key has existed. */
+     *  nothing fires, and this pass moved a waiting key to gone. Needs
+     *  `waitMin`. */
     stopWhenGone?: boolean;
   };
   steps: [];

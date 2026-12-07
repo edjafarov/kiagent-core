@@ -204,7 +204,7 @@ describe('lookouts service', () => {
       const r = await service.preview(
         {
           request: 'r',
-          definition: definition({ when: { stopWhenGone: true } }),
+          definition: definition({ when: { stopWhenGone: true, waitMin: 60 } }),
         },
         ctx(AI),
       );
@@ -346,6 +346,11 @@ describe('lookouts service', () => {
         'a stopWhenGone that is not a boolean',
         definition({ when: { stopWhenGone: 'yes' as never } }),
         ['when.stopWhenGone must be true or false.'],
+      ],
+      [
+        'stopWhenGone without a wait',
+        definition({ when: { stopWhenGone: true } }),
+        ['stopWhenGone needs a wait (waitMin).'],
       ],
       [
         'a baseline that is neither choice',
