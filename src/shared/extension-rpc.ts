@@ -7,7 +7,9 @@
  * Direction of `call`: host-surface calls originate child→main (ns = a Cap,
  * 'base', or the 'auth'/'session' callback namespaces); source/tool/send/
  * draft/ui invocations originate main→child (ns 'source' | 'tool' | 'send' |
- * 'draft' | 'ui'). 'draft' (2.15.0): `method` is the source id, args[0] the
+ * 'draft' | 'ui' | 'lookout'). 'lookout' (2.26.0): `method` is the block name,
+ * args[0] the poll input (plain JSON), the reply the poll answer.
+ * 'draft' (2.15.0): `method` is the source id, args[0] the
  * DraftMirror op, the rest its arguments with the SenderContext last.
  * 'calendar' (2.16.0) has the same shape for a CalendarWriter: `method` is
  * the source id, args[0] the op ('listCalendars' | 'createEvent' |
@@ -31,8 +33,9 @@ import type {
 } from './contracts';
 import type { FileChange } from './plugin-files';
 import type { WireErrorCode } from './source-errors';
+import type { LookoutBlockDecl, LookoutRecipeDecl } from './lookout-blocks';
 
-export const PLATFORM_API_VERSION = '2.25.0';
+export const PLATFORM_API_VERSION = '2.26.0';
 
 /** One upstream item after mapping in the child. Keep document families
  *  together and keep a slot even for filtered or malformed items. */
@@ -97,6 +100,14 @@ export interface Contributions {
   /** Source ids this extension provides a CalendarWriter for (2.16.0).
    *  Optional on the wire: an older child never sends it. */
   calendarWriters?: string[];
+  /** Lookout source blocks by name, with the description each declared
+   *  (platform 2.26.0). The poll functions stay in the child. Optional on
+   *  the wire: an older child never sends it. */
+  lookoutBlocks?: Array<{ name: string; decl: Omit<LookoutBlockDecl, 'id'> }>;
+  lookoutRecipes?: Array<{
+    name: string;
+    decl: Omit<LookoutRecipeDecl, 'id'>;
+  }>;
 }
 
 export interface ExtensionBootstrap {
@@ -115,7 +126,7 @@ export type MainToChild =
   | {
       kind: 'call';
       id: number;
-      ns: 'source' | 'tool' | 'send' | 'draft' | 'calendar' | 'ui';
+      ns: 'source' | 'tool' | 'send' | 'draft' | 'calendar' | 'ui' | 'lookout';
       method: string;
       args: unknown[];
       deadline?: number;

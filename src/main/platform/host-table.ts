@@ -89,6 +89,10 @@ export const HOST_TABLE: Record<string, HostNamespace> = {
   },
   events: { cap: 'events', methods: null },
   attention: { cap: 'attention', methods: ['publish', 'resolve'] },
+  lookouts: {
+    cap: 'lookouts',
+    methods: ['catalog', 'preview', 'create', 'list', 'get', 'manage'],
+  },
   prefs: { cap: 'prefs', methods: ['get', 'set', 'watch', 'unwatch'] },
   secrets: { cap: 'secrets', methods: ['get', 'put', 'watch', 'unwatch'] },
   sync: { cap: 'sync', methods: [...SYNC_SURFACE_METHODS] },

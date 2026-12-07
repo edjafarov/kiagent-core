@@ -8,7 +8,7 @@ linked below. Dated specs/plans describe historical or proposed work; they
 are not a replacement for the shipped runtime.
 
 Reviewed against core **v0.138.0** (`83f18005`) on **2026-11-28**. Platform
-API: **2.25.0**. SDK package source: **1.14.0**. These are independent
+API: **2.26.0**. SDK package source: **1.14.0**. These are independent
 versions: a manifest's `engine` range is checked against the platform API, the
 SDK is whichever tarball you pinned, and the SDK's `package.json`
 `kiagentCore` field names the core release its contracts were generated from.
@@ -108,7 +108,7 @@ Two rules:
   README for the release flow).
 
 The platform's own API version is `PLATFORM_API_VERSION` in
-[`src/shared/extension-rpc.ts`](../src/shared/extension-rpc.ts) — **`2.25.0`** at
+[`src/shared/extension-rpc.ts`](../src/shared/extension-rpc.ts) — **`2.26.0`** at
 the time of writing. Your manifest's `engine` range is checked against it at
 install. 2.0.0 removed tolerance, not surface: manifests are parsed strictly
 (unknown keys reject instead of being silently stripped) and
@@ -143,6 +143,7 @@ runtime. Where the changelog and the contracts name a version:
 | 2.23.0 | `host.jobs`; the `power.parked` and `power.resumed` events |
 | 2.24.0 | `phase` and `steppedDown` in the sync status |
 | 2.25.0 | `sync.applied` carries `plugins` (each plugin's tables by logical name); `sync.retained(plugin, table)` |
+| 2.26.0 | `host.lookouts` (cap `lookouts`); `contributes.lookoutBlocks` and `lookoutRecipes`, returned from `activate()` as `lookoutBlocks` and `lookoutRecipes`; the `lookouts.fired` event (bundled extensions only) |
 
 A connector using the `db` capability must also publish a database descriptor
 and declare it in `manifest.json`; the actionable missing-descriptor error is:

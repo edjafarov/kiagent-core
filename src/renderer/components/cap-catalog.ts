@@ -76,6 +76,13 @@ export const CAP_CATALOG: Record<Cap, CapInfo> = {
     risk: 'normal',
     icon: 'info',
   },
+  lookouts: {
+    label: 'Set up lookouts for you',
+    description:
+      'Can set up, list, pause and stop lookouts: standing requests KIAgent checks on a schedule and tells you about once.',
+    risk: 'normal',
+    icon: 'info',
+  },
   prefs: {
     label: 'Keep its settings with you',
     description:

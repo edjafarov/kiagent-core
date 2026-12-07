@@ -1,0 +1,14 @@
+{
+  "id": "ext.lookout-net",
+  "name": "Lookout net fixture",
+  "version": "1.0.0",
+  "engine": "^2.0.0",
+  "entry": "index.js",
+  "caps": ["net"],
+  "contributes": {
+    "sources": [],
+    "tools": ["net.has-lookouts"],
+    "senders": [],
+    "lookoutBlocks": ["leaky", "tidy"]
+  }
+}

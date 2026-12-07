@@ -179,6 +179,14 @@ export function createExtensionHost(deps: HostDeps): {
     intent: SendIntent,
     ctx: SenderContext,
   ): Promise<SendResult>;
+  /** Asks one of the extension's lookout source blocks (2.26.0). `timeoutMs`
+   *  rides as the call's deadline: past it the call is cancelled in the child
+   *  and a late answer is dropped by the endpoint. */
+  callLookoutBlock(
+    name: string,
+    input: unknown,
+    options: { timeoutMs: number },
+  ): Promise<unknown>;
   /** A DraftMirror op on the child's sender for `sourceId` (2.15.0); the
    *  ctx rides last, as on the contract. */
   callDraft(
@@ -781,6 +789,13 @@ export function createExtensionHost(deps: HostDeps): {
     callUi(name, payload, options) {
       return callLive((inc) =>
         inc.endpoint.call('ui', name, [payload], options),
+      );
+    },
+    callLookoutBlock(name, input, options) {
+      return callLive((inc) =>
+        inc.endpoint.call('lookout', name, [input], {
+          timeoutMs: options.timeoutMs,
+        }),
       );
     },
     // Reachable only from the send pipeline, i.e. only past a confirmation

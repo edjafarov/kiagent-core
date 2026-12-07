@@ -50,6 +50,7 @@ export const CAPS = [
   'inference',
   'events',
   'attention',
+  'lookouts',
   'prefs',
   'secrets',
   'sync',
@@ -202,6 +203,10 @@ const schema = z.strictObject({
     // login into the vault itself before it is copied (`Source.prepareExport`).
     // Declared so a resumed join can wait for it to register.
     prepareExport: z.array(sourceIdSchema).optional(),
+    // Platform 2.26.0: names of the lookout blocks and recipes activate()
+    // may return (ids are `<extension id>/<name>`).
+    lookoutBlocks: z.array(z.string()).optional(),
+    lookoutRecipes: z.array(z.string()).optional(),
     commands: z
       .array(z.strictObject({ id: z.string(), title: z.string() }))
       .optional(),
@@ -368,6 +373,20 @@ export function toolContributions(
   manifest: Pick<Manifest, 'contributes'>,
 ): string[] {
   return manifest.contributes.tools ?? [];
+}
+
+/** The lookout block names this extension declares (platform 2.26.0). */
+export function lookoutBlockContributions(
+  manifest: Pick<Manifest, 'contributes'>,
+): string[] {
+  return manifest.contributes.lookoutBlocks ?? [];
+}
+
+/** The lookout recipe names this extension declares (platform 2.26.0). */
+export function lookoutRecipeContributions(
+  manifest: Pick<Manifest, 'contributes'>,
+): string[] {
+  return manifest.contributes.lookoutRecipes ?? [];
 }
 
 /** This extension's validated `contributes.ui` entries — THE way to consume

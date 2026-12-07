@@ -10,6 +10,7 @@ module.exports = [
   'src/main/platform/__tests__/extension-e2e.test.ts',
   'src/main/platform/__tests__/extension-outbound-e2e.test.ts',
   'src/main/platform/__tests__/attention-e2e.test.ts',
+  'src/main/platform/__tests__/lookout-blocks-e2e.test.ts',
   'src/main/platform/__tests__/transport-fork.test.ts',
   'src/main/platform/__tests__/ui-capability-e2e.test.ts',
 ];

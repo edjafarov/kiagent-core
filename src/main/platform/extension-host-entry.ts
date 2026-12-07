@@ -26,6 +26,7 @@ import {
   type SenderContext,
   type Source,
 } from '@shared/contracts';
+import type { SourcePollInput, SourcePollResult } from '@shared/lookout-blocks';
 import type { FileChange } from '@shared/plugin-files';
 import type { PluginNetInit } from '@shared/plugin-net';
 import type {
@@ -348,6 +349,11 @@ export function runExtensionHost(
   const senders = new Map<string, Sender>();
   // Same keying for calendar writers (platform 2.16.0).
   const writers = new Map<string, CalendarWriter>();
+  // Lookout blocks by NAME (platform 2.26.0): main asks one with ns 'lookout'.
+  const lookoutPolls = new Map<
+    string,
+    (input: SourcePollInput) => Promise<SourcePollResult>
+  >();
   const eventCbs = new Map<
     string,
     Set<(p: unknown, meta: EventMeta) => void>
@@ -427,6 +433,24 @@ export function runExtensionHost(
         contrib.calendarWriters ?? {},
       ))
         writers.set(sourceId, writer);
+      const lookoutBlocks: NonNullable<Contributions['lookoutBlocks']> = [];
+      for (const [name, block] of Object.entries(contrib.lookoutBlocks ?? {})) {
+        // A malformed entry is left out here, never thrown: main would only
+        // refuse it, and one bad block must not fail the activation.
+        if (
+          typeof block?.poll !== 'function' ||
+          typeof block.decl !== 'object' ||
+          block.decl === null
+        )
+          continue;
+        lookoutPolls.set(name, (input) => block.poll(input));
+        lookoutBlocks.push({ name, decl: block.decl });
+      }
+      const lookoutRecipes: NonNullable<Contributions['lookoutRecipes']> = [];
+      for (const [name, decl] of Object.entries(contrib.lookoutRecipes ?? {})) {
+        if (typeof decl === 'object' && decl !== null)
+          lookoutRecipes.push({ name, decl });
+      }
       const contributions: Contributions = {
         sources: [...sources.values()].map((s) => ({
           descriptor: s.descriptor,
@@ -451,6 +475,8 @@ export function runExtensionHost(
           .filter(([, s]) => s.drafts && typeof s.drafts === 'object')
           .map(([id]) => id),
         calendarWriters: [...writers.keys()],
+        lookoutBlocks,
+        lookoutRecipes,
       };
       endpoint.post({ kind: 'activated', contributions } satisfies ChildToMain);
     } catch (e) {
@@ -464,6 +490,12 @@ export function runExtensionHost(
         const tool = tools.get(method);
         if (!tool) throw new Error(`unknown tool ${method}`);
         return tool.call(args[0] as Record<string, unknown>);
+      }
+      if (ns === 'lookout') {
+        // `method` is the block NAME; the input and the answer are plain JSON.
+        const poll = lookoutPolls.get(method);
+        if (!poll) throw new Error(`unknown lookout block ${method}`);
+        return poll(args[0] as SourcePollInput);
       }
       if (ns === 'ui') {
         // `method` is the NAME a prior host.ui.handle() registered —

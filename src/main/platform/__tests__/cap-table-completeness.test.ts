@@ -82,6 +82,21 @@ describe('NS_CAP (host-router) covers every namespace-bearing cap', () => {
     expect(CAP_CATALOG).toHaveProperty('attention');
   });
 
+  it('keeps lookouts present in every capability registry', () => {
+    expect(CAPS).toContain('lookouts');
+    expect(NS_CAP).toHaveProperty('lookouts', 'lookouts');
+    expect(NS_METHODS).toHaveProperty('lookouts', [
+      'catalog',
+      'preview',
+      'create',
+      'list',
+      'get',
+      'manage',
+    ]);
+    expect(CAP_CATALOG).toHaveProperty('lookouts');
+    expect(CAP_CATALOG.lookouts.label).toBe('Set up lookouts for you');
+  });
+
   it('routes every namespace the real surfaces expose', () => {
     const { surfaces, cleanup } = realSurfaces();
     try {

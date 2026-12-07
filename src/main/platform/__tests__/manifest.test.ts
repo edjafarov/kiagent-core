@@ -12,6 +12,8 @@ import {
   senderContributions,
   calendarWriterContributions,
   prepareExportContributions,
+  lookoutBlockContributions,
+  lookoutRecipeContributions,
   sourceContributions,
   validateManifestDir,
 } from '../manifest';
@@ -76,6 +78,34 @@ describe('parseManifest', () => {
           sources: [{ id: 'x', oauth: 'google', scopes: ['mail'] }],
           senders: [],
         },
+      }),
+    ).toThrow(ManifestError);
+  });
+
+  it('accepts lookoutBlocks and lookoutRecipes names, and an unknown contributes key is still refused', () => {
+    const m = parseManifest({
+      ...GOOD,
+      caps: ['lookouts'],
+      contributes: {
+        senders: [],
+        lookoutBlocks: ['ticks'],
+        lookoutRecipes: ['watch'],
+      },
+    });
+    expect(lookoutBlockContributions(m)).toEqual(['ticks']);
+    expect(lookoutRecipeContributions(m)).toEqual(['watch']);
+    expect(lookoutBlockContributions(parseManifest(GOOD))).toEqual([]);
+    expect(lookoutRecipeContributions(parseManifest(GOOD))).toEqual([]);
+    expect(() =>
+      parseManifest({
+        ...GOOD,
+        contributes: { ...GOOD.contributes, lookoutSteps: ['s'] },
+      }),
+    ).toThrow(ManifestError);
+    expect(() =>
+      parseManifest({
+        ...GOOD,
+        contributes: { ...GOOD.contributes, lookoutBlocks: [3] },
       }),
     ).toThrow(ManifestError);
   });

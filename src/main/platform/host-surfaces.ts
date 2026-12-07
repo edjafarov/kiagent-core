@@ -223,6 +223,10 @@ export interface SurfaceDeps {
     } | null>;
   };
   attention: AttentionService;
+  /** Runs one lookouts operation (`lookouts.<op>`) as this extension: the
+   *  platform fixes the caller, so the extension cannot choose who it is.
+   *  Absent in a surface built without it: every call rejects. */
+  lookouts?: { run(op: string, payload: unknown): Promise<unknown> };
   /** Boot-owned; only an extension granted the privileged `sync` cap reaches
    *  it. Absent in a surface built without it: every call rejects. */
   sync?: Omit<SyncService, 'close'>;
@@ -795,6 +799,31 @@ export function buildSurfaces(deps: SurfaceDeps): {
           offSecrets?.();
           offSecrets = null;
         },
+      };
+    })(),
+    lookouts: (() => {
+      const run = (op: string, payload: unknown): Promise<unknown> => {
+        if (!deps.lookouts) throw new Error('lookouts is not available');
+        return deps.lookouts.run(`lookouts.${op}`, payload);
+      };
+      const text = (name: string, v: unknown): string => {
+        if (typeof v !== 'string' || v === '')
+          throw new TypeError(`lookouts: ${name} must be a non-empty string`);
+        return v;
+      };
+      return {
+        catalog: () => run('catalog', {}),
+        preview: (input: unknown) => {
+          if (typeof input !== 'object' || input === null)
+            throw new TypeError('lookouts.preview needs an object');
+          return run('preview', input);
+        },
+        create: (draftId: unknown) =>
+          run('create', { draftId: text('draftId', draftId) }),
+        list: () => run('list', {}),
+        get: (id: unknown) => run('get', { id: text('id', id) }),
+        manage: (id: unknown, action: unknown) =>
+          run('manage', { id: text('id', id), action }),
       };
     })(),
     attention: {

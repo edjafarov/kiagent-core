@@ -1003,6 +1003,7 @@ export function createRuntime(host: RuntimeHost): Runtime {
       db: p.db,
       reads: p.readsFor('extension'),
       attention,
+      lookouts: { blocks: lookoutBlocks, coreOps },
       fileRoots,
       // Declared roots (platform 2.3.0) may never cover the app's own data.
       userDataDir: host.userDataDir,

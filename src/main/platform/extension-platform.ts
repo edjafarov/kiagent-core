@@ -36,6 +36,10 @@ import type {
   WritableCalendar,
 } from '@shared/contracts';
 import { LONE_ROLE } from '@shared/contracts';
+import type {
+  LookoutBlockDecl,
+  LookoutRecipeDecl,
+} from '@shared/lookout-blocks';
 import { POWER_PARKED, POWER_RESUMED } from '@shared/extension-jobs';
 import { pluginTablesOf } from '@shared/plugin-sql';
 import type { ExtensionPreview, ExtInvokeEnvelope } from '@shared/ipc';
@@ -45,6 +49,8 @@ import { validateSourceOptions } from '@shared/source-options';
 import type { AppDb } from '@main/db/app-db';
 import type { DbOwner } from '@main/db/coordinator';
 import type { AttentionService } from '@main/attention/service';
+import type { CoreOpName, CoreOps } from '@main/core/ops';
+import type { BlockRegistry } from '@main/lookouts/registry';
 
 import type { CoreStore } from '@main/core/store/store';
 import type { CoreScheduler } from '@main/core/scheduler';
@@ -87,6 +93,8 @@ import {
   calendarWriterContributions,
   sourceContributions,
   toolContributions,
+  lookoutBlockContributions,
+  lookoutRecipeContributions,
   uiContributions,
   containedRealPath,
   pageEntryPath,
@@ -318,6 +326,11 @@ export interface ExtensionPlatformDeps {
   /** The one boot-owned worker service. */
   db?: AppDb;
   attention: AttentionService;
+  /** The lookouts the extensions reach (platform 2.26.0): the registry their
+   *  blocks and recipes are added to, and the operations `host.lookouts`
+   *  runs, the same ones the MCP tools and the app use. Absent (some tests):
+   *  contributions are ignored and `host.lookouts` rejects. */
+  lookouts?: { blocks: BlockRegistry; coreOps: Pick<CoreOps, 'run'> };
   sync?: SyncService;
   /** The power rule behind `host.jobs` (the scheduler's), and the computer
    *  waking from sleep. Absent (tests): nothing is ever parked. */
@@ -926,6 +939,108 @@ export function createExtensionPlatform(
     }
   }
 
+  /** At most this many lookout blocks, and as many recipes, per extension. */
+  const MAX_LOOKOUT_DECLS = 20;
+
+  /** Adds the extension's lookout blocks and recipes to the registry and
+   *  returns what takes them out again. The manifest's lists are the filter;
+   *  what fails the registry's own checks is skipped with a warning and never
+   *  stops the activation or the other blocks. */
+  function registerLookouts(e: Entry, c: Contributions): () => void {
+    const registry = deps.lookouts?.blocks;
+    if (!registry) return () => {};
+    const extId = e.manifest.id;
+    const warn = (message: string) =>
+      deps.logSink.log(`extension:${extId}`, 'warn', message);
+    const isObject = (v: unknown): v is Record<string, unknown> =>
+      typeof v === 'object' && v !== null && !Array.isArray(v);
+    const declaredBlocks = new Set(lookoutBlockContributions(e.manifest));
+    const declaredRecipes = new Set(lookoutRecipeContributions(e.manifest));
+    const blocks: LookoutBlockDecl[] = [];
+    for (const b of c.lookoutBlocks ?? []) {
+      if (!declaredBlocks.has(b.name)) {
+        warn(
+          `lookout block '${b.name}' is not declared in the manifest, skipping`,
+        );
+        continue;
+      }
+      if (!isObject(b.decl) || !isObject(b.decl.params)) {
+        warn(
+          `lookout block '${b.name}' has no parameters description, skipping`,
+        );
+        continue;
+      }
+      if (blocks.length >= MAX_LOOKOUT_DECLS) {
+        warn(
+          `lookout block '${b.name}' is over the limit of ${MAX_LOOKOUT_DECLS} blocks, skipping`,
+        );
+        continue;
+      }
+      blocks.push({
+        ...(b.decl as Omit<LookoutBlockDecl, 'id'>),
+        id: `${extId}/${b.name}`,
+        // A block that does not say what leaves the device is treated as
+        // saying nothing does; the registry then refuses it when the
+        // extension may use the network.
+        egress: typeof b.decl.egress === 'string' ? b.decl.egress : null,
+      });
+    }
+    const recipes: LookoutRecipeDecl[] = [];
+    for (const r of c.lookoutRecipes ?? []) {
+      if (!declaredRecipes.has(r.name)) {
+        warn(
+          `lookout recipe '${r.name}' is not declared in the manifest, skipping`,
+        );
+        continue;
+      }
+      if (!isObject(r.decl) || !isObject(r.decl.params)) {
+        warn(
+          `lookout recipe '${r.name}' has no parameters description, skipping`,
+        );
+        continue;
+      }
+      if (recipes.length >= MAX_LOOKOUT_DECLS) {
+        warn(
+          `lookout recipe '${r.name}' is over the limit of ${MAX_LOOKOUT_DECLS} recipes, skipping`,
+        );
+        continue;
+      }
+      recipes.push({
+        ...(r.decl as Omit<LookoutRecipeDecl, 'id'>),
+        id: `${extId}/${r.name}`,
+      });
+    }
+    try {
+      const { refused } = registry.setExtension(
+        extId,
+        {
+          title: e.manifest.name,
+          hasNet: e.manifest.caps.includes('net'),
+        },
+        blocks,
+        recipes,
+        (name, input, options) =>
+          e.host
+            ? e.host.callLookoutBlock(name, input, options)
+            : Promise.reject(new Error(`extension ${extId} is not running`)),
+      );
+      for (const r of refused) warn(`lookout ${r.name} refused: ${r.why}`);
+    } catch (error) {
+      warn(
+        `lookouts refused: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return () => {
+      try {
+        registry.setExtension(extId, null, [], [], () =>
+          Promise.reject(new Error('extension stopped')),
+        );
+      } catch {
+        // Nothing further to undo.
+      }
+    };
+  }
+
   function registerContributions(
     e: Entry,
     c: Contributions,
@@ -1135,6 +1250,7 @@ export function createExtensionPlatform(
         }),
       );
     }
+    const lookoutsOwned = registerLookouts(e, c);
     bus.emit('platform', 'extension.activated', { id: e.manifest.id });
     // This disposer runs on EVERY host exit — a deliberate deactivate() as
     // well as the supervisor's own CRASH cleanup — so it must only undo the
@@ -1160,6 +1276,7 @@ export function createExtensionPlatform(
       registeredSenders.forEach((sid) => deps.senders.unregister(sid));
       registeredWriters.forEach((sid) => calendarWriters.unregister(sid));
       toolDisposers.forEach((d) => d());
+      lookoutsOwned();
       bus.emit('platform', 'extension.deactivated', { id: e.manifest.id });
     };
   }
@@ -1337,6 +1454,18 @@ export function createExtensionPlatform(
               lane: async () => deps.laneState(),
             },
             attention: deps.attention,
+            lookouts: deps.lookouts
+              ? {
+                  run: (op, payload) =>
+                    deps.lookouts!.coreOps.run(op as CoreOpName, payload, {
+                      client: e.manifest.name,
+                      // An extension that ships with the app is the app; an
+                      // outside one is a client, so what it sets up leaves
+                      // the quiet "added" item the person can see.
+                      transport: e.origin === 'bundled' ? 'app' : 'local',
+                    }),
+                }
+              : undefined,
             sync: deps.sync,
             prefs: deps.prefs,
             secrets: deps.secrets,

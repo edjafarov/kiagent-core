@@ -46,7 +46,7 @@ rendering, the HTTP retry ladder, a test kit). It ships as a GitHub-release tgz 
 (`sdk-vX.Y.Z`); connectors pin it as a devDependency and compile against it. See
 [`docs/connectors-authoring-guide.md`](../connectors-authoring-guide.md) and
 [`sdk/connector-sdk/README.md`](../../sdk/connector-sdk/README.md). The platform checks the
-manifest's `engine` semver range against `PLATFORM_API_VERSION` (`src/shared/extension-rpc.ts`, currently `2.25.0`);
+manifest's `engine` semver range against `PLATFORM_API_VERSION` (`src/shared/extension-rpc.ts`, currently `2.26.0`);
 an extension that needs a newer platform is refused with `requires platform <range>; this build is <version>`.
 
 An extension is a CJS bundle whose default export is:

@@ -16,6 +16,12 @@ import type { PluginDb } from './plugin-db';
 import type { ScopedFiles } from './plugin-files';
 import type { PluginNet } from './plugin-net';
 import type { AttentionItemWire } from './attention';
+import type {
+  LookoutBlockDecl,
+  LookoutRecipeDecl,
+  SourcePollInput,
+  SourcePollResult,
+} from './lookout-blocks';
 
 export type {
   PluginDb,
@@ -1951,6 +1957,10 @@ export type Cap =
   | 'inference'
   | 'events'
   | 'attention'
+  /** Sets up, lists and manages the person's lookouts (standing requests the
+   *  app checks on a schedule and tells them about once), through the same
+   *  operations the AI tools and the app use (platform 2.26.0). */
+  | 'lookouts'
   /** Reads and writes this extension's own settings, which follow the user to
    *  every device (alpha-cent spec 7.9). */
   | 'prefs'
@@ -2058,6 +2068,11 @@ export interface Manifest {
      *  it is copied to another device (platform 2.18.0). Optional. */
     prepareExport?: string[];
     commands?: Array<{ id: string; title: string }>;
+    /** Names of the lookout source blocks activate() may return; the block id
+     *  is `<extension id>/<name>` (platform 2.26.0). Optional. */
+    lookoutBlocks?: string[];
+    /** Names of the lookout recipes activate() may return (platform 2.26.0). */
+    lookoutRecipes?: string[];
     /** B3: renderer screens this extension contributes. Bundled tier only;
      *  requires the `ui` cap. See `manifest.ts`'s `parseManifest` for the
      *  enforced rules and `UiContribution` above for the shape. */
@@ -2222,6 +2237,35 @@ export interface CapSurfaces {
         role?: import('./extension-jobs').JobsRole;
         log?: (level: 'warn', message: string) => void;
       }): import('./extension-jobs').Jobs;
+    };
+  };
+  lookouts: {
+    lookouts: {
+      /** The blocks and recipes a lookout can be built from, and the limits. */
+      catalog(): Promise<unknown>;
+      /** Checks a lookout and shows a sample; saves a draft, nothing live. */
+      preview(input: {
+        request: string;
+        name?: string;
+        recipe?: string;
+        params?: Record<string, unknown>;
+        definition?: unknown;
+      }): Promise<{
+        problems: string[];
+        draftId?: string;
+        name?: string;
+        description?: string;
+        egress?: string[];
+        sample?: unknown;
+      }>;
+      /** Creates the lookout the person agreed to, from a preview's draft. */
+      create(draftId: string): Promise<unknown>;
+      list(): Promise<unknown[]>;
+      get(id: string): Promise<unknown | null>;
+      manage(
+        id: string,
+        action: 'pause' | 'resume' | 'stop' | 'delete',
+      ): Promise<unknown>;
     };
   };
   attention: {
@@ -2518,6 +2562,20 @@ export interface ExtensionModule<G extends Cap = Cap> {
      *  contributes.calendarWriters and its source contributed by this
      *  extension (platform 2.16.0). */
     calendarWriters?: Record<string, CalendarWriter>;
+    /** Lookout source blocks by name, each declared in
+     *  `contributes.lookoutBlocks` (platform 2.26.0). `decl` is the block's
+     *  description (the id is `<extension id>/<name>`); `poll` is asked on the
+     *  lookout's schedule and answers plain JSON. */
+    lookoutBlocks?: Record<
+      string,
+      {
+        decl: Omit<LookoutBlockDecl, 'id'>;
+        poll(input: SourcePollInput): Promise<SourcePollResult>;
+      }
+    >;
+    /** Lookout recipes by name, each declared in
+     *  `contributes.lookoutRecipes` (platform 2.26.0). */
+    lookoutRecipes?: Record<string, Omit<LookoutRecipeDecl, 'id'>>;
   }>;
   deactivate?(): void | Promise<void>;
 }
