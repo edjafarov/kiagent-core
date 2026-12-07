@@ -949,7 +949,7 @@ export function createWriteTx(
           const value = JSON.stringify(keepOptions(configById(w.id), w.config));
           const r = conn
             .prepare(
-              `UPDATE accounts SET config = ? WHERE id = ? AND config IS NOT ?`,
+              `UPDATE accounts SET config = ?, full_pass_at = NULL WHERE id = ? AND config IS NOT ?`,
             )
             .run(value, w.id, value);
           if (r.changes === 0) return { id: w.id, logged: false };
@@ -969,7 +969,7 @@ export function createWriteTx(
           });
           const r = conn
             .prepare(
-              `UPDATE accounts SET config = ? WHERE id = ? AND config IS NOT ?`,
+              `UPDATE accounts SET config = ?, full_pass_at = NULL WHERE id = ? AND config IS NOT ?`,
             )
             .run(value, w.id, value);
           if (r.changes === 0) return { id: w.id, logged: false };
@@ -1143,7 +1143,7 @@ export function createWriteTx(
               AND owner_device_id IS NOT (SELECT device_id FROM sync_state)))`;
       const r = conn
         .prepare(
-          `UPDATE accounts SET identifier = ?, owner_device_id = NULL, cursor = NULL,
+          `UPDATE accounts SET identifier = ?, owner_device_id = NULL, cursor = NULL, full_pass_at = NULL,
               status = CASE WHEN ${OWNER_PAUSE} THEN 'connecting' ELSE status END,
               last_error = CASE WHEN ${OWNER_PAUSE} THEN NULL ELSE last_error END
             WHERE id = ?
@@ -1258,7 +1258,8 @@ export function createWriteTx(
          progress = COALESCE(?, progress),
          ${lastError.sql},
          last_sync_at = ?,
-         full_pass_at = COALESCE(?, full_pass_at)
+         full_pass_at = CASE WHEN ? = 1 THEN NULL
+                             ELSE COALESCE(?, full_pass_at) END
        WHERE id = ?`,
       )
       .run(
@@ -1267,6 +1268,14 @@ export function createWriteTx(
         batch.progress ? JSON.stringify(batch.progress) : null,
         ...lastError.params,
         ts,
+        // A commit that throws the cursor away (and is not itself a full
+        // pass) makes the old stamp untrue.
+        batch.cursor == null &&
+          acc.cursor !== null &&
+          acc.cursor !== 'null' &&
+          batch.fullPassStartedAt === undefined
+          ? 1
+          : 0,
         batch.fullPassStartedAt ?? null,
         acc.id,
       );
@@ -1553,7 +1562,9 @@ export function createWriteTx(
         return { archived: 0, reattributed: 0, remaining: 0, stale: true };
 
       conn
-        .prepare(`UPDATE accounts SET config = ?, cursor = ? WHERE id = ?`)
+        .prepare(
+          `UPDATE accounts SET config = ?, cursor = ?, full_pass_at = NULL WHERE id = ?`,
+        )
         .run(
           JSON.stringify(
             withLegacyMirror(acc.source, keepOptions(acc.config, input.config)),
