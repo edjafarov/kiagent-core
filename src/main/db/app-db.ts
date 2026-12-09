@@ -69,6 +69,19 @@ export interface AppDb {
   /** Host lifecycle seam: active plugin hosts must rebuild their owner and
    *  surface bundle after a worker incarnation changes. */
   onWorkerRespawn?(listener: () => void): () => void;
+  /** Detach the current worker (it may be inside a statement that cannot be
+   *  interrupted) and bring up a fresh one. The detached worker is NOT marked
+   *  dead: requests already sent to it settle with its own late answer. Calls
+   *  made afterwards park until the fresh worker is ready. `retire()` ends the
+   *  detached thread (idempotent, not awaited); `exited` resolves when the
+   *  thread has really ended. Returns null, doing nothing, during a respawn,
+   *  after close() or when permanently dead. Worker-backed handles only. */
+  setAside?(): { retire(): void; exited: Promise<void> } | null;
+  /** True once the supervisor gave up (crash-loop breaker): every call now
+   *  rejects `DB_WORKER_DEAD`. Never goes back to false. Worker-backed only. */
+  isDead?(): boolean;
+  /** Called once when the handle becomes permanently dead. Worker-backed only. */
+  onWorkerDead?(listener: () => void): () => void;
 }
 
 function coerceParam(v: AppDbParam): string | number | bigint | Buffer | null {

@@ -247,7 +247,12 @@ Module._resolveFilename = function (request, ...rest) {
 
     expect(
       await client!.proc!('reconcileDiff', { accountId, startSeq }),
-    ).toEqual({ listedCount: 2, liveCount: 3, deletionCount: 1 });
+    ).toEqual({
+      listedCount: 2,
+      liveCount: 3,
+      deletionCount: 1,
+      missingCount: 0,
+    });
 
     // One chunk archives the single deletion and, being short of the limit,
     // reports done and ends the pass (the refusal below still holds).

@@ -59,3 +59,27 @@ test('needs you: signed out or failing', () => {
   expect(needsYou({ status: 'error' })).toBe(true);
   expect(needsYou({ status: 'paused' })).toBe(false);
 });
+
+test('a live account that carries the listing-gap notice is Incomplete, with the text after the prefix', () => {
+  expect(
+    sourceStatus({
+      status: 'live',
+      lastError:
+        'reconcile: incomplete: 120 of 400 items at the source are not in the index. Sync is not picking them up.',
+    }),
+  ).toMatchObject({
+    label: 'Incomplete',
+    fixes: [],
+    problem: {
+      kind: 'Warning',
+      title: 'Some items are not indexed',
+      sub: '120 of 400 items at the source are not in the index. Sync is not picking them up.',
+    },
+  });
+});
+
+test('a live account with another last error stays quiet', () => {
+  expect(
+    sourceStatus({ status: 'live', lastError: 'reconcile: boom' }),
+  ).toMatchObject({ label: null, problem: null });
+});

@@ -171,6 +171,24 @@ describe('SourcesList', () => {
     expect(within(table).getByText('Slack')).toBeInTheDocument();
   });
 
+  test('a live source that core noted is missing items says Incomplete, with the sentence in its panel', async () => {
+    seed([
+      entry('a1', 'gmail', 'live', {
+        lastError:
+          'reconcile: incomplete: 120 of 400 items at the source are not in the index. Sync is not picking them up.',
+      }),
+    ]);
+    await list({});
+    const table = screen.getByRole('table', { name: 'Sources' });
+    expect(within(table).getByText('Incomplete')).toBeInTheDocument();
+    expect(within(panel()).getByText('Incomplete')).toBeInTheDocument();
+    expect(
+      within(panel()).getByText(
+        /120 of 400 items at the source are not in the index\. Sync is not picking them up\./,
+      ),
+    ).toBeInTheDocument();
+  });
+
   test('a first import shows its progress beside the item count', async () => {
     seed([
       entry('a1', 'google-calendar', 'backfilling', {

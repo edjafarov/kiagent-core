@@ -520,6 +520,7 @@ describe('pull loop sub-commits (#147 §3/§4)', () => {
       done: 120,
       totalEstimate: 120,
       itemBased: true,
+      complete: true, // the run ended cleanly: its count is marked complete
     });
     expect(await store.read.count({ account: account.id })).toBe(120);
   });

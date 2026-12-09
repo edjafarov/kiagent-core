@@ -52,6 +52,7 @@ export interface WireBatch {
   deletions?: ExternalRef[];
   cursor: unknown;
   estimateTotal?: number;
+  recount?: true;
 }
 
 export interface ToolDescriptor {

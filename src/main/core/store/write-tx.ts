@@ -129,6 +129,9 @@ export interface ReconcileCounts {
   liveCount: number;
   /** Of those, the ones the listing did not mention. */
   deletionCount: number;
+  /** Staged refs with no live document of the same account, id and type.
+   *  0 unless the diff was asked to count them. */
+  missingCount: number;
 }
 
 interface ArchiveRange {
@@ -374,7 +377,11 @@ export interface WriteTx {
   /** Stage one bounded slice of the connector's listing. */
   reconcileStage(accountId: string, refs: ExternalRef[]): void;
   /** Count the anti-join. Returns scalars — never the refs themselves. */
-  reconcileDiff(accountId: string, startSeq: Seq): ReconcileCounts;
+  reconcileDiff(
+    accountId: string,
+    startSeq: Seq,
+    countMissing?: boolean,
+  ): ReconcileCounts;
   /** ONE archive transaction for up to `limit` roots and their descendants
    *  (#147 §4). Fewer selected roots ends the pass. A DB-worker respawn
    *  mid-pass surfaces as ReconcileStagingLost, never a partial archive. */
@@ -1984,7 +1991,7 @@ export function createWriteTx(
       stageTx(accountId, refs);
     },
 
-    reconcileDiff: (accountId, startSeq) => {
+    reconcileDiff: (accountId, startSeq, countMissing = false) => {
       requirePass(accountId);
       const listedCount = Number(
         (
@@ -2005,10 +2012,29 @@ export function createWriteTx(
         live: number;
         gone: number | null;
       };
+      // One index probe per listed ref: only when the caller uses it.
+      const missingCount = !countMissing
+        ? 0
+        : Number(
+            (
+              conn
+                .prepare(
+                  `SELECT COUNT(*) AS n FROM reconcile_listing l
+                WHERE l.account_id = ?
+                  AND NOT EXISTS (
+                    SELECT 1 FROM documents d
+                     WHERE d.account_id = l.account_id
+                       AND d.external_id = l.external_id
+                       AND d.type = l.type AND d.archived_at IS NULL)`,
+                )
+                .get(accountId) as { n: number }
+            ).n,
+          );
       return {
         listedCount,
         liveCount: Number(counts.live),
         deletionCount: Number(counts.gone ?? 0),
+        missingCount,
       };
     },
 

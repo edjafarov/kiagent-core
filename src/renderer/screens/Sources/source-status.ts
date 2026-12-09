@@ -1,6 +1,7 @@
 // A source's status in words, and the one thing that fixes it. The list's
 // last column, the panel and the source page all say the same thing.
 import type { Account } from '@shared/contracts';
+import { LISTING_GAP_PREFIX } from '@shared/reconcile-errors';
 import type { StatusTone } from '@shared/web-ui/ui';
 
 export type SourceFix = 'reconnect' | 'retry' | 'resume';
@@ -89,6 +90,20 @@ export function sourceStatus(
     }
     case 'live':
     default:
+      // Core noted that the source lists items the index lacks. StatusTone
+      // has no warning tone, so the error tone marks it.
+      if (a.status === 'live' && a.lastError?.startsWith(LISTING_GAP_PREFIX))
+        return {
+          label: 'Incomplete',
+          tone: 'err',
+          fixes: [],
+          problem: {
+            kind: 'Warning',
+            title: 'Some items are not indexed',
+            sub: a.lastError.slice(LISTING_GAP_PREFIX.length),
+          },
+          importPercent: null,
+        };
       return {
         label: null,
         tone: 'ok',

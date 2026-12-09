@@ -917,6 +917,7 @@ export function runExtensionHost(
             deletions: b.deletions,
             cursor: b.cursor,
             estimateTotal: b.estimateTotal,
+            ...(b.recount === true ? { recount: true as const } : {}),
           },
         } satisfies ChildToMain);
       } catch (e) {

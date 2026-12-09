@@ -40,13 +40,14 @@ jest.mock('../AddSourcePanel', () => ({
   ),
 }));
 
-function setAccount(status: Account['status']): void {
+function setAccount(status: Account['status'], lastError?: string): void {
   const account: Account = {
     id: 'a1' as Account['id'],
     source: 'google-docs',
     identifier: 'user@example.com',
     config: { folderRoots: [{ id: 'root', name: 'My Drive' }] },
     status,
+    lastError,
     cursor: null,
     createdAt: '2026-01-01T00:00:00Z',
   };
@@ -172,6 +173,24 @@ describe('SourceDetail: the page', () => {
     expect(screen.getByText(/^3 items · last item/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Sources' }));
     expect(onBack).toHaveBeenCalled();
+  });
+
+  it('a live source that core noted is missing items shows the notice and no fix', () => {
+    setAccount(
+      'live',
+      'reconcile: incomplete: 120 of 400 items at the source are not in the index. Sync is not picking them up.',
+    );
+    render(<SourceDetail accountId={'a1' as Account['id']} onBack={noop} />);
+    expect(screen.getByText('Some items are not indexed')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        '120 of 400 items at the source are not in the index. Sync is not picking them up.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^3 items · incomplete/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Resume' }),
+    ).not.toBeInTheDocument();
   });
 
   it('a paused source says so and resumes, showing the click took', async () => {

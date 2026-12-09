@@ -414,6 +414,8 @@ export async function bootCore(deps: BootDeps): Promise<CorePlatform> {
     writer: store.read,
     weak: budget.weak,
     log: (level, msg) => sink.log('db', level, msg),
+    repair: () => store.repairSyncSearchIndex(),
+    repairState: () => store.searchIndexRepairState(),
   });
   const inference = createInference(sink);
   const scheduler = createScheduler(store, deps.env, sink);
