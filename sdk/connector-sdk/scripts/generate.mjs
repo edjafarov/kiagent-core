@@ -19,6 +19,7 @@ for (const f of [
   'plugin-sql.ts',
   'attention.ts',
   'source-options.ts',
+  'extension-jobs.ts',
 ]) {
   copyFileSync(join(coreShared, f), join(outDir, f));
 }
