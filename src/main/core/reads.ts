@@ -16,6 +16,7 @@ import {
   type ReadMode,
   type ReadStats,
 } from './store/read-proxy';
+import { createSearchGuard } from './store/search-guard';
 
 export const READ_CACHE_KIB = 8192;
 /** SQLite's own default (-2000 KiB): weak hosts keep their memory. */
@@ -39,7 +40,14 @@ export async function openReads(deps: {
   execArgv?: string[];
   writer: Query;
   weak: boolean;
-  log(level: 'warn' | 'error', msg: string): void;
+  log(level: 'info' | 'warn' | 'error', msg: string): void;
+  /** The store's one search-index repair (`repairSyncSearchIndex`). `bootCore`
+   *  always passes it; without it a damaged index is never repaired from here. */
+  repair?: () => Promise<'repaired' | 'skipped'>;
+  /** The store's `searchIndexRepairState`. */
+  repairState?: () => { running: boolean; lastRepairedAt: number | null };
+  /** Tests only: the search guard's timer (returns its cancel function). */
+  searchTimer?: (fn: () => void, ms: number) => () => void;
 }): Promise<Reads> {
   const stats = createReadStats();
   let readDb: AppDb | null = null;
@@ -54,19 +62,46 @@ export async function openReads(deps: {
     openError = e instanceof Error ? e.message : String(e);
   }
   const opened = readDb;
+  const guard = createSearchGuard({
+    reader:
+      opened?.setAside && opened.onWorkerRespawn
+        ? {
+            isOpen: () => opened.isOpen(),
+            onWorkerRespawn: (l) => opened.onWorkerRespawn!(l),
+            setAside: () => opened.setAside!(),
+            isDead: () => opened.isDead?.() ?? false,
+            onWorkerDead: (l) => opened.onWorkerDead?.(l) ?? (() => {}),
+          }
+        : null,
+    repair: deps.repair ?? (async () => 'skipped'),
+    repairState:
+      deps.repairState ?? (() => ({ running: false, lastRepairedAt: null })),
+    log: deps.log,
+    now: () => Date.now(),
+    setTimer:
+      deps.searchTimer ??
+      ((fn, ms) => {
+        const t = setTimeout(fn, ms);
+        t.unref();
+        return () => clearTimeout(t);
+      }),
+  });
   const router = withWriterFallback({
-    proxy: opened ? (caller) => createReadProxy(opened, stats, caller) : null,
-    writer: deps.writer,
+    proxy: opened
+      ? (caller) => guard.guardReader(createReadProxy(opened, stats, caller))
+      : null,
+    writer: guard.guardWriter(deps.writer),
     stats,
     log: deps.log,
     openError,
   });
   return {
-    reads: router.for('other'),
-    readsFor: (caller) => router.for(caller),
+    reads: guard.guardRoute(router.for('other')),
+    readsFor: (caller) => guard.guardRoute(router.for(caller)),
     stats,
     mode: router.mode,
     close: async () => {
+      guard.close();
       if (opened) await opened.close();
     },
   };

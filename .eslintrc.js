@@ -96,6 +96,12 @@ module.exports = {
     // rules flag as false positives.
     'jest/expect-expect': 'off',
     'jest/no-conditional-expect': 'off',
+    // `itPipe` (db/__tests__/fixtures/named-pipe-gate.ts) is `it`, or
+    // `it.skip` on Windows.
+    'jest/no-standalone-expect': [
+      'error',
+      { additionalTestBlockFunctions: ['itPipe'] },
+    ],
   },
   overrides: [
     {

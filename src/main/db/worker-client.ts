@@ -161,6 +161,16 @@ function spawnWorker(
  * Repeated crashes (more than `MAX_RESTARTS` within `RESTART_WINDOW_MS`) give
  * up: the AppDb becomes permanently dead (`DB_WORKER_DEAD`), exactly like the
  * old unconditional `_markDead` behavior, and the failure is logged loudly.
+ *
+ * `close()` terminates and awaits the LIVE worker, so once it resolves that
+ * worker has released its handles. Workers detached by `setAside()` are only
+ * told to terminate, not awaited (and are unref'd, so they do not keep the event
+ * loop alive): one that is inside a native SQLite statement releases its
+ * connection only when that statement returns. At process exit Node still joins
+ * a thread that is inside a native call, so exit waits for that statement
+ * unless the host force-exits; that limit is the same as with the single reader
+ * stuck in the same statement before set-aside existed. This is the one place
+ * where "closed" does not mean "every handle released".
  */
 export async function openDbInWorker(
   dbPath: string,
@@ -180,6 +190,7 @@ export async function openDbInWorker(
     }
   >();
   const respawnListeners = new Set<() => void>();
+  const deadListeners = new Set<() => void>();
   let intentionalClose = false;
   let closePromise: Promise<void> | undefined;
   let permanentlyDead: (Error & { code: string }) | null = null;
@@ -187,11 +198,28 @@ export async function openDbInWorker(
   /** Timestamps (ms) of restart attempts still inside the rolling window. */
   const restarts: number[] = [];
 
+  /** Workers detached by setAside(), with the client that still owns their
+   *  pending requests. Their death marks only that client dead. */
+  const detached = new Map<Worker, DbClient>();
+  /** True from setAside() until the fresh worker's client is installed:
+   *  `client` still points at the detached client, which close() must not
+   *  talk to (its worker may be blocked inside a statement). */
+  let clientDetached = false;
+
   function attachDeathHandlers(w: Worker): void {
     let handled = false;
     const onDeath = (err: Error) => {
       if (handled) return;
       handled = true;
+      const detachedClient = detached.get(w);
+      if (detachedClient) {
+        // A set-aside worker: its death is its own business. Reject only its
+        // pending requests; never respawn and never touch the live client.
+        detached.delete(w);
+        void w.terminate().catch(() => {});
+        detachedClient._markDead(err);
+        return;
+      }
       // messageerror/error leave the worker alive (only `exit` guarantees
       // termination) — kill it explicitly so a respawn never leaves two
       // workers contending over the same WAL file.
@@ -230,7 +258,7 @@ export async function openDbInWorker(
     void respawn();
   }
 
-  async function respawn(): Promise<void> {
+  async function respawn(free = false): Promise<void> {
     if (respawning || permanentlyDead || intentionalClose) return;
     respawning = true;
     let settle!: () => void;
@@ -238,23 +266,29 @@ export async function openDbInWorker(
       settle = resolve;
     });
     try {
+      // A deliberate set-aside is not a crash: its first attempt neither
+      // counts toward the crash-loop window nor waits out the backoff.
+      let freeAttempt = free;
       for (;;) {
+        const isFree = freeAttempt;
+        freeAttempt = false;
         const now = Date.now();
         while (restarts.length && now - restarts[0] > RESTART_WINDOW_MS) {
           restarts.shift();
         }
-        if (restarts.length >= MAX_RESTARTS) {
+        if (!isFree && restarts.length >= MAX_RESTARTS) {
           permanentlyDead = taggedError(
             `db worker crash-looped (${MAX_RESTARTS} restarts within ${RESTART_WINDOW_MS}ms) — giving up, corpus DB is permanently unavailable`,
             DB_WORKER_DEAD,
           );
           // eslint-disable-next-line no-console
           console.error('[db worker]', permanentlyDead.message);
+          for (const listener of [...deadListeners]) listener();
           return;
         }
-        restarts.push(now);
+        if (!isFree) restarts.push(now);
 
-        if (RESTART_BACKOFF_MS > 0) await sleep(RESTART_BACKOFF_MS);
+        if (!isFree && RESTART_BACKOFF_MS > 0) await sleep(RESTART_BACKOFF_MS);
         if (intentionalClose) return; // close() arrived while backing off
 
         try {
@@ -282,6 +316,7 @@ export async function openDbInWorker(
           }
           worker = attempt.worker;
           client = nextClient;
+          clientDetached = false;
           attachDeathHandlers(worker);
           queueMicrotask(() => {
             if (!intentionalClose && !permanentlyDead)
@@ -304,6 +339,36 @@ export async function openDbInWorker(
   }
 
   attachDeathHandlers(worker);
+
+  function setAside(): { retire(): void; exited: Promise<void> } | null {
+    if (respawning || permanentlyDead || intentionalClose) return null;
+    const old = worker;
+    const oldClient = client;
+    if (!oldClient.isOpen()) return null;
+    const exited = new Promise<void>((resolve) => {
+      old.once('exit', () => resolve());
+    });
+    detached.set(old, oldClient);
+    clientDetached = true;
+    // Do not keep the event loop alive for a thread that may sit inside a
+    // native statement we cannot interrupt. (This does not make process exit
+    // skip that thread: Node's teardown still joins it.)
+    old.unref();
+    let retired = false;
+    // Starts synchronously: `respawning` is set before the first await, so
+    // calls made from here on park until the fresh worker is ready.
+    void respawn(true);
+    return {
+      retire() {
+        if (retired) return;
+        retired = true;
+        void old.terminate().catch(() => {});
+        // terminate() ref()s the worker's port again: unref after it.
+        old.unref();
+      },
+      exited,
+    };
+  }
 
   /** Resolves when no respawn is in flight. Reassigned at every respawn()
    *  entry (synchronously — handleDeath → respawn() runs in one turn, so a
@@ -385,14 +450,28 @@ export async function openDbInWorker(
       return () => respawnListeners.delete(listener);
     },
     isOpen: () => !permanentlyDead && !respawning && client.isOpen(),
+    isDead: () => permanentlyDead !== null,
+    onWorkerDead(listener) {
+      deadListeners.add(listener);
+      return () => deadListeners.delete(listener);
+    },
+    setAside,
     close: async () => {
       if (closePromise) return closePromise;
       closePromise = (async () => {
         intentionalClose = true;
+        // Detached workers are terminated without waiting: one inside a
+        // native statement ends when the statement returns, and must not hold
+        // close() or the event loop; process exit itself still waits for it.
+        for (const w of detached.keys()) {
+          void w.terminate().catch(() => {});
+          // terminate() ref()s the worker's port again: unref after it.
+          w.unref();
+        }
         try {
-          await client.close();
+          if (!clientDetached) await client.close();
         } finally {
-          await worker.terminate();
+          if (!clientDetached) await worker.terminate();
           // A crash-respawn racing this close may have spawned a fresh worker
           // that opened the DB before it observed intentionalClose; that path
           // terminates it, but await the respawn so no worker still holds the

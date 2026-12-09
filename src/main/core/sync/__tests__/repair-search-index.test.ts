@@ -192,3 +192,66 @@ it('an apply error that is not about the search index keeps its own error', () =
   }
   expect((err as { code?: string }).code).not.toBe('search-index');
 });
+
+describe('the store knows whether a repair is running', () => {
+  it('running is true while the rebuild is in flight and false after', async () => {
+    expect(sourceStore.searchIndexRepairState()).toEqual({
+      running: false,
+      lastRepairedAt: null,
+    });
+    const p = sourceStore.repairSyncSearchIndex();
+    expect(sourceStore.searchIndexRepairState().running).toBe(true);
+    await p;
+    expect(sourceStore.searchIndexRepairState().running).toBe(false);
+  });
+
+  it("lastRepairedAt is set by 'repaired' and left alone by 'skipped' and by a throw", async () => {
+    const before = Date.now();
+    expect(await sourceStore.repairSyncSearchIndex()).toBe('repaired');
+    const stamped = sourceStore.searchIndexRepairState().lastRepairedAt;
+    expect(stamped).not.toBeNull();
+    expect(stamped!).toBeGreaterThanOrEqual(before);
+    expect(stamped!).toBeLessThanOrEqual(Date.now());
+
+    // inside the 24 h window: skipped, state untouched
+    expect(await sourceStore.repairSyncSearchIndex()).toBe('skipped');
+    expect(sourceStore.searchIndexRepairState()).toEqual({
+      running: false,
+      lastRepairedAt: stamped,
+    });
+
+    // a rebuild that throws (the trigram table is gone) leaves it alone too
+    const file = path.join(dir, 'throws.db');
+    const other = await openDb(file);
+    try {
+      migrate(other._conn!);
+      const otherStore = openStore(other, deps);
+      other._conn!.exec('DROP TABLE documents_tri');
+      // Not `.rejects.toThrow()`: better-sqlite3 keeps the SqliteError class
+      // of the realm that first loaded the addon in this jest worker, so after
+      // another suite ran there it is not an `Error` of this realm and jest
+      // reports "did not throw". Assert on what the error says instead.
+      const err = await otherStore.repairSyncSearchIndex().then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(err).toMatchObject({
+        code: 'SQLITE_ERROR',
+        message: 'no such table: documents_tri',
+      });
+      expect(otherStore.searchIndexRepairState()).toEqual({
+        running: false,
+        lastRepairedAt: null,
+      });
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('two concurrent calls run one rebuild', async () => {
+    const a = sourceStore.repairSyncSearchIndex();
+    const b = sourceStore.repairSyncSearchIndex();
+    // a second rebuild would have been 'skipped' (inside the window)
+    expect(await Promise.all([a, b])).toEqual(['repaired', 'repaired']);
+  });
+});

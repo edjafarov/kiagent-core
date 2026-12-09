@@ -242,6 +242,10 @@ export interface CoreStore extends Store {
   /** Rebuilds a damaged search index after an apply failed on it (`code ===
    *  'search-index'`); at most once a day, `'skipped'` otherwise. */
   repairSyncSearchIndex(): Promise<'repaired' | 'skipped'>;
+  /** In-memory, per process: whether a repair through
+   *  `repairSyncSearchIndex` is running, and when (ms) one last finished with
+   *  `'repaired'`. Concurrent callers of `repairSyncSearchIndex` share one run. */
+  searchIndexRepairState(): { running: boolean; lastRepairedAt: number | null };
   /** Takes versioned logins from the leader in one transaction: a value is
    *  written only where its `(epoch, n)` is newer than the one held. */
   importSyncSecrets(entries: ImportSecretEntry[]): Promise<{ applied: number }>;
@@ -502,6 +506,8 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
   const now = deps.now ?? (() => new Date().toISOString());
   const nudge = new EventEmitter();
   nudge.setMaxListeners(0);
+  let searchRepair: Promise<'repaired' | 'skipped'> | null = null;
+  let searchRepairedAt: number | null = null;
   // Shared with outbox.ts's onChange: create/transition/expireOverdue fire it
   // from inside that module, and commit() fires it directly below for the
   // removeAccount cascade, which deletes outbox rows in SQL (ON DELETE
@@ -884,12 +890,36 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
       return r;
     },
 
-    async repairSyncSearchIndex() {
-      return db._conn
-        ? repairSearchIndex(db._conn, Date.now())
-        : ((await db.proc!('syncRepairSearchIndex', null)) as
-            | 'repaired'
-            | 'skipped');
+    repairSyncSearchIndex() {
+      // Marked synchronously so a caller checking right after the call sees it.
+      if (searchRepair) return searchRepair;
+      const run = (async () => {
+        return db._conn
+          ? repairSearchIndex(db._conn, Date.now())
+          : ((await db.proc!('syncRepairSearchIndex', null)) as
+              | 'repaired'
+              | 'skipped');
+      })();
+      const tracked = run.then(
+        (result) => {
+          if (result === 'repaired') searchRepairedAt = Date.now();
+          searchRepair = null;
+          return result;
+        },
+        (e) => {
+          searchRepair = null;
+          throw e;
+        },
+      );
+      searchRepair = tracked;
+      return tracked;
+    },
+
+    searchIndexRepairState() {
+      return {
+        running: searchRepair !== null,
+        lastRepairedAt: searchRepairedAt,
+      };
     },
 
     async importSyncSecrets(entries) {
