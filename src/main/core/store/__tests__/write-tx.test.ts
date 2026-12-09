@@ -1189,6 +1189,7 @@ describe('reconcile staging continuity (§5.8)', () => {
       listedCount: 1,
       liveCount: 3,
       deletionCount: 2,
+      missingCount: 0,
     });
     expect(await store.reconcileArchive(accountId, head)).toBe(2);
     await expect(store.reconcileDiff(accountId, head)).rejects.toThrow(

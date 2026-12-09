@@ -13,7 +13,10 @@ import type {
 
 import { sourceErrorCode, wireErrorCode } from '@shared/source-errors';
 
-import { RECONCILE_ERROR_PREFIX } from '../store/last-error';
+import {
+  LISTING_GAP_PREFIX,
+  RECONCILE_ERROR_PREFIX,
+} from '../store/last-error';
 import { type Admission } from '../admission';
 import { abortError, isAbortError } from '../abort';
 import {
@@ -38,6 +41,11 @@ import {
   textBytes,
 } from './shared';
 import type { EngineContext } from './context';
+
+/** A pass is short when the listing holds more items than the index by more
+ *  than both: this many, and this share of the listing. */
+const LISTING_GAP_MIN = 50;
+const LISTING_GAP_RATIO = 0.02;
 
 /**
  * Runs a source's optional `reconcile()` once per pull cycle: drains its full
@@ -113,6 +121,8 @@ async function reconcilePass(
   scope: string,
   allowance: AllowanceKind | undefined,
   admission: Pick<Admission, 'acquire'>,
+  // Accounts whose previous completed pass was short (see `healthy` below).
+  shortPasses: Set<string>,
 ): Promise<void> {
   if (!source.reconcile) return;
   const startSeq = await store.headSeq();
@@ -132,6 +142,42 @@ async function reconcilePass(
     await store.setAccountStatus(
       account.id,
       error === null ? { error, errorScope: 'reconcile' } : { error },
+    );
+  };
+  const watchesGap =
+    source.descriptor.listsEveryItem === true && account.status === 'live';
+  // The pass ended healthy (nothing refused, nothing failed). For a source
+  // that lists every item it indexes, a live account whose listing holds
+  // clearly more items than the index is noted on the account, on the second
+  // pass in a row: a pass runs beside the pull of its cycle, which may still
+  // be catching up, and by the next cycle that pull has finished.
+  const healthy = async (
+    listedCount: number,
+    missingCount: number,
+  ): Promise<void> => {
+    const short =
+      watchesGap &&
+      missingCount > Math.max(LISTING_GAP_MIN, listedCount * LISTING_GAP_RATIO);
+    if (!short) {
+      shortPasses.delete(account.id);
+      await finish(null); // a healthy pass clears its own earlier failure
+      return;
+    }
+    const gap = `${missingCount} of ${listedCount} items`;
+    const repeated = shortPasses.has(account.id);
+    shortPasses.add(account.id);
+    if (!repeated) {
+      logs.log(
+        scope,
+        'warn',
+        `${gap} listed by the source are not indexed (first sighting)`,
+      );
+      await finish(null);
+      return;
+    }
+    logs.log(scope, 'warn', `${gap} listed by the source are not indexed`);
+    await finish(
+      `${LISTING_GAP_PREFIX}${gap} at the source are not in the index. Sync is not picking them up.`,
     );
   };
   // ONE failure path for the whole pass — drain, diff, archive and the final
@@ -166,13 +212,11 @@ async function reconcilePass(
     // `listedCount` comes from the DIFF, never from counting what we staged:
     // a local tally would still claim the listing was fine after staging was
     // lost, walking straight past the empty-listing guard below.
-    const { listedCount, liveCount, deletionCount } = await store.reconcileDiff(
-      account.id,
-      startSeq,
-    );
+    const { listedCount, liveCount, deletionCount, missingCount } =
+      await store.reconcileDiff(account.id, startSeq, watchesGap);
     if (deletionCount === 0) {
       await store.reconcileEnd(account.id);
-      await finish(null); // a healthy pass clears its own earlier failure
+      await healthy(listedCount, missingCount);
       return;
     }
 
@@ -220,7 +264,7 @@ async function reconcilePass(
       }
       if (done) break;
     }
-    await finish(null);
+    await healthy(listedCount, missingCount);
   } catch (err) {
     await store.reconcileEnd(account.id).catch(() => {});
     if (signal.aborted) return; // cancellation-caused — not a real failure
@@ -242,6 +286,8 @@ export function createPull(ctx: EngineContext) {
     transitionIntents,
     makeSession,
   } = ctx;
+  // Per account: whether its previous completed reconcile pass was short.
+  const shortPasses = new Set<string>();
 
   return {
     run(account: Account): Handle {
@@ -375,6 +421,20 @@ export function createPull(ctx: EngineContext) {
                         await store.read.count({ account: account.id }),
                       ));
               }
+              // A backfill that starts after an earlier one reached live, and
+              // that says it emits the account again (`recount`), counts from
+              // zero: the stored count and estimate belong to the finished
+              // one. `status === 'live'` covers progress written before
+              // `complete` existed. A backfill cut short by a restart, a pause
+              // or an error resumes its count, and so does one that only adds
+              // (no `recount`).
+              let restartCount =
+                fresh.cursor !== null &&
+                (fresh.progress?.complete === true || fresh.status === 'live');
+              // Stored progress still open: its end gets the `complete` mark.
+              let progressOpen =
+                fresh.progress !== undefined &&
+                fresh.progress.complete !== true;
               // §5.3: a folder-scoped account that declares no scope (a
               // legacy account before its first Save) enumerates the
               // connector's defaults — there is no declared set to reconcile
@@ -407,6 +467,7 @@ export function createPull(ctx: EngineContext) {
                   // mass-archive (root removal, re-scope).
                   allowance,
                   admission,
+                  shortPasses,
                 ).catch((err) => {
                   // reconcilePass handles its own errors internally and
                   // should never throw — this is a defensive backstop so a
@@ -432,6 +493,14 @@ export function createPull(ctx: EngineContext) {
                   return;
                 }
                 status = batch.phase === 'backfill' ? 'backfilling' : 'live';
+                if (batch.phase === 'backfill' && restartCount) {
+                  // Decided by the backfill's first batch, once.
+                  if (batch.recount === true) {
+                    progressDone = 0;
+                    progressEstimate = undefined;
+                  }
+                  restartCount = false;
+                }
                 const { items } = batch;
                 // Backfill can omit an estimate for any page. Keep its count
                 // aligned to the cursor, and leave routine live updates out.
@@ -449,6 +518,24 @@ export function createPull(ctx: EngineContext) {
                         ...(intermediate ? { base: progressDone } : {}),
                       }
                     : undefined;
+                if (trackProgress) progressOpen = true;
+                // The first commit of a run that carries 'live' while the
+                // stored progress is open ends that backfill's count. A live
+                // batch that tracks progress (it carries an estimate: a
+                // watcher that ends its enumeration live and never ends its
+                // stream) counts its own items; any other does not.
+                const markEnd = () => {
+                  if (!progressOpen || status !== 'live') return undefined;
+                  progressOpen = false;
+                  return {
+                    done: progressDone + (trackProgress ? items.length : 0),
+                    totalEstimate: trackProgress
+                      ? totalEstimate
+                      : progressEstimate,
+                    itemBased: true as const,
+                    complete: true as const,
+                  };
+                };
                 const relink: Array<{
                   child: ExternalRef;
                   parent: ExternalRef;
@@ -551,7 +638,8 @@ export function createPull(ctx: EngineContext) {
                             deletions: batch.deletions,
                             cursor: batch.cursor,
                             status,
-                            progress: progressAt(items.length, false),
+                            progress:
+                              markEnd() ?? progressAt(items.length, false),
                             error: null,
                             errorScope,
                             relink: relink.length ? relink : undefined,
@@ -614,6 +702,14 @@ export function createPull(ctx: EngineContext) {
                 documents: [],
                 cursor: ((await store.account(account.id)) ?? account).cursor,
                 status,
+                progress: progressOpen
+                  ? {
+                      done: progressDone,
+                      totalEstimate: progressEstimate,
+                      itemBased: true,
+                      complete: true,
+                    }
+                  : undefined,
                 error: null,
                 errorScope,
               });

@@ -247,6 +247,234 @@ describe('engine', () => {
     expect(acc?.progress).toMatchObject({ done: 7, totalEstimate: 7 });
   });
 
+  describe('backfill progress restarts', () => {
+    /** A source whose pull replays `script.pages` whatever the cursor. */
+    function scriptedSource(script: {
+      pages: Array<Batch<number, DocumentInput>>;
+    }): Source<number, DocumentInput> {
+      return {
+        descriptor: {
+          id: 'fake',
+          name: 'Fake',
+          documentTypes: ['note'],
+          auth: 'none',
+        },
+        async connect() {
+          return { identifier: 'fake@test' };
+        },
+        async *pull() {
+          for (const page of script.pages) yield page;
+        },
+        toDocument: (item) => item,
+      };
+    }
+
+    async function connectOne(
+      engine: ReturnType<typeof makeEngine>,
+      source: Source<number, DocumentInput>,
+    ): Promise<Account> {
+      return engine.connect(source, {
+        oauth: async () => ({}),
+        showQr: () => {},
+        prompt: async () => ({}),
+        status: () => {},
+        pickFolders: async () => [],
+      });
+    }
+
+    /** Runs one cycle to its clean finish (status live, cursor `cursor`). */
+    async function runToLive(
+      engine: ReturnType<typeof makeEngine>,
+      account: Account,
+      cursor: number,
+    ): Promise<Account> {
+      const handle = engine.run(account);
+      await waitFor(async () => {
+        const acc = await store.account(account.id);
+        return acc?.cursor === cursor && acc.status === 'live';
+      });
+      await handle.stop();
+      return (await store.account(account.id))!;
+    }
+
+    const newBackfill = (): Array<Batch<number, DocumentInput>> => [
+      {
+        phase: 'backfill',
+        items: [doc('n1'), doc('n2'), doc('n3')],
+        cursor: 6,
+        estimateTotal: 3,
+        recount: true,
+      },
+    ];
+
+    it('a backfill that starts after a finished one counts from zero', async () => {
+      const source = scriptedSource({ pages: newBackfill() });
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+      await store.commit({
+        account: account.id,
+        documents: [],
+        cursor: 5,
+        status: 'live',
+        progress: {
+          done: 40,
+          totalEstimate: 40,
+          itemBased: true,
+          complete: true,
+        },
+      });
+
+      const acc = await runToLive(engine, account, 6);
+
+      expect(acc.progress).toMatchObject({ done: 3, totalEstimate: 3 });
+    });
+
+    it('a backfill that starts on progress written before the complete mark (status live) counts from zero', async () => {
+      const source = scriptedSource({ pages: newBackfill() });
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+      await store.commit({
+        account: account.id,
+        documents: [],
+        cursor: 5,
+        status: 'live',
+        progress: { done: 40, totalEstimate: 40, itemBased: true },
+      });
+
+      const acc = await runToLive(engine, account, 6);
+
+      expect(acc.progress).toMatchObject({ done: 3, totalEstimate: 3 });
+    });
+
+    it('a backfill that only adds (no recount) keeps adding to the finished count', async () => {
+      // A folder just added: 3 new items against a whole-account estimate.
+      const source = scriptedSource({
+        pages: [
+          {
+            phase: 'backfill',
+            items: [doc('n1'), doc('n2'), doc('n3')],
+            cursor: 6,
+            estimateTotal: 43,
+          },
+        ],
+      });
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+      await store.commit({
+        account: account.id,
+        documents: [],
+        cursor: 5,
+        status: 'live',
+        progress: {
+          done: 40,
+          totalEstimate: 40,
+          itemBased: true,
+          complete: true,
+        },
+      });
+
+      const acc = await runToLive(engine, account, 6);
+
+      expect(acc.progress).toMatchObject({ done: 43, totalEstimate: 43 });
+    });
+
+    it('a watcher that ends its enumeration live with an estimate, and keeps its stream open, marks its count complete', async () => {
+      // The stream never ends, so only the batch's own commit can mark it.
+      const source: Source<number, DocumentInput> = {
+        ...scriptedSource({ pages: [] }),
+        async *pull(session) {
+          yield {
+            phase: 'live',
+            items: [doc('w1'), doc('w2')],
+            cursor: 1,
+            estimateTotal: 2,
+          };
+          await new Promise<void>((resolve) => {
+            session.signal.addEventListener('abort', () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      };
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+
+      const handle = engine.run(account);
+      try {
+        await waitFor(
+          async () =>
+            (await store.account(account.id))?.progress?.complete === true,
+        );
+        expect((await store.account(account.id))?.progress).toEqual({
+          done: 2,
+          totalEstimate: 2,
+          itemBased: true,
+          complete: true,
+        });
+      } finally {
+        await handle.stop();
+      }
+    });
+
+    it('a backfill interrupted mid-way keeps its count when it resumes', async () => {
+      const source = scriptedSource({ pages: newBackfill() });
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+      await store.commit({
+        account: account.id,
+        documents: [],
+        cursor: 5,
+        status: 'backfilling',
+        progress: { done: 10, totalEstimate: 40, itemBased: true },
+      });
+
+      const acc = await runToLive(engine, account, 6);
+
+      expect(acc.progress).toMatchObject({ done: 13, totalEstimate: 3 });
+    });
+
+    it('a backfill that reaches live marks its progress complete, and a later backfill after a pause counts from zero', async () => {
+      const script = {
+        pages: [
+          {
+            phase: 'backfill',
+            items: [doc('a'), doc('b')],
+            cursor: 1,
+            estimateTotal: 2,
+          },
+          { phase: 'live', items: [doc('c')], cursor: 2 },
+        ] as Array<Batch<number, DocumentInput>>,
+      };
+      const source = scriptedSource(script);
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+
+      const first = await runToLive(engine, account, 2);
+      expect(first.progress).toEqual({
+        done: 2,
+        totalEstimate: 2,
+        itemBased: true,
+        complete: true,
+      });
+
+      // Paused, then resumed: resume commits 'connecting' before running.
+      await store.setAccountStatus(account.id, { status: 'paused' });
+      await store.setAccountStatus(account.id, { status: 'connecting' });
+      script.pages = [
+        {
+          phase: 'backfill',
+          items: [doc('d'), doc('e'), doc('f')],
+          cursor: 3,
+          estimateTotal: 3,
+          recount: true,
+        },
+      ];
+
+      const second = await runToLive(engine, account, 3);
+      expect(second.progress).toMatchObject({ done: 3, totalEstimate: 3 });
+    });
+  });
+
   it('attach: worker consumes the feed, emits documents, records outcomes', async () => {
     const source = fakeSource();
     const engine = makeEngine(source);
@@ -2529,9 +2757,12 @@ describe('engine', () => {
 
       // The staged listing evaporated; the diff sees nothing listed and so
       // everything missing — exactly what a restarted worker reports.
-      const diff = jest
-        .spyOn(store, 'reconcileDiff')
-        .mockResolvedValue({ listedCount: 0, liveCount: 3, deletionCount: 3 });
+      const diff = jest.spyOn(store, 'reconcileDiff').mockResolvedValue({
+        listedCount: 0,
+        liveCount: 3,
+        deletionCount: 3,
+        missingCount: 0,
+      });
       const archive = jest.spyOn(store, 'reconcileArchiveChunk');
 
       const handle = engine.run(account);
@@ -3252,6 +3483,154 @@ describe('engine', () => {
         await handle.stop();
 
         expect(acc?.lastError).toBeFalsy();
+      });
+    });
+
+    describe('listing gap notice', () => {
+      const GAP_NOTICE =
+        'reconcile: incomplete: 100 of 100 items at the source are not in the index. Sync is not picking them up.';
+
+      const refs = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+          externalId: `i${i}`,
+          type: 'note',
+        }));
+
+      function gapSource(
+        listed: number,
+        listsEveryItem: boolean,
+      ): Source<number, DocumentInput> {
+        const base = hangingSource({
+          async *reconcile() {
+            const all = refs(listed);
+            for (let i = 0; i < all.length; i += 500)
+              yield all.slice(i, i + 500);
+          },
+        });
+        return {
+          ...base,
+          descriptor: { ...base.descriptor, listsEveryItem },
+        };
+      }
+
+      async function connectOne(
+        engine: ReturnType<typeof makeEngine>,
+        source: Source<number, DocumentInput>,
+      ): Promise<Account> {
+        return engine.connect(source, {
+          oauth: async () => ({}),
+          showQr: () => {},
+          prompt: async () => ({}),
+          status: () => {},
+          pickFolders: async () => [],
+        });
+      }
+
+      /** Seeds an account holding documents i0..i(indexed-1). */
+      async function seedLive(
+        source: Source<number, DocumentInput>,
+        indexed: number,
+        status: 'live' | 'backfilling' = 'live',
+      ): Promise<{ engine: ReturnType<typeof makeEngine>; account: Account }> {
+        const engine = makeEngine(source);
+        const account = await connectOne(engine, source);
+        const docs = refs(indexed).map((r) => doc(r.externalId));
+        await store.commit({
+          account: account.id,
+          documents: docs.slice(0, 1000),
+          cursor: 1,
+          status,
+        });
+        for (let i = 1000; i < docs.length; i += 1000) {
+          // eslint-disable-next-line no-await-in-loop
+          await store.commit({
+            account: account.id,
+            documents: docs.slice(i, i + 1000),
+            cursor: 1,
+          });
+        }
+        return { engine, account };
+      }
+
+      /** One cycle: waits for its pass to reach the diff, then stops, which
+       *  awaits the rest of the pass. Returns the account's last error. */
+      async function cycle(
+        engine: ReturnType<typeof makeEngine>,
+        account: Account,
+      ): Promise<string | undefined> {
+        const diff = jest.spyOn(store, 'reconcileDiff');
+        const before = diff.mock.calls.length;
+        const handle = engine.run(account);
+        await waitFor(async () => diff.mock.calls.length > before, 10000);
+        await handle.stop();
+        return (await store.account(account.id))?.lastError;
+      }
+
+      it('notes the gap on the second short pass in a row, and a pass that finds everything indexed clears it', async () => {
+        const source = gapSource(100, true);
+        const { engine, account } = await seedLive(source, 0);
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBe(GAP_NOTICE);
+
+        const docs = refs(100).map((r) => doc(r.externalId));
+        await store.commit({ account: account.id, documents: docs, cursor: 1 });
+        expect(await cycle(engine, account)).toBeUndefined();
+      });
+
+      it('does not carry a streak from one account to another', async () => {
+        const source = gapSource(100, true);
+        const { engine, account } = await seedLive(source, 0);
+        const other = await store.createAccount({
+          source: 'fake-reconcile',
+          identifier: 'other@test',
+        });
+        await store.commit({
+          account: other.id,
+          documents: [],
+          cursor: 1,
+          status: 'live',
+        });
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        // The other account's first short pass is its first sighting.
+        expect(await cycle(engine, other)).toBeUndefined();
+      });
+
+      it('records nothing for a source that does not declare listsEveryItem', async () => {
+        const source = gapSource(100, false);
+        const { engine, account } = await seedLive(source, 0);
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+      });
+
+      it('records nothing when the account was backfilling at cycle start', async () => {
+        const source = gapSource(100, true);
+        const { engine, account } = await seedLive(source, 0, 'backfilling');
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+      });
+
+      it('records nothing when 50 of 100 listed items are missing (not above 50)', async () => {
+        const source = gapSource(100, true);
+        const { engine, account } = await seedLive(source, 50);
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+      });
+
+      it('records nothing when 200 of 10000 listed items are missing (not above 2%)', async () => {
+        const source = gapSource(10000, true);
+        const { engine, account } = await seedLive(source, 9800);
+
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
+        expect(await cycle(engine, account)).toBeUndefined();
       });
     });
   });

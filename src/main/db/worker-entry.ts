@@ -247,8 +247,16 @@ async function runSyncRole(): Promise<void> {
           return null;
         },
         reconcileDiff: (args) => {
-          const a = args as { accountId: string; startSeq: Seq };
-          return writeTx.reconcileDiff(a.accountId, a.startSeq);
+          const a = args as {
+            accountId: string;
+            startSeq: Seq;
+            countMissing?: boolean;
+          };
+          return writeTx.reconcileDiff(
+            a.accountId,
+            a.startSeq,
+            a.countMissing === true,
+          );
         },
         reconcileArchiveChunk: (args) => {
           const a = args as {

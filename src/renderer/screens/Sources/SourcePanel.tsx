@@ -24,7 +24,19 @@ export function SourceProblem(props: {
   const a = props.entry.account;
   const status = sourceStatus(a);
   const [why, setWhy] = useState(false);
-  if (status.label === null || status.fixes.length === 0) return null;
+  if (status.label === null) return null;
+  // A problem with no fix (a notice) still shows its label and sentence.
+  if (status.fixes.length === 0) {
+    if (status.problem === null) return null;
+    return (
+      <div className="src-problem">
+        <Status tone={status.tone}>{status.label}</Status>
+        <p className="src-problem-why">
+          {status.problem.title}. {status.problem.sub}
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="src-problem">
       <Status tone={status.tone}>{status.label}</Status>

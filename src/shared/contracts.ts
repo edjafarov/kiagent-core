@@ -182,6 +182,9 @@ export interface AccountProgress {
    *  cursor and counts up from `base`, never from `done`. Absent = `done`
    *  is aligned with the stored cursor. UI ignores it. */
   base?: number;
+  /** The backfill this counted has reached live; the next backfill starts
+   *  over. UI ignores it. */
+  complete?: true;
 }
 
 export interface Account {
@@ -575,6 +578,11 @@ export interface SourceDescriptor {
    *  Enables the Tracked folders card and `accounts:start-manage-folders`.
    *  A descriptor with this flag MUST implement `manageFolders`. */
   folderScope?: boolean;
+  /** `reconcile()` lists exactly the items `pull()` indexes: every listed ref
+   *  becomes a document of that external id and type. Lets core notice items
+   *  that exist at the source and are not indexed. Leave it off when the
+   *  listing can include items the source skips. */
+  listsEveryItem?: boolean;
   /** Accounts of this source can ORIGINATE email (`draft_message`): the
    *  source's Sender sends as the account's own mailbox, so core asks for
    *  no From address. Without it an extension source is reply-only. */
@@ -601,6 +609,12 @@ export interface Batch<Cursor, Item> {
   deletions?: ExternalRef[];
   cursor: Cursor; // committed WITH the items
   estimateTotal?: number;
+  /** On a backfill batch: this backfill emits the account's items again from
+   *  the start (a re-import), so its progress counts from zero when it begins
+   *  after an earlier backfill finished. Without it a later backfill adds to
+   *  the stored count: right for a source that imports only what is new (a
+   *  folder just added) against a whole-account estimate. */
+  recount?: true;
 }
 
 /** Residual per-account capabilities while pulling — all reads. */

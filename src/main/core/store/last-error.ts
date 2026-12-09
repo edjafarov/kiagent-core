@@ -1,7 +1,10 @@
 import type { ErrorScope } from '@shared/contracts';
+import {
+  LISTING_GAP_PREFIX,
+  RECONCILE_ERROR_PREFIX,
+} from '@shared/reconcile-errors';
 
-/** A reconcile pass's own errors carry this prefix (engine.ts reconcilePass). */
-export const RECONCILE_ERROR_PREFIX = 'reconcile: ';
+export { LISTING_GAP_PREFIX, RECONCILE_ERROR_PREFIX };
 
 /** The `last_error = …` assignment of an account write. `undefined` keeps the
  *  column, a string sets it, `null` clears it — only an error of `scope` when

@@ -133,7 +133,12 @@ describe('parent/child lifetime', () => {
     const diff = await store.reconcileDiff(accountId, startSeq);
     // m1, m2, a.txt, inbox.mbox — attachments and messages-in-a-file are not
     // judged on their own.
-    expect(diff).toEqual({ listedCount: 3, liveCount: 4, deletionCount: 1 });
+    expect(diff).toEqual({
+      listedCount: 3,
+      liveCount: 4,
+      deletionCount: 1,
+      missingCount: 0,
+    });
     await store.reconcileArchive(accountId, startSeq);
     await store.reconcileEnd(accountId);
     expect(await archived('/r/inbox.mbox', 'file')).toBe(true);
@@ -228,7 +233,12 @@ describe('parent/child lifetime', () => {
       [accountId],
     );
     const { diff, n } = await reconcile(['m1']);
-    expect(diff).toEqual({ listedCount: 1, liveCount: 2, deletionCount: 1 });
+    expect(diff).toEqual({
+      listedCount: 1,
+      liveCount: 2,
+      deletionCount: 1,
+      missingCount: 0,
+    });
     expect(n).toBe(1);
     expect(await archived('m2#0#0', 'attachment')).toBe(true);
     expect(await archived('m1#0#0', 'attachment')).toBe(false);
@@ -260,6 +270,7 @@ describe('parent/child lifetime', () => {
       listedCount: 1,
       liveCount: 103,
       deletionCount: 102,
+      missingCount: 0,
     });
     await store.reconcileEnd(accountId);
   });

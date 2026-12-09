@@ -313,7 +313,13 @@ export interface CoreStore extends Store {
    *  proportional to the account may be returned. */
   reconcileBegin(accountId: AccountId): Promise<void>;
   reconcileStage(accountId: AccountId, refs: ExternalRef[]): Promise<void>;
-  reconcileDiff(accountId: AccountId, startSeq: Seq): Promise<ReconcileCounts>;
+  /** `countMissing` also counts listed refs with no live document: one
+   *  index probe per listed ref, so only asked for when it is used. */
+  reconcileDiff(
+    accountId: AccountId,
+    startSeq: Seq,
+    countMissing?: boolean,
+  ): Promise<ReconcileCounts>;
   /** Archives eligible unlisted roots and their descendants, returning the
    *  total number of rows archived. */
   reconcileArchive(accountId: AccountId, startSeq: Seq): Promise<number>;
@@ -1348,12 +1354,13 @@ export function openStore(db: AppDb, deps: StoreDeps): CoreStore {
       else await db.proc!('reconcileStage', { accountId, refs });
     },
 
-    async reconcileDiff(accountId, startSeq) {
+    async reconcileDiff(accountId, startSeq, countMissing = false) {
       return writeTx
-        ? writeTx.reconcileDiff(accountId, startSeq)
+        ? writeTx.reconcileDiff(accountId, startSeq, countMissing)
         : ((await db.proc!('reconcileDiff', {
             accountId,
             startSeq,
+            countMissing,
           })) as ReconcileCounts);
     },
 

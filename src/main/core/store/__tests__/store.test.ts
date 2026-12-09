@@ -1407,6 +1407,45 @@ describe('store', () => {
       listedCount: 2,
       liveCount: 3,
       deletionCount: 1, // 'c' is live but unlisted
+      missingCount: 0,
+    });
+    await store.reconcileEnd(accountId);
+  });
+
+  it('reconcileDiff: missingCount counts listed refs with no live document, and an archived document is not present', async () => {
+    await store.commit({
+      account: accountId,
+      documents: [doc('a'), doc('b')],
+      cursor: 1,
+    });
+    await store.commit({
+      account: accountId,
+      documents: [],
+      deletions: [{ externalId: 'b', type: 'note' }],
+      cursor: 2,
+    });
+    const startSeq = await store.headSeq();
+
+    await store.reconcileBegin(accountId);
+    await store.reconcileStage(accountId, [
+      { externalId: 'a', type: 'note' },
+      { externalId: 'b', type: 'note' }, // only an archived document
+      { externalId: 'x', type: 'note' }, // never indexed
+      { externalId: 'a', type: 'other' }, // same id, another type
+    ]);
+
+    expect(await store.reconcileDiff(accountId, startSeq, true)).toEqual({
+      listedCount: 4,
+      liveCount: 1,
+      deletionCount: 0,
+      missingCount: 3,
+    });
+    // Not asked for: not counted.
+    expect(await store.reconcileDiff(accountId, startSeq)).toEqual({
+      listedCount: 4,
+      liveCount: 1,
+      deletionCount: 0,
+      missingCount: 0,
     });
     await store.reconcileEnd(accountId);
   });
@@ -1458,6 +1497,7 @@ describe('store', () => {
       listedCount: 1,
       liveCount: 1,
       deletionCount: 0,
+      missingCount: 0,
     });
     expect(await store.reconcileArchive(accountId, startSeq)).toBe(0);
     expect(
@@ -1528,6 +1568,7 @@ describe('store', () => {
       listedCount: 1,
       liveCount: 2,
       deletionCount: 1,
+      missingCount: 0,
     });
     await store.reconcileEnd(accountId);
   });
