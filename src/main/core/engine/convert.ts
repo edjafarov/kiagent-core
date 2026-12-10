@@ -46,12 +46,7 @@ export function createConverter(
         markdown: md,
         ocrPages,
         readable,
-      } = await converter.parseDetailed(
-        bytes,
-        mime,
-        filename,
-        signal,
-      );
+      } = await converter.parseDetailed(bytes, mime, filename, signal);
       if (md !== null) {
         const base = {
           ...stripBinary(input),
