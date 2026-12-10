@@ -405,7 +405,9 @@ export interface Query {
    *  within a field, fields AND. `orderBy: 'newest'` forces origin-date
    *  ordering even with `text`. `orderBy: 'nearest'` (listings without
    *  `text` only) orders by distance from now, so upcoming calendar events
-   *  sit next to recent ones instead of after everything a year ahead. */
+   *  sit next to recent ones instead of after everything a year ahead.
+   *  `orderBy: 'oldest'` (listings without `text` only) reverses the
+   *  listing: earliest origin date first. */
   search(q: {
     text?: string;
     type?: string;
@@ -420,7 +422,7 @@ export interface Query {
     hasAttachment?: boolean;
     filename?: string[];
     ext?: string[];
-    orderBy?: 'newest' | 'relevance' | 'nearest';
+    orderBy?: 'newest' | 'relevance' | 'nearest' | 'oldest';
     /** What each row carries. `'full'` (default) = today's rows incl. the whole
      *  markdown. `'snippet'` = `markdown` is '' and `snippet` is always set.
      *  `'metadata'` = `markdown` is '' and there is no snippet work at all. */

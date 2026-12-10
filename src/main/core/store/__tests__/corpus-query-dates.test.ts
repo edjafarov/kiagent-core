@@ -75,6 +75,14 @@ describe('corpus query: day bounds and nearest-first listings', () => {
   const titles = (docs: Array<{ title: string | null }>) =>
     docs.map((d) => d.title);
 
+  it("lists oldest first when asked, so the first row is the memory's oldest document", async () => {
+    const rows = await query.search({ orderBy: 'oldest', limit: 2 });
+    expect(rows.map((r) => r.title)).toEqual([
+      'yesterday late',
+      'first instant of the day',
+    ]);
+  });
+
   test('from_date = to_date = a bare day lists that whole local day', async () => {
     const docs = await query.search({
       fromDate: '2026-10-26',
