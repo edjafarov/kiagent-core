@@ -269,7 +269,7 @@ it('v16 adds the stamp columns to a vault that has none, once', async () => {
   });
   expect(
     c.prepare(`SELECT value FROM meta WHERE key = 'schemaVersion'`).get(),
-  ).toEqual({ value: '27' });
+  ).toEqual({ value: '28' });
 });
 
 describe('account secrets', () => {
