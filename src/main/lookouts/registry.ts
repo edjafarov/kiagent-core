@@ -5,6 +5,7 @@ import type {
   SourcePollResult,
 } from '../../shared/lookout-blocks';
 import { checkParams, checkSchema } from '../../shared/params-schema';
+import { PLACEHOLDER } from './describe';
 
 const CORE_TIMEOUT_MS = 5_000;
 const EXTENSION_TIMEOUT_MS = 30_000;
@@ -241,7 +242,7 @@ function displayProblem(
   if (texts.some((t) => typeof t !== 'string'))
     return `recipe ${decl.id} has a display that is not text`;
   for (const t of texts as string[]) {
-    for (const m of t.matchAll(/\{\{([A-Za-z0-9_]+)\}\}/g)) {
+    for (const m of t.matchAll(PLACEHOLDER)) {
       if (!declared.includes(m[1]))
         return `recipe ${decl.id} display uses {{${m[1]}}}, which is not one of its parameters`;
       if (!required.includes(m[1]))

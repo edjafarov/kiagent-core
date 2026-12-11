@@ -23,8 +23,10 @@ function duration(min: number): string {
 const isScalar = (v: unknown): boolean =>
   typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
 
+export const PLACEHOLDER = /\{\{([A-Za-z0-9_]+)\}\}/g;
+
 export function fill(summary: string, params: Record<string, unknown>): string {
-  return summary.replace(/\{\{([A-Za-z0-9_]+)\}\}/g, (whole, name: string) => {
+  return summary.replace(PLACEHOLDER, (whole, name: string) => {
     if (!Object.prototype.hasOwnProperty.call(params, name)) return whole;
     const v = params[name];
     if (Array.isArray(v))
@@ -76,7 +78,10 @@ function endRules(
   tz?: string,
 ): string[] {
   const rules: string[] = [];
-  if (def.when.stopAfterFirstFiring !== false)
+  // `true` ends it at the first heads-up; unset waits for the rest first.
+  if (def.when.stopAfterFirstFiring === true)
+    rules.push('After the first heads-up');
+  else if (def.when.stopAfterFirstFiring === undefined)
     rules.push('After a heads-up, once nothing else is waiting');
   if (def.when.stopWhenGone === true)
     rules.push('When nothing is left to wait for');

@@ -347,7 +347,7 @@ describe('lookouts service', () => {
     });
 
     it('stores the end date on the draft and says it in the ends step', async () => {
-      const endAt = Date.parse('2026-12-24T22:59:59.999Z');
+      const endAt = Date.parse('2026-12-24T23:30:00.000Z');
       const r = await service.preview({ ...viaRecipe, endAt }, ctx(AI));
       expect(r.problems).toEqual([]);
       expect(store.get('op1')?.endAt).toBe(endAt);
@@ -355,7 +355,7 @@ describe('lookouts service', () => {
         {
           label: 'Ends',
           value:
-            'After a heads-up, once nothing else is waiting or On 24 December 2026',
+            'After a heads-up, once nothing else is waiting or On 25 December 2026',
         },
       ]);
     });

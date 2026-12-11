@@ -135,16 +135,20 @@ describe('buildSteps', () => {
       const step = buildSteps(def(when), endAt, registry, BERLIN).at(-1)!;
       return { say: step.say, ends: fact(step, 'Ends') };
     };
-    const dec24 = Date.parse('2026-12-24T22:59:59.999Z'); // end of the 24th in Berlin
+    // 23:30 UTC on the 24th is already the 25th in Berlin.
+    const dec24 = Date.parse('2026-12-24T23:30:00.000Z');
 
-    it('by default, after a heads-up', () => {
+    it('by default, after a heads-up once nothing else is waiting', () => {
       expect(ends({})).toEqual({
         say: 'Ends after a heads-up, once nothing else is waiting.',
         ends: 'After a heads-up, once nothing else is waiting',
       });
-      expect(ends({ stopAfterFirstFiring: true }).ends).toBe(
-        'After a heads-up, once nothing else is waiting',
-      );
+    });
+    it('after the first heads-up when it is asked to stop at once', () => {
+      expect(ends({ stopAfterFirstFiring: true })).toEqual({
+        say: 'Ends after the first heads-up.',
+        ends: 'After the first heads-up',
+      });
     });
     it('when nothing is left to wait for', () => {
       expect(
@@ -154,7 +158,7 @@ describe('buildSteps', () => {
     });
     it('on the end date, written on the wall clock of the zone', () => {
       expect(ends({ stopAfterFirstFiring: false }, dec24).ends).toBe(
-        'On 24 December 2026',
+        'On 25 December 2026',
       );
     });
     it('when the person stops it, when no rule applies', () => {
@@ -165,7 +169,7 @@ describe('buildSteps', () => {
     });
     it('joins several rules with " or "', () => {
       expect(ends({ stopWhenGone: true, waitMin: 60 }, dec24).ends).toBe(
-        'After a heads-up, once nothing else is waiting or When nothing is left to wait for or On 24 December 2026',
+        'After a heads-up, once nothing else is waiting or When nothing is left to wait for or On 25 December 2026',
       );
     });
   });

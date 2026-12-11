@@ -201,7 +201,7 @@ describe('lookout tools', () => {
     expect(listed.lookouts[0].lastOutcome).toBeNull();
   });
 
-  it('preview_lookout takes display and ends_on (end of that local day) and returns the steps', async () => {
+  it('depends on the machine time zone: preview_lookout takes display and ends_on (end of that local day) and returns the steps', async () => {
     const r = (await callAs('Claude Desktop', 'preview_lookout', {
       request: 'tell me when the landlord answers',
       recipe: 'ext/watch',
