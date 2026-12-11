@@ -250,8 +250,11 @@ export function makeLookoutTools(deps: { coreOps: Run }): McpTool[] {
         } | null;
         if (detail === null) throw new Error('There is no such lookout.');
         const { onDevice } = detail.check as { onDevice?: string };
+        // The check log is for the app's page; an AI client gets the last check.
+        const { recent: _recent, ...check } = detail.check;
         return {
           ...detail,
+          check,
           description: detail.version?.description ?? null,
           ...(typeof onDevice === 'string'
             ? { checked: `Checked on ${onDevice}.` }
