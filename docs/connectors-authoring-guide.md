@@ -1133,6 +1133,11 @@ lookouts up.
   is expanded); `core/query` and another extension's blocks are refused with
   "<extension name> can only use its own lookout sources." A lookout an outside extension creates leaves a quiet
   "added" item for the person; one a bundled extension creates does not.
+`preview` also takes `lookoutId` to change a lookout that exists: `create` then
+adds a new version of the same lookout (items already found are kept and are
+not told again). A change must check the same source block and use the same
+recipe, and it is refused for an ended lookout and for one the extension may
+not manage; an outside extension's change leaves a quiet "changed" item.
 
 ---
 

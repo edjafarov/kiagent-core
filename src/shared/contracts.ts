@@ -2272,7 +2272,10 @@ export interface CapSurfaces {
       /** Checks a lookout and shows a sample; saves a draft, nothing live. An
        *  extension that is not bundled is refused a source that is not its own
        *  (`<its title> can only use its own lookout sources.`), whether it
-       *  comes from a definition or a recipe. */
+       *  comes from a definition or a recipe. With `lookoutId` the draft is a
+       *  change to that lookout: creating it adds a new version of the same
+       *  lookout (same source block and recipe only; never an ended, deleted or
+       *  another extension's lookout). */
       preview(input: PreviewInput): Promise<PreviewResult>;
       /** Creates the lookout the person agreed to, from a preview's draft. */
       create(draftId: string): Promise<Lookout>;

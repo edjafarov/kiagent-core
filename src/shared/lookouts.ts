@@ -146,7 +146,10 @@ export interface PreviewResult {
     | {
         count: number;
         items: LookoutItem[];
-        note: 'these already exist and will not be told' | 'these will be told';
+        /** "these already exist and will not be told" or "these will be told";
+         *  for a change, followed by ". Items already found are kept and are
+         *  not told again." */
+        note: string;
       }
     | { unavailable: string };
 }

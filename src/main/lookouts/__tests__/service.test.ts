@@ -795,6 +795,564 @@ describe('lookouts service', () => {
     });
   });
 
+  describe('changes are new versions of the same lookout', () => {
+    const extA: CoreOpCaller = {
+      client: 'Same Name',
+      transport: 'local',
+      ext: { id: 'ext.a', all: false },
+    };
+    const bundled: CoreOpCaller = {
+      client: 'Bundled thing',
+      transport: 'app',
+      ext: { id: 'ext.core-thing', all: true },
+    };
+    const ENDED = 'This lookout has ended. Set up a new one.';
+    const SWITCH =
+      'A change cannot switch what it checks. Stop this one and set up a new lookout.';
+    const RACE = 'This lookout changed since the preview. Preview it again.';
+    const DELIVERING =
+      'A heads-up from this lookout is still being delivered. Try again in a minute.';
+
+    const runner = () =>
+      createEvaluator({
+        pass: createLookoutPassClient({ _conn: db }, { now: () => now }),
+        blocks: registry,
+        headsUp,
+        emitFired: () => {},
+        now: () => now,
+      });
+    const live = new AbortController().signal;
+
+    /** Previews a change and returns the preview. */
+    const change = async (
+      id: string,
+      over: Partial<Parameters<LookoutsService['preview']>[0]> = {},
+      caller: CoreOpCaller = APP,
+    ) =>
+      service.preview(
+        {
+          request: 'make it hourly',
+          lookoutId: id,
+          definition: definition({ when: { everyMin: 60 } }),
+          ...over,
+        },
+        ctx(caller),
+      );
+    const apply = async (
+      id: string,
+      over: Partial<Parameters<LookoutsService['preview']>[0]> = {},
+      caller: CoreOpCaller = APP,
+    ) => {
+      const p = await change(id, over, caller);
+      if (!p.draftId) throw new Error(p.problems.join('; '));
+      const l = await service.create(p.draftId, ctx(caller));
+      expect(l.id).toBe(id);
+      return l;
+    };
+    const seed = (
+      id: string,
+      key: string,
+      status: 'baseline' | 'waiting' | 'fired',
+      extra: { waitUntil?: number; firedAt?: number } = {},
+    ) =>
+      store.commitPass({
+        lookoutId: id,
+        keyChanges: [{ key, status, firstSeenAt: T0, ...extra }],
+        sourceState: { cursor: 1 },
+      });
+    const keyRow = (id: string, key: string) =>
+      db
+        .prepare(
+          `SELECT status, wait_until, fired_at FROM lookout_keys WHERE lookout_id = ? AND key = ?`,
+        )
+        .get(id, key);
+
+    it('a change to a live lookout is version 2 of it; the ask stays, the version carries the change sentence', async () => {
+      const id = await makeLive('original ask');
+      const p = await change(id);
+      expect(p.problems).toEqual([]);
+      expect(p.editOf).toBe(id);
+      expect(p.sample).toMatchObject({
+        note: expect.stringContaining(
+          'Items already found are kept and are not told again.',
+        ),
+      });
+      // the draft is not a live lookout
+      expect(store.countLive()).toBe(1);
+      const l = await service.create(p.draftId as string, ctx(APP));
+      expect(l).toMatchObject({
+        id,
+        activeVersion: 2,
+        request: 'original ask',
+      });
+      expect(store.list().map((x) => x.id)).toEqual([id]);
+      const detail = await service.get(id, ctx(APP));
+      expect(detail?.version).toMatchObject({
+        version: 2,
+        request: 'make it hourly',
+      });
+      expect(detail?.version?.definition.when.everyMin).toBe(60);
+      expect(detail?.versions.map((v) => v.version)).toEqual([2, 1]);
+      expect(detail?.lookout.name).toBe('original ask');
+    });
+
+    it('the name changes only when the preview gives one', async () => {
+      const id = await makeLive('original ask');
+      const was = store.get(id)?.name;
+      await apply(id);
+      expect(store.get(id)?.name).toBe(was);
+      await apply(id, { name: 'Hourly watch' });
+      expect(store.get(id)?.name).toBe('Hourly watch');
+    });
+
+    it('the end date of the new version replaces the old one', async () => {
+      const id = await makeLive();
+      await apply(id, { endAt: T0 + 30 * 24 * HOUR });
+      expect(store.get(id)?.endAt).toBe(T0 + 30 * 24 * HOUR);
+    });
+
+    it('refuses a lookout that has ended, at preview and at create', async () => {
+      const id = await makeLive();
+      const p = await change(id);
+      await service.manage(id, 'stop', ctx(APP));
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).rejects.toThrow(ENDED);
+      expect((await change(id)).problems).toEqual([ENDED]);
+      const other = await makeLive();
+      store.setState(other, 'expired', 'It reached its end date');
+      expect((await change(other)).problems).toEqual([ENDED]);
+      expect(store.get(id)?.activeVersion).toBe(1);
+    });
+
+    it('refuses a lookout that is deleted or unknown', async () => {
+      const id = await makeLive();
+      await service.manage(id, 'delete', ctx(APP));
+      expect((await change(id)).problems).toEqual([
+        'There is no such lookout.',
+      ]);
+      expect((await change('ghost')).problems).toEqual([
+        'There is no such lookout.',
+      ]);
+    });
+
+    it('refuses a change to another block or another recipe', async () => {
+      registry.registerCore({ ...decl, id: 'core/other' }, async () => ok());
+      const id = await makeLive();
+      expect(
+        (
+          await change(id, {
+            definition: definition({ block: 'core/other' }),
+          })
+        ).problems,
+      ).toEqual([SWITCH]);
+      // same block, but through a recipe the lookout was not made from
+      expect(
+        (
+          await change(id, {
+            recipe: 'ext/watch',
+            params: { q: 'x' },
+            definition: undefined,
+          })
+        ).problems,
+      ).toEqual([SWITCH]);
+      expect(store.get(id)?.activeVersion).toBe(1);
+      // and the reverse: made from a recipe, changed to a bare definition
+      const p = await service.preview(
+        { request: 'r', recipe: 'ext/watch', params: { q: 'x' } },
+        ctx(APP),
+      );
+      await service.create(p.draftId as string, ctx(APP));
+      expect((await change(p.draftId as string, {})).problems).toEqual([
+        SWITCH,
+      ]);
+      // the same recipe is fine
+      expect(
+        (
+          await change(p.draftId as string, {
+            recipe: 'ext/watch',
+            params: { q: 'y' },
+            definition: undefined,
+          })
+        ).problems,
+      ).toEqual([]);
+    });
+
+    it('a scoped extension cannot change another extension’s or the app’s lookout', async () => {
+      registry.setExtension(
+        'ext.a',
+        { title: 'A', hasNet: false },
+        [{ ...decl, id: 'ext.a/t' }],
+        [],
+        async () => ({ status: 'ok', items: [] }),
+      );
+      const app = await makeLive('the app’s');
+      const mine = await makeLive('mine', extA);
+      const notYours = 'This lookout was not set up by Same Name.';
+      const mineDef = definition({ block: 'ext.a/t', when: { everyMin: 60 } });
+      expect(
+        (await change(app, { definition: mineDef }, extA)).problems,
+      ).toEqual([notYours]);
+      expect(
+        (await change('ghost', { definition: mineDef }, extA)).problems,
+      ).toEqual([notYours]);
+      // its own is fine; and a bundled extension may change any
+      expect(
+        (await change(mine, { definition: mineDef }, extA)).problems,
+      ).toEqual([]);
+      expect((await change(app, {}, bundled)).problems).toEqual([]);
+    });
+
+    it('a draft made for a lookout the caller may not manage is refused at create', async () => {
+      const app = await makeLive('the app’s');
+      store.saveDraft({
+        id: 'sneaky',
+        name: '',
+        request: 'take over',
+        createdBy: { client: 'Same Name', transport: 'local', ext: 'ext.a' },
+        endAt: null,
+        editOf: app,
+        baseVersion: 1,
+        version: {
+          definition: definition({ when: { everyMin: 60 } }),
+          description: 'd',
+          blocks: [],
+          egress: [],
+        },
+      });
+      await expect(service.create('sneaky', ctx(extA))).rejects.toThrow(
+        'This lookout was not set up by Same Name.',
+      );
+      expect(store.get(app)?.activeVersion).toBe(1);
+    });
+
+    it('refuses when the lookout changed since the preview', async () => {
+      const id = await makeLive();
+      const first = await change(id);
+      const second = await change(id, { request: 'and again' });
+      await service.create(second.draftId as string, ctx(APP));
+      await expect(
+        service.create(first.draftId as string, ctx(APP)),
+      ).rejects.toThrow(RACE);
+      expect(store.get(id)?.activeVersion).toBe(2);
+    });
+
+    it('refuses while a heads-up from the lookout is still being delivered', async () => {
+      const id = await makeLive();
+      store.commitPass({
+        lookoutId: id,
+        keyChanges: [
+          { key: 'a', status: 'fired', firedAt: T0, firstSeenAt: T0 },
+        ],
+        firing: {
+          id: 'f-pending',
+          lookoutId: id,
+          version: 1,
+          at: T0,
+          status: 'pending',
+          told: 'push',
+          items: [item('a')],
+          title: 't',
+          body: null,
+        },
+      });
+      const p = await change(id);
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).rejects.toThrow(DELIVERING);
+      expect(store.get(id)?.activeVersion).toBe(1);
+      store.finishFiring('f-pending', { status: 'told' });
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).resolves.toMatchObject({ activeVersion: 2 });
+    });
+
+    it('a change is allowed when 20 of 20 are live', async () => {
+      for (let i = 0; i < 20; i += 1) await makeLive(`r${i}`);
+      expect(store.countLive()).toBe(20);
+      await expect(apply('op1')).resolves.toMatchObject({ activeVersion: 2 });
+      expect(store.countLive()).toBe(20);
+    });
+
+    it('a retried create of a consumed edit draft returns the lookout', async () => {
+      const id = await makeLive();
+      const p = await change(id);
+      const first = await service.create(p.draftId as string, ctx(APP));
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).resolves.toEqual(first);
+      expect(store.get(id)?.activeVersion).toBe(2);
+      // the retry does not announce or change anything again
+      expect(
+        db
+          .prepare(
+            'SELECT count(*) n FROM lookout_versions WHERE lookout_id = ?',
+          )
+          .get(id),
+      ).toEqual({ n: 2 });
+    });
+
+    it('keeps every key: the one already told is not told again after the SQL changed', async () => {
+      const id = await makeLive();
+      seed(id, 'a', 'fired', { firedAt: T0 });
+      await apply(id, {
+        definition: definition({ params: { q: 'changed' } }),
+      });
+      answer = ok('a');
+      now = T0 + HOUR;
+      await runner().pass(id, live);
+      now = T0 + 2 * HOUR;
+      await runner().pass(id, live);
+      expect(store.firings(id, 10)).toEqual([]);
+      expect(keyRow(id, 'a')).toMatchObject({ status: 'fired' });
+    });
+
+    it('a changed source parameter makes the next pass a baseline pass for keys not yet known (ignore_existing)', async () => {
+      const id = await makeLive();
+      seed(id, 'a', 'fired', { firedAt: T0 });
+      await apply(id, { definition: definition({ params: { q: 'changed' } }) });
+      expect(store.sourceState(id)).toBeNull();
+      answer = ok('a', 'b');
+      now = T0 + HOUR;
+      await runner().pass(id, live);
+      expect(keyRow(id, 'b')).toMatchObject({ status: 'baseline' });
+      expect(store.firings(id, 10)).toEqual([]);
+      answer = ok('a', 'b', 'c');
+      now = T0 + 2 * HOUR;
+      await runner().pass(id, live);
+      expect(
+        store.firings(id, 10).flatMap((f) => f.items.map((i) => i.key)),
+      ).toEqual(['c']);
+    });
+
+    it('a changed source parameter with include_existing tells keys not yet known', async () => {
+      const id = await makeLive(
+        'r',
+        APP,
+        definition({ when: { baseline: 'include_existing' } }),
+      );
+      seed(id, 'a', 'fired', { firedAt: T0 });
+      await apply(id, {
+        definition: definition({
+          when: { baseline: 'include_existing', everyMin: 60 },
+          params: { q: 'changed' },
+        }),
+      });
+      answer = ok('a', 'z');
+      now = T0 + HOUR;
+      await runner().pass(id, live);
+      expect(
+        store.firings(id, 10).flatMap((f) => f.items.map((i) => i.key)),
+      ).toEqual(['z']);
+    });
+
+    it('unchanged source parameters keep the source state', async () => {
+      const id = await makeLive();
+      seed(id, 'a', 'baseline');
+      await apply(id);
+      expect(store.sourceState(id)).toEqual({ state: { cursor: 1 } });
+      await apply(id, { definition: definition({ params: { q: 'other' } }) });
+      expect(store.sourceState(id)).toBeNull();
+    });
+
+    it('a waiting key gets the new wait counted from when it was first seen; with no wait it is told on the next pass', async () => {
+      const id = await makeLive(
+        'r',
+        APP,
+        definition({ when: { waitMin: 60 } }),
+      );
+      seed(id, 'w', 'waiting', { waitUntil: T0 + 60 * MIN });
+      await apply(id, {
+        definition: definition({ when: { waitMin: 120 } }),
+      });
+      expect(keyRow(id, 'w')).toMatchObject({ wait_until: T0 + 120 * MIN });
+      await apply(id, { definition: definition() });
+      expect(keyRow(id, 'w')).toMatchObject({ wait_until: null });
+      answer = ok('w');
+      now = T0 + HOUR;
+      await runner().pass(id, live);
+      expect(
+        store.firings(id, 10).flatMap((f) => f.items.map((i) => i.key)),
+      ).toEqual(['w']);
+    });
+
+    it('a waiting key whose reply arrives after an edit ends quietly, never a heads-up', async () => {
+      const id = await makeLive(
+        'r',
+        APP,
+        definition({ when: { waitMin: 60, stopWhenGone: true } }),
+      );
+      seed(id, 'w', 'waiting', { waitUntil: T0 + 60 * MIN });
+      await apply(id, {
+        definition: definition({ when: { waitMin: 120, stopWhenGone: true } }),
+      });
+      answer = ok();
+      now = T0 + HOUR;
+      await runner().pass(id, live);
+      expect(store.firings(id, 10)).toEqual([]);
+      expect(keyRow(id, 'w')).toMatchObject({ status: 'gone' });
+    });
+
+    it('a broken lookout becomes active again with its errors reset and its broken heads-up resolved', async () => {
+      const id = await makeLive();
+      store.setState(id, 'broken', 'it failed');
+      store.setRuntime(id, { errors: 3 });
+      await headsUp.add({
+        id: `core.lookouts:broken:${id}:1`,
+        producer: 'core.lookouts',
+        title: 'x stopped working',
+        detail: null,
+        from: 'Lookout: x',
+        notify: false,
+        expiresAt: null,
+      });
+      now = T0 + 5 * MIN;
+      await apply(id);
+      expect(store.get(id)?.state).toBe('active');
+      expect(store.runtime(id)).toMatchObject({ errors: 0, nextRunAt: now });
+      expect(await ids()).toEqual([]);
+    });
+
+    it('a paused lookout stays paused', async () => {
+      const id = await makeLive();
+      await service.manage(id, 'pause', ctx(APP));
+      await apply(id);
+      expect(store.get(id)).toMatchObject({
+        state: 'paused',
+        activeVersion: 2,
+      });
+    });
+
+    it('an edit by an AI client adds a quiet "changed" item; the app adds none', async () => {
+      const id = await makeLive('r', AI);
+      await service.manage(id, 'pause', ctx(APP));
+      await attention.resolve('core.lookouts', `core.lookouts:added:${id}`);
+      await apply(id, {}, AI);
+      const items = await attention.list();
+      expect(items.map((i) => i.id)).toEqual([`core.lookouts:changed:${id}:2`]);
+      expect(items[0]).toMatchObject({
+        title: expect.stringContaining('changed a lookout'),
+      });
+      await apply(id, { request: 'again' }, APP);
+      expect((await ids()).length).toBe(1);
+    });
+
+    it('listeners hear about a change', async () => {
+      const id = await makeLive();
+      const seen = jest.fn();
+      service.onChanged(seen);
+      await apply(id);
+      expect(seen).toHaveBeenCalledTimes(1);
+    });
+
+    it('a change previewed and created on a follower runs on the leader', async () => {
+      answer = ok();
+      const id = await makeLive();
+      const followerDb = new Database(':memory:');
+      migrate(followerDb);
+      const followerOps = createCoreOps({
+        readOnly: () => true,
+        forward: async (req) => {
+          try {
+            return { ok: true, value: await ops.runForwarded(req.payload) };
+          } catch (e) {
+            return {
+              ok: false,
+              code: 'handler',
+              message: e instanceof Error ? e.message : String(e),
+            };
+          }
+        },
+        masterName: () => 'Desktop',
+      });
+      registerLookoutOps(
+        followerOps,
+        createLookoutsService({
+          store: createLookoutStoreClient(
+            { _conn: followerDb },
+            { readOnly: () => true },
+          ),
+          blocks: registry,
+          headsUp,
+          attention,
+          now: () => now,
+          checksOn: () => 'Desktop',
+        }),
+      );
+      const previewed = (await followerOps.run(
+        'lookouts.preview',
+        {
+          request: 'hourly',
+          lookoutId: id,
+          definition: definition({ when: { everyMin: 60 } }),
+        },
+        AI,
+      )) as { draftId: string; problems: string[] };
+      expect(previewed.problems).toEqual([]);
+      await followerOps.run(
+        'lookouts.create',
+        { draftId: previewed.draftId },
+        AI,
+      );
+      expect(store.get(id)?.activeVersion).toBe(2);
+      followerDb.close();
+    });
+
+    it('stop and delete resolve the lookout’s open heads-ups: the broken one and the ones it raised', async () => {
+      for (const action of ['stop', 'delete'] as const) {
+        const id = await makeLive(action);
+        store.commitPass({
+          lookoutId: id,
+          keyChanges: [
+            { key: 'a', status: 'fired', firedAt: T0, firstSeenAt: T0 },
+          ],
+          firing: {
+            id: `fire-${action}`,
+            lookoutId: id,
+            version: 1,
+            at: T0,
+            status: 'told',
+            told: 'push',
+            items: [item('a')],
+            title: 'told',
+            body: null,
+          },
+        });
+        store.finishFiring(`fire-${action}`, {
+          status: 'told',
+          attentionId: `core.lookouts:fire-${action}`,
+        });
+        for (const hid of [
+          `core.lookouts:fire-${action}`,
+          `core.lookouts:broken:${id}:7`,
+        ]) {
+          await headsUp.add({
+            id: hid,
+            producer: 'core.lookouts',
+            title: 'x',
+            detail: null,
+            from: 'Lookout: x',
+            notify: false,
+            expiresAt: null,
+          });
+        }
+        const unrelated = `core.lookouts:unrelated-${action}`;
+        await headsUp.add({
+          id: unrelated,
+          producer: 'core.lookouts',
+          title: 'other',
+          detail: null,
+          from: 'Lookout: y',
+          notify: false,
+          expiresAt: null,
+        });
+        await service.manage(id, action, ctx(APP));
+        expect(await ids()).toEqual([unrelated]);
+        await attention.resolve('core.lookouts', unrelated);
+      }
+    });
+  });
+
   async function makeLive(
     request = 'watch',
     caller: CoreOpCaller = APP,

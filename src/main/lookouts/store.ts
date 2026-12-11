@@ -59,9 +59,43 @@ export interface KeyText {
 /** A draft that was not activated within this long is gone. */
 export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
+/** Why an edit draft cannot be applied: the lookout has ended, is gone, is not
+ *  the caller's, is another kind of check, changed since the preview, or has a
+ *  heads-up still being delivered. */
+export type EditRefusal =
+  | 'ended'
+  | 'gone'
+  | 'not_yours'
+  | 'switch'
+  | 'changed'
+  | 'delivering';
+
 export type ActivateResult =
-  | { ok: true; lookout: Lookout; activated: boolean }
-  | { ok: false; reason: 'expired' | 'full' };
+  | {
+      ok: true;
+      lookout: Lookout;
+      activated: boolean;
+      /** Set when the draft was a change: the version it added. */
+      editedTo?: number;
+      /** The lookout was broken and the change made it active again. */
+      wasBroken?: boolean;
+    }
+  | { ok: false; reason: 'expired' | 'full' }
+  | { ok: false; reason: 'edit'; why: EditRefusal };
+
+/** Parameters compared as data: key order does not matter. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (typeof v === 'object' && v !== null) {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+}
 
 export type ManageAction = 'pause' | 'resume' | 'stop' | 'delete';
 
@@ -212,6 +246,8 @@ interface LookoutRow {
   active_version: number | null;
   created_at: number;
   deleted_at: number | null;
+  edit_of: string | null;
+  base_version: number | null;
 }
 
 interface FiringRow {
@@ -277,6 +313,116 @@ export function createLookoutStore(
       | LookoutRow
       | undefined;
 
+  /** A change draft becomes the next version of the lookout it is for, in the
+   *  caller's transaction. Nothing the lookout found is touched except what
+   *  the new version's own words change (see the comments below). */
+  const applyEdit = (
+    draft: LookoutRow,
+    now: number,
+    onlyExt: string | undefined,
+  ): ActivateResult => {
+    const refuse = (why: EditRefusal): ActivateResult => ({
+      ok: false,
+      reason: 'edit',
+      why,
+    });
+    const target = getRow(draft.edit_of as string);
+    if (
+      !target ||
+      target.deleted_at !== null ||
+      target.active_version === null
+    ) {
+      return refuse('gone');
+    }
+    if (onlyExt !== undefined && target.created_ext !== onlyExt) {
+      return refuse('not_yours');
+    }
+    if (target.state === 'stopped' || target.state === 'expired') {
+      return refuse('ended');
+    }
+    const was = store.version(target.id, target.active_version);
+    const next = store.version(draft.id, 1);
+    if (!was || !next) return { ok: false, reason: 'expired' };
+    if (
+      was.definition.source.block !== next.definition.source.block ||
+      (was.recipe ?? null) !== (next.recipe ?? null)
+    ) {
+      return refuse('switch');
+    }
+    if (target.active_version !== draft.base_version) return refuse('changed');
+    const pending = db
+      .prepare(
+        `SELECT 1 FROM lookout_firings WHERE lookout_id = ? AND status = 'pending' LIMIT 1`,
+      )
+      .get(target.id);
+    if (pending) return refuse('delivering');
+
+    const n =
+      (
+        db
+          .prepare(
+            `SELECT MAX(version) v FROM lookout_versions WHERE lookout_id = ?`,
+          )
+          .get(target.id) as { v: number }
+      ).v + 1;
+    db.prepare(
+      `INSERT INTO lookout_versions(lookout_id, version, created_at,
+         definition_json, description, blocks_json, egress_json,
+         display_json, steps_json, request, recipe)
+       SELECT ?, ?, ?, definition_json, description, blocks_json, egress_json,
+              display_json, steps_json, request, recipe
+         FROM lookout_versions WHERE lookout_id = ? AND version = 1`,
+    ).run(target.id, n, now, draft.id);
+    // The ask stays; the name changes only when the preview gave one.
+    db.prepare(
+      `UPDATE lookouts SET active_version = ?, end_at = ?,
+              name = CASE WHEN ? <> '' THEN ? ELSE name END
+        WHERE id = ?`,
+    ).run(n, draft.end_at, draft.name, draft.name, target.id);
+
+    // Keys are all kept. A waiting key's wait is counted again from when it was
+    // first seen; without a wait it is told on the next pass if still there.
+    const { waitMin } = next.definition.when;
+    db.prepare(
+      `UPDATE lookout_keys
+          SET wait_until = ${waitMin === undefined ? 'NULL' : 'first_seen_at + ?'}
+        WHERE lookout_id = ? AND status = 'waiting'
+          AND wait_until IS NOT ${waitMin === undefined ? 'NULL' : '(first_seen_at + ?)'}`,
+    ).run(
+      ...(waitMin === undefined
+        ? [target.id]
+        : [waitMin * 60_000, target.id, waitMin * 60_000]),
+    );
+    // New source parameters: the next pass has no saved state, so it is a
+    // baseline pass for the keys not yet known.
+    if (
+      canonical(was.definition.source.params) !==
+      canonical(next.definition.source.params)
+    ) {
+      db.prepare(`DELETE FROM lookout_source_state WHERE lookout_id = ?`).run(
+        target.id,
+      );
+    }
+    const wasBroken = target.state === 'broken';
+    if (wasBroken) store.setState(target.id, 'active');
+    store.setRuntime(target.id, { errors: 0, nextRunAt: now });
+    // The draft is consumed: its words go, a marker stays for a retried create.
+    db.prepare(`DELETE FROM lookout_versions WHERE lookout_id = ?`).run(
+      draft.id,
+    );
+    db.prepare(`UPDATE lookouts SET deleted_at = ? WHERE id = ?`).run(
+      now,
+      draft.id,
+    );
+    return {
+      ok: true,
+      lookout: toLookout(getRow(target.id) as LookoutRow),
+      activated: true,
+      editedTo: n,
+      wasBroken,
+    };
+  };
+
   const store: LookoutStore = {
     saveDraft(input) {
       writable('save a lookout');
@@ -326,11 +472,26 @@ export function createLookoutStore(
       writable('activate a lookout');
       return db.transaction((): ActivateResult => {
         const row = getRow(draftId);
-        if (!row || row.deleted_at !== null) {
-          return { ok: false, reason: 'expired' };
-        }
+        if (!row) return { ok: false, reason: 'expired' };
         // A draft someone else previewed is as good as gone to this caller.
         if (onlyExt !== undefined && row.created_ext !== onlyExt) {
+          return { ok: false, reason: 'expired' };
+        }
+        if (row.deleted_at !== null) {
+          // A consumed edit draft stays as a marker (deleted, its words gone):
+          // a retried create finds the change already made.
+          const done =
+            row.edit_of !== null && row.base_version !== null
+              ? getRow(row.edit_of)
+              : undefined;
+          if (
+            done &&
+            done.deleted_at === null &&
+            done.active_version !== null &&
+            done.active_version > (row.base_version as number)
+          ) {
+            return { ok: true, lookout: toLookout(done), activated: false };
+          }
           return { ok: false, reason: 'expired' };
         }
         if (row.active_version !== null) {
@@ -339,6 +500,7 @@ export function createLookoutStore(
         if (row.created_at < now - DRAFT_TTL_MS) {
           return { ok: false, reason: 'expired' };
         }
+        if (row.edit_of !== null) return applyEdit(row, now, onlyExt);
         if (store.countLive() >= max) return { ok: false, reason: 'full' };
         db.prepare(`UPDATE lookouts SET active_version = 1 WHERE id = ?`).run(
           draftId,

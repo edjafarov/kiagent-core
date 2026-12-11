@@ -548,6 +548,38 @@ describe('extensions contribute lookout blocks through a real forked host', () =
     });
   });
 
+  it('an extension that is not bundled can change its own lookout, not another’s', async () => {
+    const twin = (method: string, ...args: unknown[]) =>
+      call('twin.call', { method, args });
+    const preview = (await viaSource('preview', {
+      request: 'my own ticks',
+      definition: definition('ext.lookout-source/ticks', ['m']),
+    })) as { draftId: string };
+    const mine = (await viaSource('create', preview.draftId)) as {
+      id: string;
+    };
+    const sameName = 'This lookout was not set up by Lookout source fixture.';
+    const refused = (await twin('preview', {
+      request: 'take it over',
+      lookoutId: mine.id,
+      definition: definition('ext.lookout-twin/ticks', ['m']),
+    })) as { problems: string[] };
+    expect(refused.problems).toEqual([sameName]);
+    const edit = (await viaSource('preview', {
+      request: 'now with another key',
+      lookoutId: mine.id,
+      definition: definition('ext.lookout-source/ticks', ['m', 'n']),
+    })) as { problems: string[]; draftId: string };
+    expect(edit.problems).toEqual([]);
+    expect(await twin('create', edit.draftId)).toMatchObject({
+      message: expect.stringContaining('expired'),
+    });
+    expect(await viaSource('create', edit.draftId)).toMatchObject({
+      id: mine.id,
+      activeVersion: 2,
+    });
+  });
+
   it('a bundled extension creates a lookout without the quiet added item and lists one the app made', async () => {
     const bundled = (method: string, ...args: unknown[]) =>
       call('bundled.call', { method, args });

@@ -234,6 +234,45 @@ describe('lookout tools', () => {
     ]);
   });
 
+  it('preview_lookout with lookout_id changes that lookout: display and ends_on round trip, list_lookouts shows versions, items and counts', async () => {
+    const id = await preview();
+    await callAs('Claude Desktop', 'create_lookout', { draft_id: id });
+    const r = (await callAs('Claude Desktop', 'preview_lookout', {
+      request: 'only until Christmas',
+      lookout_id: id,
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+      display: { summary: 'Until Christmas', assumptions: [] },
+      ends_on: '2026-12-24',
+    })) as { problems: string[]; draft_id: string; editOf: string };
+    expect(r.problems).toEqual([]);
+    expect(r.editOf).toBe(id);
+    const changed = (await callAs('Claude Desktop', 'create_lookout', {
+      draft_id: r.draft_id,
+    })) as { id: string; activeVersion: number; endAt: number };
+    expect(changed).toMatchObject({ id, activeVersion: 2 });
+    expect(new Date(changed.endAt).getDate()).toBe(24);
+    const one = (await callAs(null, 'list_lookouts', { id })) as {
+      version: { version: number; request: string; display: unknown };
+      versions: { version: number; request: string }[];
+      items: unknown[];
+      counts: unknown;
+    };
+    expect(one.version).toMatchObject({
+      version: 2,
+      request: 'only until Christmas',
+      display: { summary: 'Until Christmas' },
+    });
+    expect(one.versions.map((v) => v.version)).toEqual([2, 1]);
+    expect(one.items).toEqual([]);
+    expect(one.counts).toEqual({
+      told: 0,
+      waiting: 0,
+      alreadyThere: 0,
+      endedQuietly: 0,
+    });
+  });
+
   it('ends_on that is not a real date is refused in words', async () => {
     for (const bad of ['tomorrow', '2026-02-30', '2026-12-4']) {
       await expect(

@@ -36,6 +36,7 @@ export const previewLookoutDescription =
   'Check a lookout and show what it would watch, without creating it. Use a recipe from lookout_catalog, or a definition built from its blocks. ' +
   "Give display: a summary of the request in the person's terms, and an assumption for each place where the request left something open (when two readings differ a lot, ask the person first). " +
   'The result has steps, written by the app from what will really run: compare them with what the person asked, and put right any difference, before you call create_lookout. ' +
+  'To change a lookout that exists, pass its lookout_id: create_lookout then adds a new version of the same lookout. ' +
   'Always call this before create_lookout, and show the person the summary, the steps and the sample.';
 
 export const previewLookoutInputSchema = {
@@ -76,6 +77,12 @@ export const previewLookoutInputSchema = {
         },
       },
       required: ['summary'],
+    },
+    lookout_id: {
+      type: 'string',
+      maxLength: ID_MAX,
+      description:
+        'To change a lookout that exists, its id. The result is a draft that adds a new version of that same lookout when you call create_lookout; items it already found are kept and not told again. It must check the same source (and use the same recipe, if any).',
     },
     ends_on: {
       type: 'string',
@@ -197,9 +204,14 @@ export function makeLookoutTools(deps: { coreOps: Run }): McpTool[] {
       call: async (args) => {
         if (typeof args.request !== 'string' || args.request.trim() === '')
           throw new Error('Say what the lookout is for in the request.');
-        const { ends_on: endsOn, ...rest0 } = args;
-        const sent =
-          endsOn === undefined ? args : { ...rest0, endAt: endOfDay(endsOn) };
+        const { ends_on: endsOn, lookout_id: lookoutId, ...rest0 } = args;
+        const sent = {
+          ...rest0,
+          ...(endsOn === undefined ? {} : { endAt: endOfDay(endsOn) }),
+          ...(lookoutId === undefined
+            ? {}
+            : { lookoutId: idOf(lookoutId, 'The lookout_id') }),
+        };
         const r = (await run('lookouts.preview', sent)) as {
           draftId?: string;
         } & Record<string, unknown>;
