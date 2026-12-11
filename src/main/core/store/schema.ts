@@ -21,6 +21,7 @@ import { buildStemView } from '../stemming';
 import { ensureSyncTriggers } from '../sync/tracking';
 import { corpusTooNewMessage } from './corpus-refusal';
 import { META_LEDGER_REKEYED } from './maintenance-keys';
+import { DOCS_RECENCY_PEOPLE_INDEX_SQL } from './people-filter-sql';
 
 /** WHERE text shared VERBATIM by the stats queries in store.ts and the partial
  *  indexes below — SQLite only uses a partial index when the query's WHERE
@@ -113,6 +114,11 @@ const QUERY_INDEXES: ReadonlyArray<{ name: string; sql: string }> = [
   {
     name: 'docs_account_recency',
     sql: `CREATE INDEX docs_account_recency ON documents(account_id, COALESCE(created_at, ingested_at) DESC) WHERE archived_at IS NULL`,
+  },
+  // Backs from:/to:/participant:/label: listings (people-filter-sql.ts).
+  {
+    name: 'docs_recency_people',
+    sql: DOCS_RECENCY_PEOPLE_INDEX_SQL,
   },
   // Backs documentPage({afterSeq}) — change followers (kiagent.people) page
   // by seq; without it every poll sorts the whole documents table.

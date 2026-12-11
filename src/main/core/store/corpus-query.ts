@@ -21,21 +21,11 @@ import {
 } from './fuzzy';
 import { buildLineWindow, DEFAULT_CONTEXT_LINES } from './line-window';
 import { META_CHANGES_FLOOR } from './maintenance-keys';
+import { metadataLower, participantHaystack } from './people-filter-sql';
 import { toAccount, toDocument, type AccountRow, type DocRow } from './rows';
 
 /** Walks the docs_languages index (schema.ts), not the documents table. */
 export const CORPUS_LANGUAGES_SQL = `SELECT DISTINCT languages FROM documents`;
-
-/** Metadata paths scanned by the `participant:` filter — extend as new
- *  connector metadata shapes appear (slack/whatsapp senders etc.). */
-const PARTICIPANT_METADATA_PATHS = [
-  '$.from',
-  '$.to',
-  '$.cc',
-  '$.participants',
-  '$.sender',
-  '$.author',
-] as const;
 
 /** The read surface, in one place: the read worker's allow-list, the proxy and
  *  the fallback wrapper all derive from this list. */
@@ -352,12 +342,24 @@ export function createCorpusQuery(
       const filters: string[] = [];
       const params: AppDbParam[] = [];
       if (!q.includeArchived) filters.push(`d.archived_at IS NULL`);
+      // A people or label filter walks docs_recency_people, which carries
+      // account_id and type. Without ANALYZE stats the planner would take
+      // docs_account_recency (or idx_documents_account_type) for an equality
+      // on either and read every row of the account; the unary + keeps those
+      // terms off any index so the date-ordered walk wins.
+      const viaPeople = Boolean(
+        q.people?.from?.length ||
+          q.people?.to?.length ||
+          q.people?.participant?.length ||
+          q.label?.length,
+      );
+      const col = (name: string) => (viaPeople ? `+d.${name}` : `d.${name}`);
       if (q.type) {
-        filters.push(`d.type = ?`);
+        filters.push(`${col('type')} = ?`);
         params.push(q.type);
       }
       if (q.account) {
-        filters.push(`d.account_id = ?`);
+        filters.push(`${col('account_id')} = ?`);
         params.push(q.account);
       }
       // Bounds apply to the document's ORIGIN date (when the email/message
@@ -379,8 +381,7 @@ export function createCorpusQuery(
       // documented v1 limitation.
       const likeEsc = (v: string) =>
         `%${v.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      const jsonLower = (p: string) =>
-        `lower(COALESCE(json_extract(d.metadata,'${p}'),''))`;
+      const jsonLower = (p: string) => metadataLower(p);
       const orLike = (expr: string, values: string[]) => {
         filters.push(
           `(${values.map(() => `${expr} LIKE ? ESCAPE '\\'`).join(' OR ')})`,
@@ -390,9 +391,7 @@ export function createCorpusQuery(
       if (q.people?.from?.length) orLike(jsonLower('$.from'), q.people.from);
       if (q.people?.to?.length) orLike(jsonLower('$.to'), q.people.to);
       if (q.people?.participant?.length) {
-        const haystack =
-          PARTICIPANT_METADATA_PATHS.map(jsonLower).join(` || char(10) || `);
-        orLike(`(${haystack})`, q.people.participant);
+        orLike(participantHaystack(), q.people.participant);
       }
       if (q.label?.length) {
         // Quoted-token match inside the JSON array text: label:in must not
