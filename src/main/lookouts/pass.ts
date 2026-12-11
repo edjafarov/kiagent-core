@@ -201,12 +201,18 @@ export function createLookoutPass(
         const keyChanges = d.changes.map(
           (c): KeyChange => (c.status === 'gone' ? { ...c, goneAt: now } : c),
         );
-        const keyText = result.items.map(
+        // The first item per key, as decide reads it: two items sharing a key
+        // must not rewrite the key with each other's text on every pass.
+        const firstOf = new Map<string, LookoutItem>();
+        for (const it of result.items) {
+          if (!firstOf.has(it.key)) firstOf.set(it.key, it);
+        }
+        const keyText = [...firstOf.values()].map(
           (it): KeyText => ({
             key: it.key,
             title: textOf(it.title, TITLE_CAP),
             detail: textOf(it.detail, DETAIL_CAP),
-            docId: it.docIds?.[0] ?? null,
+            docId: it.docIds?.[0] || null,
           }),
         );
         if (d.fire.length === 0) {

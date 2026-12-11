@@ -268,6 +268,41 @@ describe('pass operations', () => {
       expect(row('b', 'w')).toMatchObject({ firing_id: null });
     });
 
+    it('two items sharing a key: the first one is kept and later passes write nothing', () => {
+      open('w', { waitMin: 60 });
+      enableTracking(db);
+      const two = [
+        item('a', { title: 'First' }),
+        item('a', { title: 'Second' }),
+      ];
+      settle(two, T0, undefined, 'w');
+      expect(row('a', 'w')).toMatchObject({ title: 'First' });
+      db.prepare(`DELETE FROM sync_rows`).run();
+      settle(two, T0 + 60_000, undefined, 'w');
+      expect(shipped()).toBe(0);
+    });
+
+    it('an empty doc id is stored as no doc id', () => {
+      settle([item('a', { docIds: [''] })], T0, 'f1');
+      expect(row('a')).toMatchObject({ doc_id: null });
+    });
+
+    it('an unavailable pass and an error pass leave no source-state row', () => {
+      ops.settle({
+        lookoutId: 'lk',
+        version: 1,
+        result: { kind: 'unavailable', note: 'n' },
+        now: T0,
+      });
+      ops.settle({
+        lookoutId: 'lk',
+        version: 1,
+        result: { kind: 'error', message: 'm' },
+        now: T0,
+      });
+      expect(store.sourceState('lk')).toBeNull();
+    });
+
     it('every completed answer pass leaves a source-state row, an empty answer too', () => {
       settle([], T0);
       expect(store.sourceState('lk')).toEqual({ state: null });
