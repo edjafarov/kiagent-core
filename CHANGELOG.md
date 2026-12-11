@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.147.0](https://github.com/edjafarov/kiagent-core/compare/v0.146.1...v0.147.0) (2026-12-11)
+
 ## [0.146.1](https://github.com/edjafarov/kiagent-core/compare/v0.146.0...v0.146.1) (2026-12-11)
 
 ## [0.146.0](https://github.com/edjafarov/kiagent-core/compare/v0.145.2...v0.146.0) (2026-12-09)
