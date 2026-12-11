@@ -12,6 +12,7 @@
  */
 import {
   assertBind,
+  SQL_CANCELLED,
   type QuerySqlBind,
   type QuerySqlExecutor,
   type QuerySqlResult,
@@ -86,6 +87,9 @@ interface Job {
   resolve(r: QuerySqlResult): void;
   reject(e: Error): void;
   enqueuedAt: number;
+  onStart?: () => void;
+  /** Removes this job from the queue when its signal aborts. */
+  unlisten?: () => void;
 }
 
 interface ChildReply {
@@ -154,7 +158,10 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
       current = null;
       job.reject(err);
     }
-    for (const j of queue.splice(0)) j.reject(err);
+    for (const j of queue.splice(0)) {
+      j.unlisten?.();
+      j.reject(err);
+    }
   }
 
   function armIdle(): void {
@@ -206,6 +213,7 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
   function startNext(): void {
     clearIdle();
     const job = queue.shift()!;
+    job.unlisten?.();
     const id = nextId;
     nextId += 1;
     const startedAt = now();
@@ -214,6 +222,11 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
     child!.send(
       job.bind ? { id, sql: job.sql, bind: job.bind } : { id, sql: job.sql },
     );
+    try {
+      job.onStart?.();
+    } catch (e) {
+      log('warn', `[sql-runner] onStart threw: ${msg(e)}`);
+    }
   }
 
   function onTimeout(id: number): void {
@@ -305,8 +318,13 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
     else if (state === 'ready' && !current) startNext();
   }
 
-  const exec: QuerySqlExecutor = (sql, bind) =>
+  const exec: QuerySqlExecutor = (sql, bind, execOpts) =>
     new Promise<QuerySqlResult>((resolve, reject) => {
+      const signal = execOpts?.signal;
+      if (signal?.aborted) {
+        reject(new Error(SQL_CANCELLED));
+        return;
+      }
       if (bind !== undefined) {
         try {
           assertBind(bind);
@@ -323,7 +341,26 @@ export function createSqlRunner(opts: SqlRunnerOptions): SqlRunner {
         reject(new Error(SQL_STILL_STOPPING));
         return;
       }
-      queue.push({ sql, bind, resolve, reject, enqueuedAt: now() });
+      const job: Job = {
+        sql,
+        bind,
+        resolve,
+        reject,
+        enqueuedAt: now(),
+        onStart: execOpts?.onStart,
+      };
+      if (signal) {
+        // Only a queued job leaves: one already sent runs to its own end.
+        const onAbort = () => {
+          const at = queue.indexOf(job);
+          if (at < 0) return;
+          queue.splice(at, 1);
+          reject(new Error(SQL_CANCELLED));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        job.unlisten = () => signal.removeEventListener('abort', onAbort);
+      }
+      queue.push(job);
       pump();
     });
 

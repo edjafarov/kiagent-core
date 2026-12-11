@@ -148,11 +148,14 @@ export function createQueryBlock(d: {
   passAt?: (accountIds: string[]) => Promise<number | undefined>;
 }): {
   decl: LookoutBlockDecl;
-  poll(i: SourcePollInput): Promise<SourcePollResult>;
+  poll(
+    i: SourcePollInput,
+    run?: { signal: AbortSignal; started: () => void },
+  ): Promise<SourcePollResult>;
 } {
   return {
     decl,
-    async poll(i) {
+    async poll(i, run) {
       const problems = checkQueryParams(i.params);
       if (problems.length > 0) {
         const [first] = problems;
@@ -174,7 +177,13 @@ export function createQueryBlock(d: {
         // older, never newer than the data.
         asOf = await d.passAt?.(p.dependsOn);
       }
-      const res = await d.exec(p.sql, p.bind);
+      // The time limit counts from when the runner sends the statement; the
+      // reads above and the runner's queue are waiting, not running.
+      const res = await d.exec(
+        p.sql,
+        p.bind,
+        run ? { onStart: run.started, signal: run.signal } : undefined,
+      );
       // A long text value that was cut is not a missing row: only a cut that
       // lost rows is an error, and it says which limit was hit.
       const hint = res.hint ?? '';

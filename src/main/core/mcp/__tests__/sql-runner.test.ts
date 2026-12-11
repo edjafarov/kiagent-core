@@ -92,6 +92,61 @@ describe('createSqlRunner', () => {
     expect(runner.diagnostics().state).toBe('ready');
   });
 
+  it('tells a caller when its statement is sent, not when it is queued', async () => {
+    const { runner, children } = harness();
+    const p1 = runner.exec('SELECT 1');
+    const started = jest.fn();
+    const p2 = runner.exec('SELECT 2', undefined, { onStart: started });
+    children[0].say({ t: 'ready' });
+    expect(started).not.toHaveBeenCalled();
+    children[0].say(reply(1));
+    await p1;
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(children[0].sent.map((s) => s.sql)).toEqual([
+      'SELECT 1',
+      'SELECT 2',
+    ]);
+    children[0].say(reply(2));
+    await p2;
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
+  it('a queued call whose signal aborts leaves the queue and never runs', async () => {
+    const { runner, children } = harness();
+    const p1 = runner.exec('SELECT 1');
+    const ctl = new AbortController();
+    const started = jest.fn();
+    const p2 = failure(
+      runner.exec('SELECT 2', undefined, {
+        onStart: started,
+        signal: ctl.signal,
+      }),
+    );
+    const p3 = runner.exec('SELECT 3');
+    children[0].say({ t: 'ready' });
+    ctl.abort();
+    expect((await p2)?.message).toMatch(/cancelled before it started/);
+    children[0].say(reply(1));
+    await p1;
+    expect(children[0].sent.map((s) => s.sql)).toEqual([
+      'SELECT 1',
+      'SELECT 3',
+    ]);
+    children[0].say(reply(2));
+    await p3;
+    expect(started).not.toHaveBeenCalled();
+  });
+
+  it('a signal already aborted refuses the call without queueing it', async () => {
+    const { runner, spawn } = harness();
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(
+      runner.exec('SELECT 1', undefined, { signal: ctl.signal }),
+    ).rejects.toThrow(/cancelled before it started/);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('sends the bind with the statement, and refuses a bad bind before spawning', async () => {
     const { runner, children, spawn } = harness();
     await expect(runner.exec('SELECT :a', { Bad: 1 })).rejects.toThrow(

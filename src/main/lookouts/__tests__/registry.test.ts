@@ -611,6 +611,77 @@ describe('registry', () => {
     expect(aborted).toBe(true);
   });
 
+  describe('a core block that reports when its work starts', () => {
+    const sleep = (ms: number) =>
+      new Promise<void>((res) => setTimeout(res, ms));
+
+    it('the wait before it starts does not count toward the time-out', async () => {
+      const r = createBlockRegistry({ coreTimeoutMs: 20, coreWaitMs: 1_000 });
+      r.registerCore(
+        decl('core/queued'),
+        async (_i, _signal, started) => {
+          await sleep(60); // queued behind other work
+          started();
+          await sleep(5);
+          return { status: 'ok', items: [] };
+        },
+        { reportsStart: true },
+      );
+      await expect(r.poll('core/queued', input)).resolves.toEqual({
+        status: 'ok',
+        items: [],
+      });
+    });
+
+    it('still waiting at the wait limit: busy, not timed out, and its signal aborts', async () => {
+      const r = createBlockRegistry({ coreTimeoutMs: 1_000, coreWaitMs: 10 });
+      let aborted = false;
+      r.registerCore(
+        decl('core/queued'),
+        (_i, signal) => {
+          signal.addEventListener('abort', () => {
+            aborted = true;
+          });
+          return new Promise(() => {});
+        },
+        { reportsStart: true },
+      );
+      const err = (await r.poll('core/queued', input).catch((e) => e)) as Error;
+      expect(err.name).toBe('BlockBusy');
+      expect(err.message).toBe(
+        'KIAgent was too busy to start this check within 0.01 s',
+      );
+      expect(aborted).toBe(true);
+    });
+
+    it('once started, it times out the run limit after the start', async () => {
+      const r = createBlockRegistry({ coreTimeoutMs: 5, coreWaitMs: 1_000 });
+      let aborted = false;
+      r.registerCore(
+        decl('core/queued'),
+        async (_i, signal, started) => {
+          signal.addEventListener('abort', () => {
+            aborted = true;
+          });
+          started();
+          return new Promise(() => {});
+        },
+        { reportsStart: true },
+      );
+      const err = (await r.poll('core/queued', input).catch((e) => e)) as Error;
+      expect(err.name).toBe('BlockTimeout');
+      expect(err.message).toBe('block core/queued timed out after 5 ms');
+      expect(aborted).toBe(true);
+    });
+
+    it('a block that does not report its start is timed from the call', async () => {
+      const r = createBlockRegistry({ coreTimeoutMs: 5, coreWaitMs: 1_000 });
+      r.registerCore(decl('core/plain'), () => new Promise(() => {}));
+      const err = (await r.poll('core/plain', input).catch((e) => e)) as Error;
+      expect(err.name).toBe('BlockTimeout');
+    });
+  });
+
   it('caps items at 500 and keys at 300 characters', async () => {
     const r = createBlockRegistry();
     r.registerCore(decl('core/many'), async () => ({

@@ -137,7 +137,9 @@ export function createEvaluator(d: {
           kind: 'missing',
           note: `needs ${entry?.owner || def.source.block}`,
         };
-      } else if ((e as Error)?.name === 'BlockTimeout') {
+      } else if ((e as Error)?.name === 'BlockBusy') {
+        // Queued behind other work: not checked now, never toward broken. A
+        // block that started and ran too long (BlockTimeout) is an error.
         result = { kind: 'unavailable', note: messageOf(e) };
       } else {
         result = { kind: 'error', message: messageOf(e) };

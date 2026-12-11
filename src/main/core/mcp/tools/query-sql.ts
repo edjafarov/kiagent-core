@@ -36,9 +36,19 @@ export interface QuerySqlResult {
 export type QuerySqlBind = Record<string, string | number | null>;
 
 /** What the MCP tool (and the runner process) executes SQL with. */
+export interface QuerySqlExecOptions {
+  /** Called once, when this statement starts running (not when queued). */
+  onStart?: () => void;
+  /** Aborted before the statement starts: it never runs. */
+  signal?: AbortSignal;
+}
+
+export const SQL_CANCELLED = 'query_sql: cancelled before it started';
+
 export type QuerySqlExecutor = (
   sql: string,
   bind?: QuerySqlBind,
+  opts?: QuerySqlExecOptions,
 ) => Promise<QuerySqlResult>;
 
 const BIND_NAME = /^[a-z][a-zA-Z0-9_]{0,39}$/;

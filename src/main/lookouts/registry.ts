@@ -7,7 +7,10 @@ import type {
 import { checkParams, checkSchema } from '../../shared/params-schema';
 import { PLACEHOLDER } from './describe';
 
+/** From when a core block's own work starts (its query is sent). */
 const CORE_TIMEOUT_MS = 5_000;
+/** Queued behind other reads and queries before that: busy, not broken. */
+const CORE_WAIT_MS = 120_000;
 const EXTENSION_TIMEOUT_MS = 30_000;
 const MAX_ITEMS = 500;
 const MAX_KEY = 300;
@@ -30,8 +33,7 @@ export class BlockMissing extends Error {
   }
 }
 
-/** A block that did not answer in time: the source could not be checked
- *  now, which is not the definition failing. */
+/** A block that ran past its time limit. */
 export class BlockTimeout extends Error {
   constructor(id: string, ms: number) {
     super(`block ${id} timed out after ${ms} ms`);
@@ -39,13 +41,29 @@ export class BlockTimeout extends Error {
   }
 }
 
+/** A block whose work never started within the wait limit, queued behind
+ *  other work: the source could not be checked now, which is not the
+ *  definition failing. */
+export class BlockBusy extends Error {
+  constructor(waitMs: number) {
+    super(`KIAgent was too busy to start this check within ${waitMs / 1000} s`);
+    this.name = 'BlockBusy';
+  }
+}
+
+export type CorePoll = (
+  i: SourcePollInput,
+  signal: AbortSignal,
+  /** Call when the block's own work starts (e.g. its query is sent): the
+   *  time limit counts from here. Only read with `reportsStart`. */
+  started: () => void,
+) => Promise<SourcePollResult>;
+
 export interface BlockRegistry {
   registerCore(
     decl: LookoutBlockDecl,
-    poll: (
-      i: SourcePollInput,
-      signal: AbortSignal,
-    ) => Promise<SourcePollResult>,
+    poll: CorePoll,
+    opts?: { reportsStart?: boolean },
   ): void;
   setExtension(
     extensionId: string,
@@ -277,10 +295,66 @@ function withTimeout<T>(
   return Promise.race([run(), timeout]).finally(() => clearTimeout(timer));
 }
 
+/** `waitMs` until the block calls started(), then `runMs` from that call.
+ *  Either limit passing aborts the block; a late answer is dropped. */
+function withStartTimeout<T>(
+  run: (started: () => void) => Promise<T>,
+  waitMs: number,
+  runMs: number,
+  id: string,
+  onTimeout: () => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    let begun = false;
+    const end = () => {
+      done = true;
+      clearTimeout(timer);
+    };
+    const fail = (e: Error) => {
+      if (done) return;
+      end();
+      onTimeout();
+      reject(e);
+    };
+    let timer = setTimeout(() => fail(new BlockBusy(waitMs)), waitMs);
+    const started = () => {
+      if (begun || done) return;
+      begun = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new BlockTimeout(id, runMs)), runMs);
+    };
+    let p: Promise<T>;
+    try {
+      p = run(started);
+    } catch (e) {
+      p = Promise.reject(e);
+    }
+    p.then(
+      (v) => {
+        if (done) return;
+        end();
+        resolve(v);
+      },
+      (e: unknown) => {
+        if (done) return;
+        end();
+        reject(e);
+      },
+    );
+  });
+}
+
 export function createBlockRegistry(
-  opts: { coreTimeoutMs?: number; extensionTimeoutMs?: number } = {},
+  opts: {
+    coreTimeoutMs?: number;
+    /** How long a core block that reports its start may wait to start. */
+    coreWaitMs?: number;
+    extensionTimeoutMs?: number;
+  } = {},
 ): BlockRegistry {
   const coreMs = opts.coreTimeoutMs ?? CORE_TIMEOUT_MS;
+  const coreWaitMs = opts.coreWaitMs ?? CORE_WAIT_MS;
   const extMs = opts.extensionTimeoutMs ?? EXTENSION_TIMEOUT_MS;
 
   type Entry = {
@@ -315,7 +389,7 @@ export function createBlockRegistry(
   };
 
   return {
-    registerCore(decl, poll) {
+    registerCore(decl, poll, registerOpts) {
       if (!decl.id.startsWith('core/')) {
         throw new Error(`core block id ${decl.id} must start with core/`);
       }
@@ -327,8 +401,17 @@ export function createBlockRegistry(
         owner: 'core',
         run: (input) => {
           const ctl = new AbortController();
+          if (registerOpts?.reportsStart) {
+            return withStartTimeout(
+              (started) => poll(input, ctl.signal, started),
+              coreWaitMs,
+              coreMs,
+              decl.id,
+              () => ctl.abort(),
+            );
+          }
           return withTimeout(
-            () => poll(input, ctl.signal),
+            () => poll(input, ctl.signal, () => undefined),
             coreMs,
             decl.id,
             () => ctl.abort(),

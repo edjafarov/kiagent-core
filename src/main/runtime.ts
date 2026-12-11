@@ -931,8 +931,10 @@ export function createRuntime(host: RuntimeHost): Runtime {
       }),
       passAt: createPassAt({ accounts: () => p.readsFor('other').accounts() }),
     });
-    lookoutBlocks.registerCore(queryBlock.decl, (input) =>
-      queryBlock.poll(input),
+    lookoutBlocks.registerCore(
+      queryBlock.decl,
+      (input, signal, started) => queryBlock.poll(input, { signal, started }),
+      { reportsStart: true },
     );
     const lookoutStore = createLookoutStoreClient(p.db, {
       readOnly: () => p.sync.readOnly(),

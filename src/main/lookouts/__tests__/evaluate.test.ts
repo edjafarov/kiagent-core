@@ -624,22 +624,43 @@ describe('evaluator', () => {
     expect(await listed()).toEqual([]);
   });
 
-  it('a block that times out could not check now: never counted toward broken', async () => {
+  it('a block still waiting to start could not check now: never counted toward broken', async () => {
     const id = create();
-    registry = createBlockRegistry({ coreTimeoutMs: 5 });
-    registry.registerCore(decl, () => new Promise<never>(() => undefined));
+    registry = createBlockRegistry({ coreTimeoutMs: 1_000, coreWaitMs: 5 });
+    registry.registerCore(decl, () => new Promise<never>(() => undefined), {
+      reportsStart: true,
+    });
     evaluator = evaluatorFor();
     for (let i = 0; i < 4; i += 1) {
       now += 15 * MIN;
       await expect(evaluator.pass(id, live)).resolves.toEqual({
         outcome: 'unavailable',
-        note: `block ${decl.id} timed out after 5 ms`,
+        note: 'KIAgent was too busy to start this check within 0.005 s',
       });
     }
     expect(store.get(id)?.state).toBe('active');
     expect(store.runtime(id)?.errors ?? 0).toBe(0);
     expect(await listed()).toEqual([]);
     expect(shown).toEqual([]);
+  });
+
+  it('a block that runs past its time-out once started is an error', async () => {
+    const id = create();
+    registry = createBlockRegistry({ coreTimeoutMs: 5, coreWaitMs: 1_000 });
+    registry.registerCore(
+      decl,
+      (_i, _signal, started) => {
+        started();
+        return new Promise<never>(() => undefined);
+      },
+      { reportsStart: true },
+    );
+    evaluator = evaluatorFor();
+    await expect(evaluator.pass(id, live)).resolves.toEqual({
+      outcome: 'error',
+      note: `block ${decl.id} timed out after 5 ms`,
+    });
+    expect(store.runtime(id)?.errors).toBe(1);
   });
 
   it('three errors make it broken with one heads-up; a fourth pass does not run', async () => {

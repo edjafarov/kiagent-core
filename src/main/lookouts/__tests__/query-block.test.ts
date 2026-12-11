@@ -236,6 +236,47 @@ describe('core/query', () => {
     expect(passAt).toHaveBeenCalledTimes(1);
   });
 
+  it('reports its start when the runner sends its statement, after the freshness reads', async () => {
+    const events: string[] = [];
+    const { poll } = createQueryBlock({
+      exec: sqlh.exec,
+      freshness: async () => {
+        events.push('freshness');
+        return null;
+      },
+      passAt: async () => {
+        events.push('passAt');
+        return 1;
+      },
+    });
+    const r = await poll(
+      input({ sql: "SELECT 'k' AS key", dependsOn: [account] }),
+      {
+        signal: new AbortController().signal,
+        started: () => events.push('started'),
+      },
+    );
+    expect(r.status).toBe('ok');
+    expect(events).toEqual(['freshness', 'passAt', 'started']);
+  });
+
+  it('an aborted poll does not run its statement', async () => {
+    const exec = jest.fn(sqlh.exec);
+    const ctl = new AbortController();
+    ctl.abort();
+    const { poll } = createQueryBlock({ exec, freshness: async () => null });
+    await expect(
+      poll(input({ sql: "SELECT 'k' AS key", dependsOn: ['none'] }), {
+        signal: ctl.signal,
+        started: () => undefined,
+      }),
+    ).rejects.toThrow(/cancelled before it started/);
+    expect(exec).toHaveBeenCalledWith("SELECT 'k' AS key", undefined, {
+      onStart: expect.any(Function),
+      signal: ctl.signal,
+    });
+  });
+
   it('dependsOn "none" skips the freshness check', async () => {
     const { poll, freshness } = block();
     const r = await poll(

@@ -21,6 +21,7 @@ import {
   querySqlDescription,
   querySqlInputSchema,
   runQuerySql,
+  SQL_CANCELLED,
   type QuerySqlExecutor,
 } from './query-sql';
 
@@ -31,7 +32,11 @@ export function createInProcessSqlExecutor(
   conn: BetterSqlite3.Database,
 ): SqlExecutorHandle {
   return {
-    exec: async (sql, bind) => runQuerySql(conn, sql, bind),
+    exec: async (sql, bind, opts) => {
+      if (opts?.signal?.aborted) throw new Error(SQL_CANCELLED);
+      opts?.onStart?.();
+      return runQuerySql(conn, sql, bind);
+    },
     stop: async () => {},
   };
 }
