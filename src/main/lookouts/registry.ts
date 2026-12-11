@@ -30,6 +30,15 @@ export class BlockMissing extends Error {
   }
 }
 
+/** A block that did not answer in time: the source could not be checked
+ *  now, which is not the definition failing. */
+export class BlockTimeout extends Error {
+  constructor(id: string, ms: number) {
+    super(`block ${id} timed out after ${ms} ms`);
+    this.name = 'BlockTimeout';
+  }
+}
+
 export interface BlockRegistry {
   registerCore(
     decl: LookoutBlockDecl,
@@ -262,7 +271,7 @@ function withTimeout<T>(
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       onTimeout?.();
-      reject(new Error(`block ${id} timed out after ${ms} ms`));
+      reject(new BlockTimeout(id, ms));
     }, ms);
   });
   return Promise.race([run(), timeout]).finally(() => clearTimeout(timer));

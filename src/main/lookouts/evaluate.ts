@@ -137,6 +137,8 @@ export function createEvaluator(d: {
           kind: 'missing',
           note: `needs ${entry?.owner || def.source.block}`,
         };
+      } else if ((e as Error)?.name === 'BlockTimeout') {
+        result = { kind: 'unavailable', note: messageOf(e) };
       } else {
         result = { kind: 'error', message: messageOf(e) };
       }

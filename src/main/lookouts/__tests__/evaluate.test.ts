@@ -624,6 +624,24 @@ describe('evaluator', () => {
     expect(await listed()).toEqual([]);
   });
 
+  it('a block that times out could not check now: never counted toward broken', async () => {
+    const id = create();
+    registry = createBlockRegistry({ coreTimeoutMs: 5 });
+    registry.registerCore(decl, () => new Promise<never>(() => undefined));
+    evaluator = evaluatorFor();
+    for (let i = 0; i < 4; i += 1) {
+      now += 15 * MIN;
+      await expect(evaluator.pass(id, live)).resolves.toEqual({
+        outcome: 'unavailable',
+        note: `block ${decl.id} timed out after 5 ms`,
+      });
+    }
+    expect(store.get(id)?.state).toBe('active');
+    expect(store.runtime(id)?.errors ?? 0).toBe(0);
+    expect(await listed()).toEqual([]);
+    expect(shown).toEqual([]);
+  });
+
   it('three errors make it broken with one heads-up; a fourth pass does not run', async () => {
     const id = create();
     answer = new Error('no such table: foo');
