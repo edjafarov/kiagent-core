@@ -946,7 +946,8 @@ describe('lookouts service', () => {
           })
         ).problems,
       ).toEqual([SWITCH]);
-      // same block, but through a recipe the lookout was not made from
+      // a version with no recipe on record (made before recipes were kept, or
+      // from a definition) may be changed through any recipe on the same block
       expect(
         (
           await change(id, {
@@ -955,7 +956,7 @@ describe('lookouts service', () => {
             definition: undefined,
           })
         ).problems,
-      ).toEqual([SWITCH]);
+      ).toEqual([]);
       expect(store.get(id)?.activeVersion).toBe(1);
       // and the reverse: made from a recipe, changed to a bare definition
       const p = await service.preview(
@@ -966,6 +967,41 @@ describe('lookouts service', () => {
       expect((await change(p.draftId as string, {})).problems).toEqual([
         SWITCH,
       ]);
+      // another recipe than the one it was made from is not
+      registry.setExtension(
+        'ext2',
+        { title: 'Example 2', hasNet: false },
+        [],
+        [
+          {
+            id: 'ext2/watch',
+            title: 'Watch another thing',
+            description: 'Watches another thing',
+            params: {
+              type: 'object',
+              properties: { q: { type: 'string' } },
+              required: ['q'],
+            },
+            definition: {
+              source: { block: 'core/test', params: { q: '{{q}}' } },
+              when: { fire: 'once', baseline: 'ignore_existing', everyMin: 30 },
+              steps: [],
+              endings: [],
+              tell: { notify: 'quiet', capPerDay: 3 },
+            },
+          },
+        ],
+        async () => ({}),
+      );
+      expect(
+        (
+          await change(p.draftId as string, {
+            recipe: 'ext2/watch',
+            params: { q: 'y' },
+            definition: undefined,
+          })
+        ).problems,
+      ).toEqual([SWITCH]);
       // the same recipe is fine
       expect(
         (
@@ -1235,6 +1271,96 @@ describe('lookouts service', () => {
       });
       await apply(id, { request: 'again' }, APP);
       expect((await ids()).length).toBe(1);
+    });
+
+    it('an edit without an end date keeps the lookout’s; null clears it; the stored steps say so', async () => {
+      const id = await makeLive();
+      const end = T0 + 30 * 24 * HOUR;
+      await apply(id, { endAt: end });
+      const kept = await change(id);
+      expect(kept.steps?.at(-1)?.facts[0].value).toMatch(
+        /On \d+ \w+ 2027|On \d+ \w+ 2026/,
+      );
+      await service.create(kept.draftId as string, ctx(APP));
+      expect(store.get(id)?.endAt).toBe(end);
+      const cleared = await change(id, { endAt: null });
+      expect(cleared.problems).toEqual([]);
+      expect(cleared.steps?.at(-1)?.facts[0].value).not.toMatch(/On /);
+      await service.create(cleared.draftId as string, ctx(APP));
+      expect(store.get(id)?.endAt).toBeNull();
+      const detail = await service.get(id, ctx(APP));
+      expect(detail?.version?.steps?.at(-1)?.facts[0].value).not.toMatch(/On /);
+    });
+
+    it('a pass that began before an edit writes nothing when it settles', async () => {
+      const id = await makeLive();
+      const pass = createLookoutPassClient({ _conn: db }, { now: () => now });
+      const begun = await pass.begin({ lookoutId: id, now });
+      if ('skip' in begun) throw new Error('should begin');
+      now = T0 + 5 * MIN;
+      await apply(id, { definition: definition({ params: { q: 'changed' } }) });
+      const settled = await pass.settle({
+        lookoutId: id,
+        version: begun.version.version,
+        result: { kind: 'answer', items: [item('late')], state: { s: 1 } },
+        now,
+        firingId: 'late-firing',
+      });
+      expect(settled.outcome).toBe('nothing');
+      expect(keyRow(id, 'late')).toBeUndefined();
+      expect(store.firings(id, 10)).toEqual([]);
+      expect(store.sourceState(id)).toBeNull();
+      expect(store.runtime(id)?.nextRunAt).toBe(now);
+    });
+
+    it('the edit’s sample note says what happens to items not found yet, per case', async () => {
+      const KEPT = 'Items already found are kept and are not told again.';
+      const id = await makeLive();
+      answer = ok('a');
+      const unchanged = await change(id);
+      expect(unchanged.sample).toMatchObject({
+        note: `${KEPT} Items not found yet can be told.`,
+      });
+      const changedIgnore = await change(id, {
+        definition: definition({ params: { q: 'other' } }),
+      });
+      expect(changedIgnore.sample).toMatchObject({
+        note: `${KEPT} Items not found yet are not told: they count as already there.`,
+      });
+      const changedInclude = await change(id, {
+        definition: definition({
+          params: { q: 'other' },
+          when: { baseline: 'include_existing' },
+        }),
+      });
+      expect(changedInclude.sample).toMatchObject({
+        note: `${KEPT} Items not found yet can be told.`,
+      });
+    });
+
+    it('a change to a lookout deleted after the preview is refused', async () => {
+      const id = await makeLive();
+      const p = await change(id);
+      await service.manage(id, 'delete', ctx(APP));
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).rejects.toThrow('There is no such lookout.');
+    });
+
+    it('a consumed edit draft is pruned with other drafts after the draft lifetime', async () => {
+      const id = await makeLive();
+      const p = await change(id);
+      await service.create(p.draftId as string, ctx(APP));
+      const marker = () =>
+        db
+          .prepare('SELECT count(*) n FROM lookouts WHERE id = ?')
+          .get(p.draftId);
+      expect(marker()).toEqual({ n: 1 });
+      store.prune({ firingsBefore: 0, runsBefore: 0, draftsBefore: T0 - 1 });
+      expect(marker()).toEqual({ n: 1 });
+      store.prune({ firingsBefore: 0, runsBefore: 0, draftsBefore: T0 + 1 });
+      expect(marker()).toEqual({ n: 0 });
+      expect(store.get(id)?.activeVersion).toBe(2);
     });
 
     it('listeners hear about a change', async () => {

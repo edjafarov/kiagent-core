@@ -22,6 +22,7 @@ const METHODS = [
   'items',
   'counts',
   'versions',
+  'firingAttentionIds',
   'due',
   'activeSources',
   'earliestDue',

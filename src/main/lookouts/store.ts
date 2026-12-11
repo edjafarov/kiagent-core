@@ -84,7 +84,7 @@ export type ActivateResult =
   | { ok: false; reason: 'edit'; why: EditRefusal };
 
 /** Parameters compared as data: key order does not matter. */
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
   if (typeof v === 'object' && v !== null) {
     const o = v as Record<string, unknown>;
@@ -220,6 +220,8 @@ export interface LookoutStore {
   firing(id: string): LookoutFiring | null;
   pendingFirings(): LookoutFiring[];
   firings(lookoutId: string, limit: number): LookoutFiring[];
+  /** The attention item id of every firing the lookout raised. */
+  firingAttentionIds(lookoutId: string): string[];
   runtime(id: string): LookoutRuntime | null;
   setRuntime(id: string, patch: Partial<LookoutRuntime>): void;
   logRun(id: string, line: string): void;
@@ -345,7 +347,7 @@ export function createLookoutStore(
     if (!was || !next) return { ok: false, reason: 'expired' };
     if (
       was.definition.source.block !== next.definition.source.block ||
-      (was.recipe ?? null) !== (next.recipe ?? null)
+      (was.recipe !== null && was.recipe !== (next.recipe ?? null))
     ) {
       return refuse('switch');
     }
@@ -994,6 +996,16 @@ export function createLookoutStore(
           )
           .all(lookoutId, limit) as FiringRow[]
       ).map(toFiring);
+    },
+
+    firingAttentionIds(lookoutId) {
+      return (
+        db
+          .prepare(
+            `SELECT id, attention_id FROM lookout_firings WHERE lookout_id = ?`,
+          )
+          .all(lookoutId) as { id: string; attention_id: string | null }[]
+      ).map((r) => r.attention_id ?? `core.lookouts:${r.id}`);
     },
 
     runtime(id) {

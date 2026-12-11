@@ -126,7 +126,7 @@ export type PreviewInput = {
   /** Set to change a lookout that exists instead of making a new one. */
   lookoutId?: string;
   /** Epoch ms the lookout ends at. */
-  endAt?: number;
+  endAt?: number | null;
 } & (
   | { recipe: string; params: Record<string, unknown> }
   | { definition: unknown }
@@ -146,10 +146,11 @@ export interface PreviewResult {
     | {
         count: number;
         items: LookoutItem[];
-        /** "these already exist and will not be told" or "these will be told";
-         *  for a change, followed by ". Items already found are kept and are
-         *  not told again." */
-        note: string;
+        note:
+          | 'these already exist and will not be told'
+          | 'these will be told'
+          | 'Items already found are kept and are not told again. Items not found yet can be told.'
+          | 'Items already found are kept and are not told again. Items not found yet are not told: they count as already there.';
       }
     | { unavailable: string };
 }

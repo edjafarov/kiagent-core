@@ -273,6 +273,33 @@ describe('lookout tools', () => {
     });
   });
 
+  it('a change keeps the end date when ends_on is left out and clears it when ends_on is null', async () => {
+    const first = (await callAs('Claude Desktop', 'preview_lookout', {
+      request: 'until Christmas',
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+      ends_on: '2026-12-24',
+    })) as { draft_id: string };
+    const { id, endAt } = (await callAs('Claude Desktop', 'create_lookout', {
+      draft_id: first.draft_id,
+    })) as { id: string; endAt: number };
+    const edit = async (extra: Record<string, unknown>) => {
+      const r = (await callAs('Claude Desktop', 'preview_lookout', {
+        request: 'tweak',
+        lookout_id: id,
+        recipe: 'ext/watch',
+        params: { q: 'rent' },
+        ...extra,
+      })) as { problems: string[]; draft_id: string };
+      expect(r.problems).toEqual([]);
+      return (await callAs('Claude Desktop', 'create_lookout', {
+        draft_id: r.draft_id,
+      })) as { endAt: number | null };
+    };
+    expect((await edit({})).endAt).toBe(endAt);
+    expect((await edit({ ends_on: null })).endAt).toBeNull();
+  });
+
   it('ends_on that is not a real date is refused in words', async () => {
     for (const bad of ['tomorrow', '2026-02-30', '2026-12-4']) {
       await expect(

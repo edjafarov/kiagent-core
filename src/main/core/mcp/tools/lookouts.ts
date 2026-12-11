@@ -85,9 +85,9 @@ export const previewLookoutInputSchema = {
         'To change a lookout that exists, its id. The result is a draft that adds a new version of that same lookout when you call create_lookout; items it already found are kept and not told again. It must check the same source (and use the same recipe, if any).',
     },
     ends_on: {
-      type: 'string',
+      type: ['string', 'null'],
       description:
-        'Optional date (YYYY-MM-DD) the lookout ends on, at the end of that day. Within a year from today.',
+        'Optional date (YYYY-MM-DD) the lookout ends on, at the end of that day. Within a year from today. On a change, left out keeps the end date; null clears it.',
     },
   },
   required: ['request'],
@@ -207,7 +207,9 @@ export function makeLookoutTools(deps: { coreOps: Run }): McpTool[] {
         const { ends_on: endsOn, lookout_id: lookoutId, ...rest0 } = args;
         const sent = {
           ...rest0,
-          ...(endsOn === undefined ? {} : { endAt: endOfDay(endsOn) }),
+          ...(endsOn === undefined
+            ? {}
+            : { endAt: endsOn === null ? null : endOfDay(endsOn) }),
           ...(lookoutId === undefined
             ? {}
             : { lookoutId: idOf(lookoutId, 'The lookout_id') }),

@@ -21,7 +21,7 @@ import {
   FROM_MAX,
 } from './heads-up-text';
 import type { BlockRegistry } from './registry';
-import type { ManageAction } from './store';
+import { canonical, type ManageAction } from './store';
 import type { LookoutStoreClient } from './store-client';
 import type {
   Lookout,
@@ -74,6 +74,10 @@ const FIRING_LIMIT = 20;
 const SUMMARY_MAX = 400;
 const ASSUMPTIONS_MAX = 6;
 const ASSUMPTION_MAX = 300;
+const EDIT_NOTE_OPEN =
+  'Items already found are kept and are not told again. Items not found yet can be told.' as const;
+const EDIT_NOTE_BASELINE =
+  'Items already found are kept and are not told again. Items not found yet are not told: they count as already there.' as const;
 const EDIT_REFUSALS = {
   ended: 'This lookout has ended. Set up a new one.',
   switch:
@@ -358,6 +362,14 @@ export function createLookoutsService(d: {
     });
   }
 
+  interface EditTarget {
+    id: string;
+    name: string;
+    activeVersion: number;
+    endAt: number | null;
+    params: unknown;
+  }
+
   const notYours = (caller: CoreOpCaller): string =>
     `This lookout was not set up by ${caller.client ?? 'this extension'}.`;
 
@@ -369,7 +381,7 @@ export function createLookoutsService(d: {
     def: LookoutDefinition | null,
     recipeId: string | null,
     caller: CoreOpCaller,
-  ): Promise<string | { id: string; name: string; activeVersion: number }> {
+  ): Promise<string | EditTarget> {
     const only = scopeOf(caller);
     const none =
       only !== undefined ? notYours(caller) : 'There is no such lookout.';
@@ -395,7 +407,9 @@ export function createLookoutsService(d: {
       def &&
       found.version &&
       (found.version.definition.source.block !== def.source.block ||
-        (found.version.recipe ?? null) !== recipeId)
+        // A version made before recipes were kept has none: any recipe on the
+        // same block may change it.
+        (found.version.recipe !== null && found.version.recipe !== recipeId))
     ) {
       return EDIT_REFUSALS.switch;
     }
@@ -403,6 +417,8 @@ export function createLookoutsService(d: {
       id,
       name: found.lookout.name,
       activeVersion: found.lookout.activeVersion,
+      endAt: found.lookout.endAt,
+      params: found.version?.definition.source.params ?? {},
     };
   }
 
@@ -483,7 +499,7 @@ export function createLookoutsService(d: {
     }
 
     let endAt: number | null = null;
-    if (given.endAt !== undefined) {
+    if (given.endAt !== undefined && given.endAt !== null) {
       const t = given.endAt;
       if (typeof t !== 'number' || !Number.isInteger(t)) {
         problems.push('The end date must be a moment in time.');
@@ -545,11 +561,7 @@ export function createLookoutsService(d: {
       }
     }
     // A change: the lookout it is for, and what the person may do with it.
-    let editTarget: {
-      id: string;
-      name: string;
-      activeVersion: number;
-    } | null = null;
+    let editTarget: EditTarget | null = null;
     if (given.lookoutId !== undefined) {
       const refused = await checkEditTarget(
         given.lookoutId,
@@ -561,6 +573,12 @@ export function createLookoutsService(d: {
       editTarget = refused;
     }
     if (problems.length > 0 || !def || !found) return { problems };
+
+    // A change keeps the end date unless it names one (null clears it).
+    if (editTarget && given.endAt === undefined) endAt = editTarget.endAt;
+    const paramsChanged =
+      editTarget !== null &&
+      canonical(editTarget.params) !== canonical(def.source.params);
 
     const polled = await sample(def);
     let sampled: PreviewResult['sample'];
@@ -578,13 +596,13 @@ export function createLookoutsService(d: {
       sampled = {
         count: items.length,
         items: items.slice(0, SAMPLE_ITEMS),
-        note:
-          (def.when.baseline === 'ignore_existing'
+        note: editTarget
+          ? paramsChanged && def.when.baseline === 'ignore_existing'
+            ? EDIT_NOTE_BASELINE
+            : EDIT_NOTE_OPEN
+          : def.when.baseline === 'ignore_existing'
             ? 'these already exist and will not be told'
-            : 'these will be told') +
-          (editTarget
-            ? '. Items already found are kept and are not told again.'
-            : ''),
+            : 'these will be told',
       };
     }
 
@@ -675,10 +693,7 @@ export function createLookoutsService(d: {
       const prefix = brokenPrefix(id);
       const raised = new Set<string>();
       if (what.raised) {
-        const found = await d.store.detail(id, 1000);
-        for (const f of found?.firings ?? []) {
-          raised.add(f.attentionId ?? `core.lookouts:${f.id}`);
-        }
+        for (const a of await d.store.firingAttentionIds(id)) raised.add(a);
       }
       for (const item of await d.attention.list()) {
         if (item.producer !== 'core.lookouts') continue;
