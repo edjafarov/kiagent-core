@@ -430,7 +430,32 @@ describe('engine', () => {
 
       const acc = await runToLive(engine, account, 6);
 
-      expect(acc.progress).toMatchObject({ done: 13, totalEstimate: 3 });
+      // The count is kept (10 + 3). The finished total is never below it.
+      expect(acc.progress).toMatchObject({ done: 13, totalEstimate: 13 });
+    });
+
+    it('a finished backfill that counted more items than the source estimated reports the count as its total', async () => {
+      const source = scriptedSource({
+        pages: [
+          {
+            phase: 'backfill',
+            items: [doc('a'), doc('b'), doc('c')],
+            cursor: 1,
+            estimateTotal: 2,
+          },
+          { phase: 'live', items: [], cursor: 2 },
+        ] as Array<Batch<number, DocumentInput>>,
+      });
+      const engine = makeEngine(source);
+      const account = await connectOne(engine, source);
+
+      const done = await runToLive(engine, account, 2);
+      expect(done.progress).toEqual({
+        done: 3,
+        totalEstimate: 3,
+        itemBased: true,
+        complete: true,
+      });
     });
 
     it('a backfill that reaches live marks its progress complete, and a later backfill after a pause counts from zero', async () => {

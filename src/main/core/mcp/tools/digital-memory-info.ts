@@ -117,7 +117,12 @@ export function makeDigitalMemoryInfoTool(
       identifier: a.identifier,
       status: a.status,
       backfill_done_count: a.progress?.done ?? null,
-      backfill_total_estimate: a.progress?.totalEstimate ?? null,
+      // Never below the count: an estimate that the import has already passed
+      // is known to be wrong (stored "20061 of 8954").
+      backfill_total_estimate:
+        a.progress?.totalEstimate === undefined
+          ? null
+          : Math.max(a.progress.totalEstimate, a.progress.done ?? 0),
       last_sync_at: a.lastSyncAt ?? null,
       last_error: a.lastError ?? null,
     }));

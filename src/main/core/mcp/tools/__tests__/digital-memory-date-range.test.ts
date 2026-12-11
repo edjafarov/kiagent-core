@@ -73,6 +73,23 @@ describe('digital_memory_info date range', () => {
     });
   });
 
+  it('never reports a total below the count: a stored 20061 of 8954 reads as 20061 of 20061', async () => {
+    const acc = (
+      await store.createAccount({ source: 'ms365', identifier: 'a@x' })
+    ).id;
+    await store.commit({
+      account: acc,
+      cursor: 1,
+      documents: [],
+      status: 'live',
+      progress: { done: 20061, totalEstimate: 8954, itemBased: true },
+    });
+    const info = makeDigitalMemoryInfoTool(createCorpusQuery(db).query);
+    const [row] = (await info()).accounts;
+    expect(row.backfill_done_count).toBe(20061);
+    expect(row.backfill_total_estimate).toBe(20061);
+  });
+
   it('has no range when the memory is empty', async () => {
     await store.createAccount({ source: 'gmail', identifier: 'b@x' });
     const info = makeDigitalMemoryInfoTool(createCorpusQuery(db).query);
