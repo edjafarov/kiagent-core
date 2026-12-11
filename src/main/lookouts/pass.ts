@@ -10,13 +10,24 @@ import type { LookoutItem } from '../../shared/lookout-blocks';
 import { SyncReadOnly } from '../core/sync/role';
 import { decide } from './decide';
 import { oneLine, TITLE_MAX } from './heads-up-text';
-import { createLookoutStore, type KeyChange, type LookoutStore } from './store';
+import {
+  createLookoutStore,
+  type KeyChange,
+  type KeyText,
+  type LookoutStore,
+} from './store';
 import type { Lookout, LookoutFiring, LookoutVersion } from './types';
 
 export const STOP_REASON = 'Told you once, then stopped';
 const MAX_ERRORS = 3;
 const DAY = 24 * 60 * 60_000;
 const MIN = 60_000;
+const TITLE_CAP = 200;
+const DETAIL_CAP = 400;
+
+/** One line, cut to `max` code points; empty is no text. */
+const textOf = (text: string | undefined, max: number): string | null =>
+  oneLine(text ?? '', max) || null;
 
 export type BeginResult =
   | { lookout: Lookout; version: LookoutVersion; sourceState: unknown }
@@ -175,8 +186,10 @@ export function createLookoutPass(
         resetErrors(lookoutId);
         const def = a.version.definition;
         const ledger = store.keys(lookoutId);
-        const firstPass =
-          store.sourceState(lookoutId) === null && ledger.length === 0;
+        // A completed answer pass always leaves a source-state row, so no row
+        // means no pass has finished (or a change reset it): unknown keys
+        // follow `baseline`, known keys keep their status.
+        const firstPass = store.sourceState(lookoutId) === null;
         const d = decide(
           ledger,
           result.items,
@@ -185,10 +198,22 @@ export function createLookoutPass(
           firstPass,
           result.asOf,
         );
+        const keyChanges = d.changes.map(
+          (c): KeyChange => (c.status === 'gone' ? { ...c, goneAt: now } : c),
+        );
+        const keyText = result.items.map(
+          (it): KeyText => ({
+            key: it.key,
+            title: textOf(it.title, TITLE_CAP),
+            detail: textOf(it.detail, DETAIL_CAP),
+            docId: it.docIds?.[0] ?? null,
+          }),
+        );
         if (d.fire.length === 0) {
           store.commitPass({
             lookoutId,
-            keyChanges: d.changes,
+            keyChanges,
+            keyText,
             sourceState: result.state,
           });
           if (
@@ -233,15 +258,17 @@ export function createLookoutPass(
         store.commitPass({
           lookoutId,
           keyChanges: [
-            ...d.changes,
+            ...keyChanges,
             ...d.fire.map(
               (it): KeyChange => ({
                 key: it.key,
                 status: 'fired',
                 firedAt: now,
+                firingId: input.firingId,
               }),
             ),
           ],
+          keyText,
           sourceState: result.state,
           firing,
         });
@@ -272,8 +299,13 @@ export function createLookoutPass(
         ) {
           return { stopped: false };
         }
-        const stop = store.version(firing.lookoutId, firing.version)?.definition
-          .when.stopAfterFirstFiring;
+        // The rules now in force, not those the firing was made under: a
+        // change made while it was being told applies to it.
+        const stop =
+          lookout.activeVersion === null
+            ? undefined
+            : store.version(firing.lookoutId, lookout.activeVersion)?.definition
+                .when.stopAfterFirstFiring;
         const waiting = (waitingLeft.get(firing.lookoutId) as { n: number }).n;
         if (stop === true || (stop !== false && waiting === 0)) {
           store.setState(

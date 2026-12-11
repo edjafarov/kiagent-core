@@ -42,6 +42,18 @@ export interface KeyChange {
   firstSeenAt?: number;
   waitUntil?: number | null;
   firedAt?: number | null;
+  goneAt?: number | null;
+  /** The firing this key was committed to. */
+  firingId?: string | null;
+}
+
+/** What one returned item says, kept on its key. Written only when it
+ *  differs from what is stored: every UPDATE on a copied table is shipped. */
+export interface KeyText {
+  key: string;
+  title: string | null;
+  detail: string | null;
+  docId: string | null;
 }
 
 /** A draft that was not activated within this long is gone. */
@@ -159,6 +171,7 @@ export interface LookoutStore {
   commitPass(input: {
     lookoutId: string;
     keyChanges: KeyChange[];
+    keyText?: KeyText[];
     sourceState?: unknown;
     firing?: Omit<LookoutFiring, 'attentionId' | 'note'>;
   }): void;
@@ -720,12 +733,14 @@ export function createLookoutStore(
       db.transaction(() => {
         const at = opts.now();
         const upsert = db.prepare(
-          `INSERT INTO lookout_keys(lookout_id, key, status, first_seen_at, wait_until, fired_at)
-           VALUES(@lookoutId, @key, @status, @firstSeenAt, @waitUntil, @firedAt)
+          `INSERT INTO lookout_keys(lookout_id, key, status, first_seen_at, wait_until, fired_at, gone_at, firing_id)
+           VALUES(@lookoutId, @key, @status, @firstSeenAt, @waitUntil, @firedAt, @goneAt, @firingId)
            ON CONFLICT(lookout_id, key) DO UPDATE SET
              status = excluded.status,
              wait_until = CASE WHEN @hasWait THEN excluded.wait_until ELSE wait_until END,
-             fired_at = CASE WHEN @hasFired THEN excluded.fired_at ELSE fired_at END`,
+             fired_at = CASE WHEN @hasFired THEN excluded.fired_at ELSE fired_at END,
+             gone_at = CASE WHEN @hasGone THEN excluded.gone_at ELSE gone_at END,
+             firing_id = CASE WHEN @hasFiring THEN excluded.firing_id ELSE firing_id END`,
         );
         for (const c of input.keyChanges) {
           upsert.run({
@@ -737,7 +752,21 @@ export function createLookoutStore(
             firedAt: c.firedAt ?? null,
             hasWait: c.waitUntil !== undefined ? 1 : 0,
             hasFired: c.firedAt !== undefined ? 1 : 0,
+            goneAt: c.goneAt ?? null,
+            firingId: c.firingId ?? null,
+            hasGone: c.goneAt !== undefined ? 1 : 0,
+            hasFiring: c.firingId !== undefined ? 1 : 0,
           });
+        }
+        // The WHERE keeps an unchanged key from being updated at all, so no
+        // trigger runs and nothing is shipped to followers.
+        const text = db.prepare(
+          `UPDATE lookout_keys SET title = @title, detail = @detail, doc_id = @docId
+            WHERE lookout_id = @lookoutId AND key = @key
+              AND (title IS NOT @title OR detail IS NOT @detail OR doc_id IS NOT @docId)`,
+        );
+        for (const t of input.keyText ?? []) {
+          text.run({ lookoutId: input.lookoutId, ...t });
         }
         // Always leave a row: its presence is what says "a pass has completed".
         // Without new state an existing one is kept; a first one is `null`.

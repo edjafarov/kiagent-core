@@ -2,8 +2,10 @@ import Database from 'better-sqlite3';
 
 import { migrate } from '../../core/store/schema';
 import { SyncReadOnly } from '../../core/sync/role';
+import { enableTracking } from '../../core/sync/tracking';
 import { createLookoutPass, type LookoutPassOps } from '../pass';
 import { createLookoutStore, type LookoutStore } from '../store';
+import type { LookoutItem } from '../../../shared/lookout-blocks';
 import type { LookoutDefinition } from '../types';
 
 const T0 = 1_700_000_000_000;
@@ -117,6 +119,206 @@ describe('pass operations', () => {
       ops.finish({ firingId: 'f', status: 'told', now: T0 }),
     ).toThrow(SyncReadOnly);
     expect(ops.pending()).toEqual([]);
+  });
+
+  describe('what each key came to, and what a pass is the first of', () => {
+    const item = (
+      key: string,
+      extra: Partial<LookoutItem> = {},
+    ): LookoutItem => ({
+      key,
+      data: {},
+      ...extra,
+    });
+    const settle = (
+      items: LookoutItem[],
+      now: number,
+      firingId?: string,
+      id = 'lk',
+    ) =>
+      ops.settle({
+        lookoutId: id,
+        version: 1,
+        result: { kind: 'answer', items },
+        now,
+        ...(firingId ? { firingId } : {}),
+      });
+    const row = (key: string, id = 'lk') =>
+      db
+        .prepare(
+          `SELECT title, detail, doc_id, gone_at, firing_id FROM lookout_keys
+            WHERE lookout_id = ? AND key = ?`,
+        )
+        .get(id, key);
+    /** Tracked writes to lookout_keys since the log was last emptied. */
+    const shipped = (): number =>
+      (
+        db
+          .prepare(
+            `SELECT count(*) AS n FROM sync_rows WHERE tbl = 'lookout_keys'`,
+          )
+          .get() as { n: number }
+      ).n;
+    const open = (id: string, when: Partial<LookoutDefinition['when']>) => {
+      store.saveDraft({
+        id,
+        name: id,
+        request: 'r',
+        createdBy: { client: null, transport: 'stdio' },
+        endAt: null,
+        version: {
+          definition: { ...def, when: { ...def.when, ...when } },
+          description: 'd',
+          blocks: [],
+          egress: [],
+        },
+      });
+      store.activateDraft(id, { max: 100, now: T0 });
+    };
+
+    it('a pass writes title, detail and the first doc id of a new key', () => {
+      settle(
+        [
+          item('a', {
+            title: 'Invoice 7',
+            detail: 'Due Friday',
+            docIds: ['d1', 'd2'],
+          }),
+        ],
+        T0,
+        'f1',
+      );
+      expect(row('a')).toEqual({
+        title: 'Invoice 7',
+        detail: 'Due Friday',
+        doc_id: 'd1',
+        gone_at: null,
+        firing_id: 'f1',
+      });
+    });
+
+    it('item text is cut to 200 and 400 code points', () => {
+      settle(
+        [item('a', { title: '😀'.repeat(250), detail: 'x'.repeat(500) })],
+        T0,
+        'f1',
+      );
+      const r = row('a') as { title: string; detail: string };
+      expect(Array.from(r.title)).toHaveLength(200);
+      expect(Array.from(r.detail)).toHaveLength(400);
+    });
+
+    it('a later pass with the same text writes nothing to lookout_keys', () => {
+      open('w', { waitMin: 60 });
+      enableTracking(db);
+      settle(
+        [item('a', { title: 'T', detail: 'D', docIds: ['d1'] })],
+        T0,
+        undefined,
+        'w',
+      );
+      expect(shipped()).toBeGreaterThan(0); // the log does see a first write
+      db.prepare(`DELETE FROM sync_rows`).run();
+      settle(
+        [item('a', { title: 'T', detail: 'D', docIds: ['d1'] })],
+        T0 + 60_000,
+        undefined,
+        'w',
+      );
+      expect(shipped()).toBe(0);
+    });
+
+    it('changed text is written', () => {
+      open('w', { waitMin: 60 });
+      enableTracking(db);
+      settle(
+        [item('a', { title: 'T', detail: 'D', docIds: ['d1'] })],
+        T0,
+        undefined,
+        'w',
+      );
+      db.prepare(`DELETE FROM sync_rows`).run();
+      settle(
+        [item('a', { title: 'T2', detail: 'D', docIds: ['d9'] })],
+        T0 + 60_000,
+        undefined,
+        'w',
+      );
+      expect(shipped()).toBe(1);
+      expect(row('a', 'w')).toMatchObject({
+        title: 'T2',
+        detail: 'D',
+        doc_id: 'd9',
+      });
+    });
+
+    it('a key that goes gone gets gone_at', () => {
+      open('w', { waitMin: 60 });
+      settle([item('a')], T0, undefined, 'w');
+      expect((row('a', 'w') as { gone_at: number | null }).gone_at).toBeNull();
+      settle([], T0 + 60_000, undefined, 'w');
+      expect(row('a', 'w')).toMatchObject({ gone_at: T0 + 60_000 });
+    });
+
+    it('committing a firing sets firing_id on exactly the fired keys', () => {
+      open('w', { waitMin: 60 });
+      settle([item('a'), item('b')], T0, undefined, 'w');
+      settle([item('a')], T0 + 61 * 60_000, 'f9', 'w'); // a fires, b goes gone
+      expect(row('a', 'w')).toMatchObject({ firing_id: 'f9' });
+      expect(row('b', 'w')).toMatchObject({ firing_id: null });
+    });
+
+    it('every completed answer pass leaves a source-state row, an empty answer too', () => {
+      settle([], T0);
+      expect(store.sourceState('lk')).toEqual({ state: null });
+    });
+
+    it('with keys but no source-state row, new keys follow the baseline and known keys keep their status', () => {
+      open('b', { baseline: 'ignore_existing' });
+      settle([item('a')], T0, undefined, 'b'); // first pass: baselined
+      expect(store.keys('b').map((k) => [k.key, k.status])).toEqual([
+        ['a', 'baseline'],
+      ]);
+      db.prepare(
+        `DELETE FROM lookout_source_state WHERE lookout_id = 'b'`,
+      ).run();
+      settle([item('a'), item('c')], T0 + 60_000, 'f1', 'b');
+      expect(store.keys('b').map((k) => [k.key, k.status])).toEqual([
+        ['a', 'baseline'],
+        ['c', 'baseline'],
+      ]);
+      expect(store.pendingFirings()).toEqual([]);
+    });
+
+    it('a firing from version 1 finished after version 2 is active uses version 2 stop rules', () => {
+      open('v', { waitMin: 60 });
+      settle([item('a'), item('b')], T0, undefined, 'v');
+      settle([item('a'), item('b')], T0 + 61 * 60_000, 'fv', 'v');
+      expect(store.firing('fv')).toMatchObject({ version: 1 });
+      // Version 2 (applying an edit is not this slice's code): keep going
+      // after a heads-up.
+      const v1 = db
+        .prepare(
+          `SELECT * FROM lookout_versions WHERE lookout_id = 'v' AND version = 1`,
+        )
+        .get() as {
+        definition_json: string;
+        [k: string]: unknown;
+      };
+      const d2 = JSON.parse(v1.definition_json) as LookoutDefinition;
+      d2.when.stopAfterFirstFiring = false;
+      db.prepare(
+        `INSERT INTO lookout_versions(lookout_id, version, created_at, definition_json,
+           description, blocks_json, egress_json)
+         VALUES('v', 2, ?, ?, 'd2', '[]', '[]')`,
+      ).run(T0, JSON.stringify(d2));
+      db.prepare(`UPDATE lookouts SET active_version = 2 WHERE id = 'v'`).run();
+      expect(store.get('v')?.activeVersion).toBe(2);
+      expect(ops.finish({ firingId: 'fv', status: 'told', now: T0 })).toEqual({
+        stopped: false,
+      });
+      expect(store.get('v')?.state).toBe('active');
+    });
   });
 
   describe('stopWhenGone', () => {
