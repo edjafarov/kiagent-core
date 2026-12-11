@@ -43,10 +43,10 @@ export function multiPagePdf(pages: FixturePage[]): Uint8Array {
       'picture' in p
         ? pictureStream(p)
         : 'text' in p && p.text
-        ? `BT /F1 11 Tf 72 740 Td 14 TL ${p.text.map((l) => `(${l.replace(/[()\\]/g, '\\$&')}) '`).join(' ')} ET`
-        : 'scan' in p
-          ? 'q 400 0 0 500 100 150 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x80\x40\x40\x80 EI Q'
-          : '';
+          ? `BT /F1 11 Tf 72 740 Td 14 TL ${p.text.map((l) => `(${l.replace(/[()\\]/g, '\\$&')}) '`).join(' ')} ET`
+          : 'scan' in p
+            ? 'q 400 0 0 500 100 150 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x80\x40\x40\x80 EI Q'
+            : '';
     objs.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     const contents = objs.length;
     objs.push(

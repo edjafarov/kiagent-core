@@ -9,14 +9,16 @@
  *    sample, then upgrades each discovered type to an EXACT count via
  *    `query.count({type})` — correct for every type that appears in the
  *    sample, but a type used only outside the sampled window won't show up.
- *  - `counts.by_language` and `date_range` stay sample-based (approximate):
- *    `Query` has no language filter or "oldest" primitive at all, so there's
- *    no way to make these exact without raw SQL (query_sql/get_schema,
- *    intentionally not exposed here — see server.ts).
+ *  - `counts.by_language` stays sample-based (approximate): `Query` has no
+ *    language filter.
+ *  - `date_range` is EXACT over the real accounts: one oldest-first and one
+ *    newest-first row per account, each read off the per-account date index.
+ *    It used to be the range of the sample, which for a large memory is the
+ *    last few days.
  */
 import type { McpTool, Query } from '@shared/contracts';
 
-export const digitalMemoryInfoDescription = `Information about the digital memory: connected accounts, document counts (exact by source; best-effort by type/language from a recent sample), and an approximate date range.
+export const digitalMemoryInfoDescription = `Information about the digital memory: connected accounts, document counts (exact by source; best-effort by type/language from a recent sample), and the date range from the oldest to the newest document.
 Call this first to know what sources/accounts exist before calling \`search\`. The result may include \`more\`: overviews contributed by other tools (for example the list of long-term memory pages), keyed by the tool to call for details.`;
 
 export const digitalMemoryInfoInputSchema = {
@@ -115,15 +117,33 @@ export function makeDigitalMemoryInfoTool(
       identifier: a.identifier,
       status: a.status,
       backfill_done_count: a.progress?.done ?? null,
-      backfill_total_estimate: a.progress?.totalEstimate ?? null,
+      // Never below the count: an estimate that the import has already passed
+      // is known to be wrong (stored "20061 of 8954").
+      backfill_total_estimate:
+        a.progress?.totalEstimate === undefined
+          ? null
+          : Math.max(a.progress.totalEstimate, a.progress.done ?? 0),
       last_sync_at: a.lastSyncAt ?? null,
       last_error: a.lastError ?? null,
     }));
 
     const bySource = new Map<string, number>();
+    let oldest: string | null = null;
+    let newest: string | null = null;
     for (const a of realAccounts) {
       const c = await query.count({ account: a.id });
       bySource.set(a.source, (bySource.get(a.source) ?? 0) + c);
+      for (const orderBy of ['oldest', 'newest'] as const) {
+        const [edge] = await query.search({
+          account: a.id,
+          orderBy,
+          limit: 1,
+          project: 'metadata',
+        });
+        const at = edge ? (edge.createdAt ?? edge.ingestedAt) : null;
+        if (at && (!oldest || at < oldest)) oldest = at;
+        if (at && (!newest || at > newest)) newest = at;
+      }
     }
 
     const sample = await query.search({
@@ -132,17 +152,10 @@ export function makeDigitalMemoryInfoTool(
     });
     const typesSeen = new Set<string>();
     const byLanguageSample = new Map<string, number>();
-    let oldest: string | null = null;
-    let newest: string | null = null;
     for (const d of sample) {
       typesSeen.add(d.type);
       for (const lang of d.languages ?? []) {
         byLanguageSample.set(lang, (byLanguageSample.get(lang) ?? 0) + 1);
-      }
-      const created = d.createdAt ?? d.ingestedAt;
-      if (created) {
-        if (!oldest || created < oldest) oldest = created;
-        if (!newest || created > newest) newest = created;
       }
     }
 

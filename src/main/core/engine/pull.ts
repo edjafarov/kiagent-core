@@ -42,6 +42,16 @@ import {
 } from './shared';
 import type { EngineContext } from './context';
 
+/** The total of a finished count. A source's estimate can fall short of what
+ *  it then delivered (an import that was counted on top of an older one, a
+ *  folder total that left items out): a finished "20061 of 8954" is wrong on
+ *  its face, so the count stands in for the total. */
+const finishedTotal = (
+  done: number,
+  estimate: number | undefined,
+): number | undefined =>
+  estimate === undefined ? undefined : Math.max(estimate, done);
+
 /** A pass is short when the listing holds more items than the index by more
  *  than both: this many, and this share of the listing. */
 const LISTING_GAP_MIN = 50;
@@ -534,11 +544,14 @@ export function createPull(ctx: EngineContext) {
                 const markEnd = () => {
                   if (!progressOpen || status !== 'live') return undefined;
                   progressOpen = false;
+                  const counted =
+                    progressDone + (trackProgress ? items.length : 0);
                   return {
-                    done: progressDone + (trackProgress ? items.length : 0),
-                    totalEstimate: trackProgress
-                      ? totalEstimate
-                      : progressEstimate,
+                    done: counted,
+                    totalEstimate: finishedTotal(
+                      counted,
+                      trackProgress ? totalEstimate : progressEstimate,
+                    ),
                     itemBased: true as const,
                     complete: true as const,
                   };
@@ -713,7 +726,10 @@ export function createPull(ctx: EngineContext) {
                 progress: progressOpen
                   ? {
                       done: progressDone,
-                      totalEstimate: progressEstimate,
+                      totalEstimate: finishedTotal(
+                        progressDone,
+                        progressEstimate,
+                      ),
                       itemBased: true,
                       complete: true,
                     }

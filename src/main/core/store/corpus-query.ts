@@ -633,9 +633,10 @@ export function createCorpusQuery(
         }
         recency = merged.slice(offset);
       } else {
+        const dir = q.orderBy === 'oldest' ? 'ASC' : 'DESC';
         recency = (await db.all(
           `SELECT ${recencyCols} FROM documents d WHERE 1=1 ${where}
-             ORDER BY COALESCE(d.created_at, d.ingested_at) DESC, d.id DESC
+             ORDER BY COALESCE(d.created_at, d.ingested_at) ${dir}, d.id ${dir}
              LIMIT ? OFFSET ?`,
           [...params, limit, offset],
         )) as unknown as DocRow[];
