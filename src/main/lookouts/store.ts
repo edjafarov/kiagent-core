@@ -366,7 +366,9 @@ export function createLookoutStore(
           }
           // What the lookout found is the person's to remove: keys, the
           // source's saved state and the words of every heads-up go with it.
-          // The counts and the deleted row stay.
+          // The counts are derived from the keys, so they go with them: a
+          // deleted lookout reads all zeros and no items. Only the deleted row
+          // stays (a deleted lookout is never shown).
           db.prepare(`DELETE FROM lookout_keys WHERE lookout_id = ?`).run(id);
           db.prepare(
             `DELETE FROM lookout_source_state WHERE lookout_id = ?`,

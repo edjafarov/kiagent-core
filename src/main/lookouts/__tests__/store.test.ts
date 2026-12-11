@@ -874,6 +874,30 @@ describe('lookout store', () => {
       expect(store.get('lk1')?.deletedAt).toBe(T0 + 5);
     });
 
+    it('a deleted lookout has no items and every count is zero, and deleting again changes nothing', () => {
+      const { store } = open();
+      draft(store);
+      store.activateDraft('lk1', { max: 100, now: T0 });
+      store.commitPass({
+        lookoutId: 'lk1',
+        keyChanges: [
+          { key: 'w', status: 'waiting', firstSeenAt: T0 },
+          { key: 'f', status: 'fired', firstSeenAt: T0, firedAt: T0 + 1 },
+          { key: 'b', status: 'baseline', firstSeenAt: T0 },
+        ],
+      });
+      store.manage('lk1', 'delete', T0 + 5);
+      store.manage('lk1', 'delete', T0 + 9);
+      expect(store.items('lk1')).toEqual([]);
+      expect(store.counts('lk1')).toEqual({
+        told: 0,
+        waiting: 0,
+        alreadyThere: 0,
+        endedQuietly: 0,
+      });
+      expect(store.get('lk1')?.deletedAt).toBe(T0 + 5);
+    });
+
     it('another lookout keeps its keys and firings', () => {
       const { store } = open();
       draft(store, 'lk1');
