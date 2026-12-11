@@ -592,4 +592,302 @@ describe('lookout store', () => {
     expect(d?.runtime).toBeNull();
     expect(store.detail('ghost', 10)).toBeNull();
   });
+  describe('version words, steps and request', () => {
+    it('keeps display, steps, request and recipe of a version and reads them back', () => {
+      const { store } = open();
+      store.saveDraft({
+        id: 'lk1',
+        name: 'Reply watch',
+        request: 'tell me if nobody replies',
+        createdBy: { client: 'claude', transport: 'stdio' },
+        endAt: null,
+        version: {
+          ...version,
+          display: {
+            summary: 'Waits for a reply',
+            assumptions: ['one thread'],
+          },
+          steps: [{ kind: 'checks', say: 'Looks at mail', facts: [] }],
+          request: 'the first ask',
+          recipe: 'messages.no-reply',
+        },
+      });
+      expect(store.version('lk1', 1)).toMatchObject({
+        display: { summary: 'Waits for a reply', assumptions: ['one thread'] },
+        steps: [{ kind: 'checks', say: 'Looks at mail', facts: [] }],
+        request: 'the first ask',
+        recipe: 'messages.no-reply',
+      });
+    });
+
+    it('a version saved without them reads back with no words, no steps, the lookout request and no recipe', () => {
+      const { store } = open();
+      draft(store);
+      expect(store.version('lk1', 1)).toMatchObject({
+        display: null,
+        steps: null,
+        request: 'tell me if nobody replies',
+        recipe: null,
+      });
+    });
+
+    it('a change draft records what it changes and the version it saw', () => {
+      const { db, store } = open();
+      draft(store);
+      store.activateDraft('lk1', { max: 100, now: T0 });
+      store.saveDraft({
+        id: 'lk2',
+        name: 'Reply watch',
+        request: 'wait longer',
+        createdBy: { client: 'claude', transport: 'stdio' },
+        endAt: null,
+        editOf: 'lk1',
+        baseVersion: 1,
+        version,
+      });
+      expect(
+        db
+          .prepare(
+            `SELECT edit_of, base_version FROM lookouts WHERE id = 'lk2'`,
+          )
+          .get(),
+      ).toEqual({ edit_of: 'lk1', base_version: 1 });
+      expect(
+        db.prepare(`SELECT edit_of FROM lookouts WHERE id = 'lk1'`).get(),
+      ).toEqual({ edit_of: null });
+    });
+  });
+
+  describe('items and counts', () => {
+    const key = (
+      db: Database.Database,
+      k: string,
+      status: string,
+      c: Partial<{
+        first: number;
+        wait: number | null;
+        fired: number | null;
+        gone: number | null;
+        title: string | null;
+        detail: string | null;
+        doc: string | null;
+        firing: string | null;
+      }> = {},
+    ) =>
+      db
+        .prepare(
+          `INSERT INTO lookout_keys(lookout_id, key, status, first_seen_at,
+             wait_until, fired_at, title, detail, doc_id, gone_at, firing_id)
+           VALUES('lk1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          k,
+          status,
+          c.first ?? T0,
+          c.wait ?? null,
+          c.fired ?? null,
+          c.title ?? null,
+          c.detail ?? null,
+          c.doc ?? null,
+          c.gone ?? null,
+          c.firing ?? null,
+        );
+
+    it('lists waiting, fired and gone keys, never baseline, newest activity first, with their text', () => {
+      const { db, store } = open();
+      draft(store);
+      key(db, 'base', 'baseline', { first: T0 + 900 });
+      key(db, 'w', 'waiting', {
+        first: T0 + 10,
+        wait: T0 + HOUR,
+        title: 'Waiting one',
+        detail: 'd1',
+        doc: 'doc-1',
+      });
+      key(db, 'f', 'fired', { first: T0 + 5, fired: T0 + 30 });
+      key(db, 'g', 'gone', { first: T0 + 1, gone: T0 + 20 });
+      expect(store.items('lk1')).toEqual([
+        {
+          key: 'f',
+          status: 'fired',
+          title: null,
+          detail: null,
+          docId: null,
+          firstSeenAt: T0 + 5,
+          waitUntil: null,
+          firedAt: T0 + 30,
+          goneAt: null,
+          told: null,
+        },
+        {
+          key: 'g',
+          status: 'gone',
+          title: null,
+          detail: null,
+          docId: null,
+          firstSeenAt: T0 + 1,
+          waitUntil: null,
+          firedAt: null,
+          goneAt: T0 + 20,
+          told: null,
+        },
+        {
+          key: 'w',
+          status: 'waiting',
+          title: 'Waiting one',
+          detail: 'd1',
+          docId: 'doc-1',
+          firstSeenAt: T0 + 10,
+          waitUntil: T0 + HOUR,
+          firedAt: null,
+          goneAt: null,
+          told: null,
+        },
+      ]);
+    });
+
+    it('keeps only the newest 30', () => {
+      const { db, store } = open();
+      draft(store);
+      for (let i = 0; i < 35; i++) {
+        key(db, `k${String(i).padStart(2, '0')}`, 'waiting', { first: T0 + i });
+      }
+      const items = store.items('lk1');
+      expect(items).toHaveLength(30);
+      expect(items[0].key).toBe('k34');
+      expect(items[29].key).toBe('k05');
+    });
+
+    it('says how each fired item was told from its firing: push, quiet, pending, could not, or nothing once pruned', () => {
+      const { db, store } = open();
+      draft(store);
+      const fire = (id: string, status: string, told: string) =>
+        db
+          .prepare(
+            `INSERT INTO lookout_firings(id, lookout_id, version, at, status, told,
+               items_json, title) VALUES(?, 'lk1', 1, ?, ?, ?, '[]', 't')`,
+          )
+          .run(id, T0, status, told);
+      fire('fp', 'told', 'push');
+      fire('fq', 'told', 'quiet');
+      fire('fn', 'pending', 'push');
+      fire('fs', 'skipped', 'push');
+      key(db, 'a', 'fired', { fired: T0 + 1, firing: 'fp' });
+      key(db, 'b', 'fired', { fired: T0 + 2, firing: 'fq' });
+      key(db, 'c', 'fired', { fired: T0 + 3, firing: 'fn' });
+      key(db, 'd', 'fired', { fired: T0 + 4, firing: 'fs' });
+      key(db, 'e', 'fired', { fired: T0 + 5, firing: 'pruned' });
+      key(db, 'f', 'fired', { fired: T0 + 6 });
+      expect(
+        Object.fromEntries(store.items('lk1').map((i) => [i.key, i.told])),
+      ).toEqual({
+        a: 'push',
+        b: 'quiet',
+        c: 'pending',
+        d: 'could-not-tell',
+        e: null,
+        f: null,
+      });
+    });
+
+    it('counts told, waiting, already there and ended quietly over all keys, not just the newest 30', () => {
+      const { db, store } = open();
+      draft(store);
+      for (let i = 0; i < 40; i++) key(db, `b${i}`, 'baseline');
+      for (let i = 0; i < 3; i++) key(db, `w${i}`, 'waiting');
+      for (let i = 0; i < 2; i++) key(db, `f${i}`, 'fired', { fired: T0 + i });
+      key(db, 'gf', 'gone', { fired: T0 + 9, gone: T0 + 10 });
+      key(db, 'g1', 'gone', { gone: T0 + 10 });
+      key(db, 'g2', 'gone', { gone: T0 + 11 });
+      expect(store.counts('lk1')).toEqual({
+        told: 3,
+        waiting: 3,
+        alreadyThere: 40,
+        endedQuietly: 2,
+      });
+      expect(store.counts('nobody')).toEqual({
+        told: 0,
+        waiting: 0,
+        alreadyThere: 0,
+        endedQuietly: 0,
+      });
+    });
+
+    it('the detail carries the items, counts and every version newest first, at most 10', () => {
+      const { db, store } = open();
+      draft(store);
+      store.activateDraft('lk1', { max: 100, now: T0 });
+      for (let v = 2; v <= 12; v++) {
+        db.prepare(
+          `INSERT INTO lookout_versions(lookout_id, version, created_at,
+             definition_json, description, blocks_json, egress_json, request)
+           VALUES('lk1', ?, ?, '{}', 'd', '[]', '[]', ?)`,
+        ).run(v, T0 + v, `ask ${v}`);
+      }
+      key(db, 'w', 'waiting');
+      const d = store.detail('lk1', 10);
+      expect(d?.items.map((i) => i.key)).toEqual(['w']);
+      expect(d?.counts.waiting).toBe(1);
+      expect(d?.versions).toHaveLength(10);
+      expect(d?.versions[0]).toEqual({
+        version: 12,
+        createdAt: T0 + 12,
+        request: 'ask 12',
+      });
+      expect(d?.versions[9].version).toBe(3);
+    });
+  });
+
+  describe('delete wipes content', () => {
+    it('removes keys and source state and blanks firing contents; the lookout stays deleted', () => {
+      const { db, store } = open();
+      draft(store);
+      store.activateDraft('lk1', { max: 100, now: T0 });
+      store.commitPass({
+        lookoutId: 'lk1',
+        keyChanges: [
+          {
+            key: 'k1',
+            status: 'waiting',
+            firstSeenAt: T0,
+            waitUntil: T0 + HOUR,
+          },
+        ],
+        sourceState: { cursor: 7 },
+        firing: {
+          ...firing('f1'),
+          items: [{ key: 'k1', data: { secret: 'x' } }],
+          body: 'private words',
+        },
+      });
+      const r = store.manage('lk1', 'delete', T0 + 5);
+      expect(r.ok).toBe(true);
+      expect(store.keys('lk1')).toEqual([]);
+      expect(store.sourceState('lk1')).toBeNull();
+      expect(
+        db
+          .prepare(
+            `SELECT items_json, body, title FROM lookout_firings WHERE id = 'f1'`,
+          )
+          .get(),
+      ).toEqual({ items_json: '[]', body: null, title: '' });
+      expect(store.get('lk1')?.deletedAt).toBe(T0 + 5);
+    });
+
+    it('another lookout keeps its keys and firings', () => {
+      const { store } = open();
+      draft(store, 'lk1');
+      draft(store, 'lk2');
+      store.activateDraft('lk1', { max: 100, now: T0 });
+      store.activateDraft('lk2', { max: 100, now: T0 });
+      store.commitPass({
+        lookoutId: 'lk2',
+        keyChanges: [{ key: 'k', status: 'waiting', firstSeenAt: T0 }],
+        sourceState: 1,
+      });
+      store.manage('lk1', 'delete', T0 + 5);
+      expect(store.keys('lk2')).toHaveLength(1);
+      expect(store.sourceState('lk2')).toEqual({ state: 1 });
+    });
+  });
 });

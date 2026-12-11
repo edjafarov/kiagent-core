@@ -1502,6 +1502,37 @@ const MIGRATIONS: Migration[] = [
       .get();
     if (!have) db.exec(`ALTER TABLE accounts ADD COLUMN full_pass_at TEXT`);
   },
+  // v28: lookout pages and edits. A change is a draft that points at the
+  // lookout (`edit_of`) and the version it saw (`base_version`); a version keeps
+  // its words, steps, request and recipe; a key keeps what it came to.
+  // Existing versions get the request of their lookout.
+  (db) => {
+    const add = (table: string, column: string, type: string): boolean => {
+      const have = db
+        .prepare(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`)
+        .get(table, column);
+      if (have) return false;
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      return true;
+    };
+    add('lookouts', 'edit_of', 'TEXT');
+    add('lookouts', 'base_version', 'INTEGER');
+    add('lookout_versions', 'display_json', 'TEXT');
+    add('lookout_versions', 'steps_json', 'TEXT');
+    if (add('lookout_versions', 'request', `TEXT NOT NULL DEFAULT ''`)) {
+      db.exec(
+        `UPDATE lookout_versions SET request =
+           COALESCE((SELECT l.request FROM lookouts l
+                      WHERE l.id = lookout_versions.lookout_id), '')`,
+      );
+    }
+    add('lookout_versions', 'recipe', 'TEXT');
+    add('lookout_keys', 'title', 'TEXT');
+    add('lookout_keys', 'detail', 'TEXT');
+    add('lookout_keys', 'doc_id', 'TEXT');
+    add('lookout_keys', 'gone_at', 'INTEGER');
+    add('lookout_keys', 'firing_id', 'TEXT');
+  },
 ];
 
 /**

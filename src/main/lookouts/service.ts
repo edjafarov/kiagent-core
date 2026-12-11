@@ -590,6 +590,9 @@ export function createLookoutsService(d: {
         lookout: found.lookout,
         version: found.version,
         firings: found.firings,
+        items: found.items,
+        counts: found.counts,
+        versions: found.versions,
         check:
           elsewhere !== null
             ? { onDevice: elsewhere }

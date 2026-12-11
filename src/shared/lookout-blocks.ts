@@ -39,6 +39,9 @@ export interface LookoutRecipeDecl {
   params: ParamsSchema;
   /** "{{name}}" string values are parameter references. */
   definition: unknown;
+  /** Plain words for the person; "{{name}}" placeholders are filled from the
+   *  recipe's params. */
+  display?: { summary: string; assumptions?: string[] };
 }
 
 export type SourcePollInput = {

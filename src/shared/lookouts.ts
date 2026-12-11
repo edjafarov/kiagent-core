@@ -49,6 +49,21 @@ export interface Lookout {
   deletedAt: number | null;
 }
 
+/** What a person is told a lookout does, in plain words. */
+export interface LookoutDisplay {
+  summary: string;
+  assumptions: string[];
+}
+
+export type LookoutStepKind = 'checks' | 'waits' | 'tells' | 'ends';
+
+export interface LookoutStep {
+  kind: LookoutStepKind | string;
+  say: string;
+  facts: { label: string; value: string }[];
+  technical?: { label: string; value: string }[];
+}
+
 export interface LookoutVersion {
   lookoutId: string;
   version: number;
@@ -57,6 +72,12 @@ export interface LookoutVersion {
   description: string;
   blocks: { id: string; owner: string; title: string }[];
   egress: string[];
+  display: LookoutDisplay | null;
+  /** null for a version written before steps were kept; computed on read. */
+  steps: LookoutStep[] | null;
+  /** What was asked when this version was made. */
+  request: string;
+  recipe: string | null;
 }
 
 export interface LookoutFiring {
@@ -75,9 +96,38 @@ export interface LookoutFiring {
 
 export type KeyStatus = 'baseline' | 'waiting' | 'fired' | 'gone';
 
+export interface LookoutItemRow {
+  key: string;
+  status: 'waiting' | 'fired' | 'gone';
+  title: string | null;
+  detail: string | null;
+  docId: string | null;
+  firstSeenAt: number;
+  waitUntil: number | null;
+  firedAt: number | null;
+  goneAt: number | null;
+  /** From the firing when it is still kept (90 days), else null. */
+  told: 'push' | 'quiet' | 'pending' | 'could-not-tell' | null;
+}
+
+export interface LookoutCounts {
+  told: number;
+  waiting: number;
+  alreadyThere: number;
+  endedQuietly: number;
+}
+
 /** What the renderer and the AI tools send and read; the main process
  *  re-exports these from lookouts/service.ts. */
-export type PreviewInput = { request: string; name?: string } & (
+export type PreviewInput = {
+  request: string;
+  name?: string;
+  display?: LookoutDisplay;
+  /** Set to change a lookout that exists instead of making a new one. */
+  lookoutId?: string;
+  /** Epoch ms the lookout ends at. */
+  endAt?: number;
+} & (
   | { recipe: string; params: Record<string, unknown> }
   | { definition: unknown }
 );
@@ -88,6 +138,10 @@ export interface PreviewResult {
   name?: string;
   description?: string;
   egress?: string[];
+  steps?: LookoutStep[];
+  display?: LookoutDisplay | null;
+  /** The lookout this preview would change. */
+  editOf?: string;
   sample?:
     | {
         count: number;
@@ -104,6 +158,11 @@ export interface LookoutDetail {
   lookout: Lookout;
   version: LookoutVersion | null;
   firings: LookoutFiring[];
+  /** Waiting, fired or gone keys, newest first, at most 30. */
+  items: LookoutItemRow[];
+  counts: LookoutCounts;
+  /** Every version, newest first, at most 10. */
+  versions: { version: number; createdAt: number; request: string }[];
   check:
     | {
         lastAt: number | null;

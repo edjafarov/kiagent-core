@@ -5,9 +5,11 @@ import type {
   KeyStatus,
   Lookout,
   LookoutCheckOutcome,
+  LookoutCounts,
   LookoutDefinition,
   LookoutFiring,
   LookoutItem,
+  LookoutItemRow,
   LookoutState,
   LookoutVersion,
 } from './types';
@@ -62,10 +64,31 @@ export interface LookoutOverviewRow extends Lookout {
   lastToldAt: number | null;
 }
 
+/** What a version is saved with; the new words default to none. */
+export type NewVersion = Omit<
+  LookoutVersion,
+  | 'lookoutId'
+  | 'version'
+  | 'createdAt'
+  | 'display'
+  | 'steps'
+  | 'request'
+  | 'recipe'
+> &
+  Partial<Pick<LookoutVersion, 'display' | 'steps' | 'request' | 'recipe'>>;
+
+/** Items shown for a lookout, newest first. */
+export const ITEMS_LIMIT = 30;
+/** Versions listed for a lookout, newest first. */
+export const VERSIONS_LIMIT = 10;
+
 export interface LookoutDetailRow {
   lookout: Lookout;
   version: LookoutVersion | null;
   firings: LookoutFiring[];
+  items: LookoutItemRow[];
+  counts: LookoutCounts;
+  versions: { version: number; createdAt: number; request: string }[];
   runtime: LookoutRuntime | null;
 }
 
@@ -76,7 +99,10 @@ export interface LookoutStore {
     request: string;
     createdBy: { client: string | null; transport: string; ext?: string };
     endAt: number | null;
-    version: Omit<LookoutVersion, 'lookoutId' | 'version' | 'createdAt'>;
+    /** The lookout this draft would change, and the version it saw. */
+    editOf?: string;
+    baseVersion?: number;
+    version: NewVersion;
   }): Lookout;
   /** Activates a draft in ONE transaction: it must exist and be younger than
    *  `DRAFT_TTL_MS`, fewer than `max` lookouts may be live, and an
@@ -119,6 +145,14 @@ export interface LookoutStore {
   setState(id: string, state: LookoutState, reason?: string): void;
   countLive(): number;
   keys(lookoutId: string): LookoutKey[];
+  /** Waiting, fired and gone keys (never baseline), newest activity first,
+   *  at most `ITEMS_LIMIT`, with how each was told. */
+  items(lookoutId: string): LookoutItemRow[];
+  counts(lookoutId: string): LookoutCounts;
+  /** Every version, newest first, at most `VERSIONS_LIMIT`. */
+  versions(
+    lookoutId: string,
+  ): { version: number; createdAt: number; request: string }[];
   /** null until a pass has completed for the lookout; then the source's saved
    *  state (itself null when the source keeps none). */
   sourceState(lookoutId: string): { state: unknown } | null;
@@ -239,8 +273,9 @@ export function createLookoutStore(
         const at = opts.now();
         db.prepare(
           `INSERT INTO lookouts(id, name, request, state, end_at, created_client,
-             created_transport, created_ext, active_version, created_at)
-           VALUES(?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?)`,
+             created_transport, created_ext, active_version, created_at,
+             edit_of, base_version)
+           VALUES(?, ?, ?, 'active', ?, ?, ?, ?, NULL, ?, ?, ?)`,
         ).run(
           input.id,
           input.name,
@@ -250,11 +285,14 @@ export function createLookoutStore(
           input.createdBy.transport,
           input.createdBy.ext ?? null,
           at,
+          input.editOf ?? null,
+          input.baseVersion ?? null,
         );
         db.prepare(
           `INSERT INTO lookout_versions(lookout_id, version, created_at,
-             definition_json, description, blocks_json, egress_json)
-           VALUES(?, 1, ?, ?, ?, ?, ?)`,
+             definition_json, description, blocks_json, egress_json,
+             display_json, steps_json, request, recipe)
+           VALUES(?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).run(
           input.id,
           at,
@@ -262,6 +300,10 @@ export function createLookoutStore(
           input.version.description,
           JSON.stringify(input.version.blocks),
           JSON.stringify(input.version.egress),
+          input.version.display ? JSON.stringify(input.version.display) : null,
+          input.version.steps ? JSON.stringify(input.version.steps) : null,
+          input.version.request ?? input.request,
+          input.version.recipe ?? null,
         );
         return toLookout(getRow(input.id) as LookoutRow);
       })();
@@ -322,6 +364,17 @@ export function createLookoutStore(
               id,
             );
           }
+          // What the lookout found is the person's to remove: keys, the
+          // source's saved state and the words of every heads-up go with it.
+          // The counts and the deleted row stay.
+          db.prepare(`DELETE FROM lookout_keys WHERE lookout_id = ?`).run(id);
+          db.prepare(
+            `DELETE FROM lookout_source_state WHERE lookout_id = ?`,
+          ).run(id);
+          db.prepare(
+            `UPDATE lookout_firings SET items_json = '[]', body = NULL, title = ''
+              WHERE lookout_id = ?`,
+          ).run(id);
           return done();
         }
         if (action === 'pause') {
@@ -389,6 +442,9 @@ export function createLookoutStore(
         lookout,
         version: store.version(id, lookout.activeVersion ?? 1),
         firings: store.firings(id, firingLimit),
+        items: store.items(id),
+        counts: store.counts(id),
+        versions: store.versions(id),
         runtime: store.runtime(id),
       };
     },
@@ -491,6 +547,10 @@ export function createLookoutStore(
             description: string;
             blocks_json: string;
             egress_json: string;
+            display_json: string | null;
+            steps_json: string | null;
+            request: string;
+            recipe: string | null;
           }
         | undefined;
       if (!r) return null;
@@ -502,6 +562,105 @@ export function createLookoutStore(
         description: r.description,
         blocks: JSON.parse(r.blocks_json) as LookoutVersion['blocks'],
         egress: JSON.parse(r.egress_json) as string[],
+        display: r.display_json
+          ? (JSON.parse(r.display_json) as LookoutVersion['display'])
+          : null,
+        steps: r.steps_json
+          ? (JSON.parse(r.steps_json) as LookoutVersion['steps'])
+          : null,
+        request: r.request,
+        recipe: r.recipe,
+      };
+    },
+
+    versions(lookoutId) {
+      return (
+        db
+          .prepare(
+            `SELECT version, created_at, request FROM lookout_versions
+              WHERE lookout_id = ? ORDER BY version DESC LIMIT ?`,
+          )
+          .all(lookoutId, VERSIONS_LIMIT) as {
+          version: number;
+          created_at: number;
+          request: string;
+        }[]
+      ).map((r) => ({
+        version: r.version,
+        createdAt: r.created_at,
+        request: r.request,
+      }));
+    },
+
+    items(lookoutId) {
+      return (
+        db
+          .prepare(
+            `SELECT k.key, k.status, k.title, k.detail, k.doc_id, k.first_seen_at,
+                    k.wait_until, k.fired_at, k.gone_at,
+                    f.status AS f_status, f.told AS f_told
+               FROM lookout_keys k
+               LEFT JOIN lookout_firings f ON f.id = k.firing_id
+              WHERE k.lookout_id = ? AND k.status IN ('waiting', 'fired', 'gone')
+              ORDER BY MAX(k.first_seen_at, COALESCE(k.fired_at, 0),
+                           COALESCE(k.gone_at, 0)) DESC, k.key DESC
+              LIMIT ?`,
+          )
+          .all(lookoutId, ITEMS_LIMIT) as {
+          key: string;
+          status: LookoutItemRow['status'];
+          title: string | null;
+          detail: string | null;
+          doc_id: string | null;
+          first_seen_at: number;
+          wait_until: number | null;
+          fired_at: number | null;
+          gone_at: number | null;
+          f_status: LookoutFiring['status'] | null;
+          f_told: LookoutFiring['told'] | null;
+        }[]
+      ).map((r) => ({
+        key: r.key,
+        status: r.status,
+        title: r.title,
+        detail: r.detail,
+        docId: r.doc_id,
+        firstSeenAt: r.first_seen_at,
+        waitUntil: r.wait_until,
+        firedAt: r.fired_at,
+        goneAt: r.gone_at,
+        told:
+          r.f_status === null
+            ? null
+            : r.f_status === 'pending'
+              ? 'pending'
+              : r.f_status === 'skipped'
+                ? 'could-not-tell'
+                : r.f_told,
+      }));
+    },
+
+    counts(lookoutId) {
+      const r = db
+        .prepare(
+          `SELECT
+             COUNT(*) FILTER (WHERE fired_at IS NOT NULL) AS told,
+             COUNT(*) FILTER (WHERE status = 'waiting') AS waiting,
+             COUNT(*) FILTER (WHERE status = 'baseline') AS already_there,
+             COUNT(*) FILTER (WHERE status = 'gone' AND fired_at IS NULL) AS quiet
+             FROM lookout_keys WHERE lookout_id = ?`,
+        )
+        .get(lookoutId) as {
+        told: number;
+        waiting: number;
+        already_there: number;
+        quiet: number;
+      };
+      return {
+        told: r.told,
+        waiting: r.waiting,
+        alreadyThere: r.already_there,
+        endedQuietly: r.quiet,
       };
     },
 
