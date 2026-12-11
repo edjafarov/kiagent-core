@@ -165,6 +165,9 @@ export interface PreviewResult {
 /** How a pass ended; what the runner recorded for the last one. */
 export type LookoutCheckOutcome = 'nothing' | 'fired' | 'unavailable' | 'error';
 
+/** One line of the check log: how a pass ended, and what it said. */
+export type LookoutRecentCheck = { at: number; outcome: string; note: string };
+
 export interface LookoutDetail {
   lookout: Lookout;
   version: LookoutVersion | null;
@@ -181,6 +184,8 @@ export interface LookoutDetail {
         /** null until a pass has been recorded. */
         lastOutcome: LookoutCheckOutcome | null;
         nextAt: number | null;
+        /** The newest checks, newest first, at most 24. */
+        recent: LookoutRecentCheck[];
       }
     | { onDevice: string };
 }

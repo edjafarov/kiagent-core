@@ -884,6 +884,16 @@ export function createLookoutsService(d: {
                   found.lookout.state === 'active'
                     ? (found.runtime?.nextRunAt ?? null)
                     : null,
+                recent: found.runs.map((r) => {
+                  const cut = r.line.indexOf(': ');
+                  return cut < 0
+                    ? { at: r.at, outcome: '', note: r.line }
+                    : {
+                        at: r.at,
+                        outcome: r.line.slice(0, cut),
+                        note: r.line.slice(cut + 2),
+                      };
+                }),
               },
       };
     },

@@ -793,6 +793,10 @@ describe('lookouts service', () => {
       await expect(
         followerOps.run('lookouts.get', { id }, APP),
       ).resolves.toMatchObject({ check: { onDevice: 'Desktop' } });
+      const got = (await followerOps.run('lookouts.get', { id }, APP)) as {
+        check: unknown;
+      };
+      expect(got.check).toEqual({ onDevice: 'Desktop' });
       expect(forward).not.toHaveBeenCalled();
       await expect(
         followerOps.run('lookouts.catalog', {}, APP),
@@ -900,6 +904,38 @@ describe('lookouts service', () => {
       expect(detail?.version?.definition.when.everyMin).toBe(60);
       expect(detail?.versions.map((v) => v.version)).toEqual([2, 1]);
       expect(detail?.lookout.name).toBe('original ask');
+    });
+
+    it('get returns the newest 24 checks, newest first, split into outcome and note', async () => {
+      const id = await makeLive();
+      for (let i = 1; i <= 30; i++) {
+        now = T0 + i * 1000;
+        store.logRun(id, `nothing: check ${i}`);
+      }
+      now = T0 + 31 * 1000;
+      store.logRun(id, 'error: block core/query timed out after 5000 ms');
+      const detail = await service.get(id, ctx(APP));
+      const check = detail?.check as { recent: unknown[] };
+      expect(check.recent).toHaveLength(24);
+      expect(check.recent[0]).toEqual({
+        at: T0 + 31 * 1000,
+        outcome: 'error',
+        note: 'block core/query timed out after 5000 ms',
+      });
+      expect(check.recent[1]).toMatchObject({ note: 'check 30' });
+    });
+
+    it('a check line without an outcome keeps the whole line as the note', async () => {
+      const id = await makeLive();
+      now = T0 + 5000;
+      store.logRun(id, 'odd line');
+      const detail = await service.get(id, ctx(APP));
+      const check = detail?.check as { recent: unknown[] };
+      expect(check.recent[0]).toEqual({
+        at: T0 + 5000,
+        outcome: '',
+        note: 'odd line',
+      });
     });
 
     it('the name changes only when the preview gives one', async () => {
@@ -1847,6 +1883,7 @@ describe('lookouts service', () => {
         result: 'nothing new',
         lastOutcome: 'nothing',
         nextAt: T0 + 15 * MIN,
+        recent: [{ at: T0, outcome: '', note: 'nothing new' }],
       });
       expect(await service.get('ghost')).toBeNull();
     });

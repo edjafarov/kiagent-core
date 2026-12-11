@@ -139,6 +139,7 @@ export interface LookoutDetailRow {
   counts: LookoutCounts;
   versions: { version: number; createdAt: number; request: string }[];
   runtime: LookoutRuntime | null;
+  runs: { at: number; line: string }[];
 }
 
 export interface LookoutStore {
@@ -632,6 +633,7 @@ export function createLookoutStore(
         counts: store.counts(id),
         versions: store.versions(id),
         runtime: store.runtime(id),
+        runs: store.runs(id, 24),
       };
     },
 
