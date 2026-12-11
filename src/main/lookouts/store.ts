@@ -68,7 +68,8 @@ export type EditRefusal =
   | 'not_yours'
   | 'switch'
   | 'changed'
-  | 'delivering';
+  | 'delivering'
+  | 'end_passed';
 
 export type ActivateResult =
   | {
@@ -77,10 +78,12 @@ export type ActivateResult =
       activated: boolean;
       /** Set when the draft was a change: the version it added. */
       editedTo?: number;
+      /** The change sentence of the version it added. */
+      changeRequest?: string;
       /** The lookout was broken and the change made it active again. */
       wasBroken?: boolean;
     }
-  | { ok: false; reason: 'expired' | 'full' }
+  | { ok: false; reason: 'expired' | 'full' | 'end_passed' }
   | { ok: false; reason: 'edit'; why: EditRefusal };
 
 /** Parameters compared as data: key order does not matter. */
@@ -421,6 +424,7 @@ export function createLookoutStore(
       lookout: toLookout(getRow(target.id) as LookoutRow),
       activated: true,
       editedTo: n,
+      changeRequest: next.request,
       wasBroken,
     };
   };
@@ -501,6 +505,9 @@ export function createLookoutStore(
         }
         if (row.created_at < now - DRAFT_TTL_MS) {
           return { ok: false, reason: 'expired' };
+        }
+        if (row.end_at !== null && row.end_at <= now) {
+          return { ok: false, reason: 'end_passed' };
         }
         if (row.edit_of !== null) return applyEdit(row, now, onlyExt);
         if (store.countLive() >= max) return { ok: false, reason: 'full' };

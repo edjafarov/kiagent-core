@@ -132,6 +132,13 @@ export type PreviewInput = {
   | { definition: unknown }
 );
 
+/** What a preview's sample means for the person. */
+export type PreviewNote =
+  | 'these already exist and will not be told'
+  | 'these will be told'
+  | 'Items already found are kept and are not told again. Items not found yet can be told.'
+  | 'Items already found are kept and are not told again. Items not found yet are not told on the next check: they count as already there.';
+
 export interface PreviewResult {
   problems: string[];
   draftId?: string;
@@ -146,13 +153,13 @@ export interface PreviewResult {
     | {
         count: number;
         items: LookoutItem[];
-        note:
-          | 'these already exist and will not be told'
-          | 'these will be told'
-          | 'Items already found are kept and are not told again. Items not found yet can be told.'
-          | 'Items already found are kept and are not told again. Items not found yet are not told: they count as already there.';
+        note: PreviewNote;
       }
-    | { unavailable: string };
+    | {
+        unavailable: string;
+        /** Only on a change: what it keeps, even when the source could not be asked. */
+        note?: Extract<PreviewNote, `Items already found${string}`>;
+      };
 }
 
 /** How a pass ended; what the runner recorded for the last one. */

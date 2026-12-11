@@ -20,19 +20,25 @@ export interface HeadsUpInput {
 export interface HeadsUp {
   /** `rejected` says why the attention service refused the item. */
   add(input: HeadsUpInput): Promise<{ added: boolean; rejected?: string }>;
+  /** Takes back an item this producer added (when the service can). */
+  resolve?(producer: HeadsUpInput['producer'], id: string): Promise<void>;
 }
 
 /** An attention item that tells this device and bundled extensions once, the
  *  first time its id is seen. */
 export function createHeadsUp(d: {
   /** The service's own policy decides which actions survive. */
-  attention: Pick<AttentionService, 'add' | 'policy'>;
+  attention: Pick<AttentionService, 'add' | 'policy'> &
+    Partial<Pick<AttentionService, 'resolve'>>;
   showDesktop(n: { title: string; body: string }): void;
   emit(event: 'attention.notify', payload: AttentionNotifyPayload): void;
   now(): number;
   log?: (message: string) => void;
 }): HeadsUp {
   return {
+    async resolve(producer, id) {
+      await d.attention.resolve?.(producer, id);
+    },
     async add(input) {
       const at = d.now();
       const action =

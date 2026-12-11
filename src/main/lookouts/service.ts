@@ -77,7 +77,7 @@ const ASSUMPTION_MAX = 300;
 const EDIT_NOTE_OPEN =
   'Items already found are kept and are not told again. Items not found yet can be told.' as const;
 const EDIT_NOTE_BASELINE =
-  'Items already found are kept and are not told again. Items not found yet are not told: they count as already there.' as const;
+  'Items already found are kept and are not told again. Items not found yet are not told on the next check: they count as already there.' as const;
 const EDIT_REFUSALS = {
   ended: 'This lookout has ended. Set up a new one.',
   switch:
@@ -86,6 +86,7 @@ const EDIT_REFUSALS = {
   delivering:
     'A heads-up from this lookout is still being delivered. Try again in a minute.',
   gone: 'There is no such lookout.',
+  end_passed: 'The end date has passed. Choose a later one or clear it.',
 } as const;
 const END_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 
@@ -254,7 +255,7 @@ function checkDisplay(raw: unknown): {
   } else {
     for (const a of given as string[]) {
       const t = a.trim();
-      if (t === '') continue;
+      if (t === '' || assumptions.includes(t)) continue;
       if (characters(t) > ASSUMPTION_MAX) {
         problems.push(
           `Each assumption must be at most ${ASSUMPTION_MAX} characters.`,
@@ -576,6 +577,10 @@ export function createLookoutsService(d: {
 
     // A change keeps the end date unless it names one (null clears it).
     if (editTarget && given.endAt === undefined) endAt = editTarget.endAt;
+    if (editTarget && endAt !== null && endAt <= d.now()) {
+      problems.push(EDIT_REFUSALS.end_passed);
+      return { problems };
+    }
     const paramsChanged =
       editTarget !== null &&
       canonical(editTarget.params) !== canonical(def.source.params);
@@ -585,24 +590,30 @@ export function createLookoutsService(d: {
     if (polled.kind === 'failed') {
       return { problems: [`The check failed: ${polled.message}`] };
     }
+    // What a change keeps and what it does to items not found yet: said even
+    // when the source could not be asked.
+    const editNote = editTarget
+      ? paramsChanged && def.when.baseline === 'ignore_existing'
+        ? EDIT_NOTE_BASELINE
+        : EDIT_NOTE_OPEN
+      : undefined;
+    const aside = editNote ? { note: editNote } : {};
     if (polled.kind === 'late') {
-      sampled = { unavailable: 'could not check in time' };
+      sampled = { unavailable: 'could not check in time', ...aside };
     } else if (polled.kind === 'missing') {
-      sampled = { unavailable: `needs ${def.source.block}` };
+      sampled = { unavailable: `needs ${def.source.block}`, ...aside };
     } else if (polled.result.status === 'unavailable') {
-      sampled = { unavailable: polled.result.reason };
+      sampled = { unavailable: polled.result.reason, ...aside };
     } else {
       const { items } = polled.result;
       sampled = {
         count: items.length,
         items: items.slice(0, SAMPLE_ITEMS),
-        note: editTarget
-          ? paramsChanged && def.when.baseline === 'ignore_existing'
-            ? EDIT_NOTE_BASELINE
-            : EDIT_NOTE_OPEN
-          : def.when.baseline === 'ignore_existing'
+        note:
+          editNote ??
+          (def.when.baseline === 'ignore_existing'
             ? 'these already exist and will not be told'
-            : 'these will be told',
+            : 'these will be told'),
       };
     }
 
@@ -657,13 +668,12 @@ export function createLookoutsService(d: {
   /** The quiet "an AI app changed a lookout" item. It never fails the change. */
   async function announceChange(
     lookout: Lookout,
+    said: string,
     version: number,
     by: CoreOpCaller,
   ): Promise<void> {
     const who = oneLine(by.client ?? '', FROM_MAX) || 'An AI app';
     try {
-      const v = await d.store.versions(lookout.id);
-      const said = v.find((x) => x.version === version)?.request ?? '';
       await d.headsUp.add({
         id: `core.lookouts:changed:${lookout.id}:${version}`,
         producer: 'core.lookouts',
@@ -687,7 +697,7 @@ export function createLookoutsService(d: {
    *  raised. Never fails the caller. */
   async function resolveHeadsUps(
     id: string,
-    what: { broken: boolean; raised: boolean },
+    what: { broken: boolean; raised: boolean; receipts?: boolean },
   ): Promise<void> {
     try {
       const prefix = brokenPrefix(id);
@@ -700,7 +710,11 @@ export function createLookoutsService(d: {
         const broken =
           what.broken &&
           (item.id === prefix || item.id.startsWith(`${prefix}:`));
-        if (broken || raised.has(item.id)) {
+        const receipt =
+          what.receipts === true &&
+          (item.id === `core.lookouts:added:${id}` ||
+            item.id.startsWith(`core.lookouts:changed:${id}:`));
+        if (broken || receipt || raised.has(item.id)) {
           await d.attention.resolve('core.lookouts', item.id);
         }
       }
@@ -749,6 +763,9 @@ export function createLookoutsService(d: {
               : {}),
           });
           if (!r.ok) {
+            if (r.reason === 'end_passed') {
+              throw new Error(EDIT_REFUSALS.end_passed);
+            }
             if (r.reason === 'edit') {
               throw new Error(
                 r.why === 'not_yours' ? notYours(caller) : EDIT_REFUSALS[r.why],
@@ -769,7 +786,12 @@ export function createLookoutsService(d: {
                 });
               }
               if (caller.transport !== 'app') {
-                await announceChange(r.lookout, r.editedTo, caller);
+                await announceChange(
+                  r.lookout,
+                  r.changeRequest ?? '',
+                  r.editedTo,
+                  caller,
+                );
               }
             } else if (caller.transport !== 'app') {
               await announce(r.lookout);
@@ -793,9 +815,7 @@ export function createLookoutsService(d: {
               (r.reason === NOT_YOURS ||
                 r.reason === 'There is no such lookout.')
             ) {
-              throw new Error(
-                `This lookout was not set up by ${caller.client ?? 'this extension'}.`,
-              );
+              throw new Error(notYours(caller));
             }
             throw new Error(r.reason);
           }
@@ -803,7 +823,11 @@ export function createLookoutsService(d: {
             // Otherwise a second break could not tell again.
             await resolveHeadsUps(id, { broken: true, raised: false });
           } else if (action === 'stop' || action === 'delete') {
-            await resolveHeadsUps(id, { broken: true, raised: true });
+            await resolveHeadsUps(id, {
+              broken: true,
+              raised: true,
+              receipts: action === 'delete',
+            });
           }
           changed();
           return r.lookout;

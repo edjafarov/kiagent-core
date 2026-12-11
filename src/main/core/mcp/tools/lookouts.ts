@@ -29,8 +29,10 @@ export const lookoutCatalogInputSchema = {
 
 export const lookoutHow =
   'Call preview_lookout first, with the request and either a recipe and its parameters or a definition; it checks them and shows a sample, and saves nothing yet. ' +
-  'Show the person the description and the sample, and put right any problem it lists. ' +
-  'Only when they agree, call create_lookout with the draft_id from the preview.';
+  "Give a display (a summary of the request in the person's terms and the assumptions you made) and, if the person wants one, ends_on. " +
+  'Compare the steps it returns with what the person asked, and put right any difference and any problem it lists. ' +
+  'To change a lookout that exists, pass its lookout_id to preview_lookout: the change becomes a new version of the same lookout. ' +
+  'Show the person the description, the steps and the sample. Only when they agree, call create_lookout with the draft_id from the preview.';
 
 export const previewLookoutDescription =
   'Check a lookout and show what it would watch, without creating it. Use a recipe from lookout_catalog, or a definition built from its blocks. ' +
@@ -94,7 +96,7 @@ export const previewLookoutInputSchema = {
 } as const;
 
 export const createLookoutDescription =
-  'Create the lookout the person agreed to, from the draft_id that preview_lookout gave. A draft lasts 24 hours. Call preview_lookout first.';
+  'Create the lookout the person agreed to, from the draft_id that preview_lookout gave. A draft made with lookout_id applies the change as a new version of that lookout instead of creating another. A draft lasts 24 hours. Call preview_lookout first.';
 
 export const createLookoutInputSchema = {
   type: 'object',
@@ -109,7 +111,7 @@ export const createLookoutInputSchema = {
 } as const;
 
 export const listLookoutsDescription =
-  "List the person's lookouts, or with an id show one: its request, description, recent firings and last check.";
+  "List the person's lookouts, or with an id show one: its request, description, steps, the items it found, recent firings and last check. That id is what preview_lookout takes as lookout_id to change it.";
 
 export const listLookoutsInputSchema = {
   type: 'object',

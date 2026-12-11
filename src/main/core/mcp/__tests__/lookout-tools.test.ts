@@ -164,7 +164,10 @@ describe('lookout tools', () => {
     expect(answer.blocks.map((b) => b.id)).toEqual(['core/query', 'core/test']);
     expect(answer.recipes.map((r) => r.id)).toEqual(['ext/watch']);
     expect(answer.limits).toEqual({ maxLive: 20 });
-    expect(answer.how.match(/[.!?](\s|$)/g)).toHaveLength(3);
+    expect(answer.how.match(/[.!?](\s|$)/g)).toHaveLength(6);
+    expect(answer.how).toMatch(/lookout_id/);
+    expect(answer.how).toMatch(/steps/);
+    expect(answer.how).toMatch(/ends_on/);
     expect(answer.how).toMatch(/preview_lookout first/);
 
     const more = await collectOverviews(tools);

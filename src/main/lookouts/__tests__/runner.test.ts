@@ -100,7 +100,11 @@ describe('lookout runner', () => {
         egress: [],
       },
     });
-    store.activateDraft(id, { max: 100, now: T0 });
+    // Made live before its end date, as a lookout with an end date is.
+    store.activateDraft(id, {
+      max: 100,
+      now: endAt === null ? T0 : Math.min(T0, endAt - 1),
+    });
   }
 
   /** Fires the newest timer that was set and not cancelled, at its time. */

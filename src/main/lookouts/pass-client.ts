@@ -20,7 +20,7 @@ export type PassEnvelope =
   | { ok: true; value: unknown }
   | { ok: false; error: { name: string; message: string } };
 
-const NAMES = ['begin', 'settle', 'finish', 'pending'] as const;
+const NAMES = ['begin', 'settle', 'recheck', 'finish', 'pending'] as const;
 
 /** The procedures the DB worker registers, wrapping each operation so that a
  *  failure travels as data. */
@@ -79,6 +79,8 @@ export function createLookoutPassClient(
   return {
     begin: (a) => call('begin', a) as ReturnType<LookoutPassClient['begin']>,
     settle: (a) => call('settle', a) as ReturnType<LookoutPassClient['settle']>,
+    recheck: (a) =>
+      call('recheck', a) as ReturnType<LookoutPassClient['recheck']>,
     finish: (a) => call('finish', a) as ReturnType<LookoutPassClient['finish']>,
     pending: () =>
       call('pending', undefined) as ReturnType<LookoutPassClient['pending']>,

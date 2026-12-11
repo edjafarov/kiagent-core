@@ -299,11 +299,17 @@ describe('lookouts service', () => {
           request: 'r',
           recipe: 'disp/watch',
           params: { subject: 'rent' },
-          display: { summary: '  Rent news  ', assumptions: [' a ', '  ', ''] },
+          display: {
+            summary: '  Rent news  ',
+            assumptions: [' a ', '  ', '', 'a', 'b ', 'b'],
+          },
         },
         ctx(AI),
       );
-      expect(r.display).toEqual({ summary: 'Rent news', assumptions: ['a'] });
+      expect(r.display).toEqual({
+        summary: 'Rent news',
+        assumptions: ['a', 'b'],
+      });
     });
 
     it('refuses a display over the caps, in words, and saves nothing', async () => {
@@ -1325,7 +1331,7 @@ describe('lookouts service', () => {
         definition: definition({ params: { q: 'other' } }),
       });
       expect(changedIgnore.sample).toMatchObject({
-        note: `${KEPT} Items not found yet are not told: they count as already there.`,
+        note: `${KEPT} Items not found yet are not told on the next check: they count as already there.`,
       });
       const changedInclude = await change(id, {
         definition: definition({
@@ -1361,6 +1367,83 @@ describe('lookouts service', () => {
       store.prune({ firingsBefore: 0, runsBefore: 0, draftsBefore: T0 + 1 });
       expect(marker()).toEqual({ n: 0 });
       expect(store.get(id)?.activeVersion).toBe(2);
+    });
+
+    it('an edit whose kept end date has passed is refused at preview and at create; omitting keeps, null clears', async () => {
+      const id = await makeLive();
+      await apply(id, { endAt: T0 + 2 * HOUR });
+      const aged = await change(id);
+      expect(aged.problems).toEqual([]);
+      now = T0 + 3 * HOUR;
+      const PASSED = 'The end date has passed. Choose a later one or clear it.';
+      await expect(
+        service.create(aged.draftId as string, ctx(APP)),
+      ).rejects.toThrow(PASSED);
+      expect((await change(id)).problems).toEqual([PASSED]);
+      const cleared = await change(id, { endAt: null });
+      expect(cleared.problems).toEqual([]);
+      await expect(
+        service.create(cleared.draftId as string, ctx(APP)),
+      ).resolves.toMatchObject({ endAt: null });
+    });
+
+    it('a new lookout whose preview aged past its end date is refused at create', async () => {
+      const p = await service.preview(
+        {
+          request: 'r',
+          definition: definition(),
+          endAt: T0 + HOUR,
+        },
+        ctx(APP),
+      );
+      now = T0 + 2 * HOUR;
+      await expect(
+        service.create(p.draftId as string, ctx(APP)),
+      ).rejects.toThrow(
+        'The end date has passed. Choose a later one or clear it.',
+      );
+    });
+
+    it('an edit preview whose sample is unavailable still says what is kept', async () => {
+      const id = await makeLive();
+      answer = { status: 'unavailable', reason: 'Gmail is still syncing' };
+      const r = await change(id);
+      expect(r.sample).toEqual({
+        unavailable: 'Gmail is still syncing',
+        note: 'Items already found are kept and are not told again. Items not found yet can be told.',
+      });
+      answer = 'never';
+      const timed = service.preview(
+        {
+          request: 'x',
+          lookoutId: id,
+          definition: definition({ params: { q: 'other' } }),
+        },
+        ctx(APP),
+      );
+      await waitFor(() => timers.length > 0);
+      timers.shift()?.();
+      expect((await timed).sample).toEqual({
+        unavailable: 'could not check in time',
+        note: 'Items already found are kept and are not told again. Items not found yet are not told on the next check: they count as already there.',
+      });
+    });
+
+    it('delete resolves the lookout’s added and changed items, not another lookout’s; stop leaves them', async () => {
+      const a = await makeLive('a', AI);
+      const b = await makeLive('b', AI);
+      await apply(a, {}, AI);
+      const mine = (await ids()).filter((i) => i.includes(a));
+      expect(mine).toEqual(
+        expect.arrayContaining([
+          `core.lookouts:added:${a}`,
+          `core.lookouts:changed:${a}:2`,
+        ]),
+      );
+      await service.manage(b, 'stop', ctx(APP));
+      expect(await ids()).toContain(`core.lookouts:added:${b}`);
+      await service.manage(a, 'delete', ctx(APP));
+      expect(await ids()).toEqual([`core.lookouts:added:${b}`]);
     });
 
     it('listeners hear about a change', async () => {

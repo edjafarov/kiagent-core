@@ -49,22 +49,48 @@ export function createEvaluator(d: {
   /** Adds the heads-up, then records the outcome. The firing is already
    *  committed, so a failure here leaves it pending for `recover`. */
   async function tell(
-    lookoutName: string,
     firing: LookoutFiring,
     signal: AbortSignal,
   ): Promise<'told' | 'skipped' | 'aborted'> {
     if (signal.aborted) return 'aborted';
+    // What the caller holds may be old: the lookout can have been deleted
+    // since it was read, and its words wiped.
+    const current = await d.pass.recheck({ firingId: firing.id });
+    if (current === null) return 'skipped';
+    if (current.lookoutName === null) {
+      await d.pass.finish({
+        firingId: firing.id,
+        status: 'skipped',
+        reason: 'lookout was deleted',
+        now: d.now(),
+      });
+      return 'skipped';
+    }
     const added = await d.headsUp.add(
-      firingHeadsUp(lookoutName, firing, d.now()),
+      firingHeadsUp(current.lookoutName, current.firing, d.now()),
     );
     if (signal.aborted) return 'aborted';
     const status = added.rejected === undefined ? 'told' : 'skipped';
-    await d.pass.finish({
+    const done = await d.pass.finish({
       firingId: firing.id,
       status,
       reason: added.rejected,
       now: d.now(),
     });
+    if (done.gone) {
+      // Deleted between the check and now: take back what was just added.
+      if (added.rejected === undefined) {
+        try {
+          await d.headsUp.resolve?.(
+            'core.lookouts',
+            `core.lookouts:${firing.id}`,
+          );
+        } catch (e) {
+          d.log?.(`lookouts: could not take back a heads-up: ${messageOf(e)}`);
+        }
+      }
+      return 'skipped';
+    }
     if (status === 'told') {
       d.emitFired({
         lookoutId: firing.lookoutId,
@@ -154,7 +180,7 @@ export function createEvaluator(d: {
     const { firing } = settled;
     let outcome;
     try {
-      outcome = await tell(lookout.name, firing, signal);
+      outcome = await tell(firing, signal);
     } catch (e) {
       if (isReadOnly(e)) throw e;
       // The firing stays pending: `recover` tells it.
@@ -205,7 +231,7 @@ export function createEvaluator(d: {
           }
           try {
             // eslint-disable-next-line no-await-in-loop
-            await tell(lookoutName, firing, signal);
+            await tell(firing, signal);
           } catch (e) {
             if (isReadOnly(e)) throw e;
             // Left pending; the next recover tries again.

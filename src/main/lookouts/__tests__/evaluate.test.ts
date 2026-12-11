@@ -446,6 +446,102 @@ describe('evaluator', () => {
     expect(store.pendingFirings()).toEqual([]);
   });
 
+  describe('a lookout deleted while its heads-up is being delivered', () => {
+    /** Two lookouts, each with a firing left pending by a failed delivery. */
+    async function twoPending(): Promise<void> {
+      create(definition(), undefined, 'lk1');
+      create(definition(), undefined, 'lk2');
+      await evaluator.pass('lk1', live);
+      await evaluator.pass('lk2', live);
+      const real = headsUp;
+      const down: HeadsUp = {
+        add: async () => {
+          throw new Error('disk gone');
+        },
+        resolve: real.resolve,
+      };
+      answer = ok('a');
+      await evaluatorFor(down).pass('lk1', live);
+      await evaluatorFor(down).pass('lk2', live);
+      expect(store.pendingFirings()).toHaveLength(2);
+    }
+
+    it('recovery holds the first delivery, the second lookout is deleted: nothing of it is told, its words stay wiped, unrelated heads-ups stay', async () => {
+      await twoPending();
+      await headsUp.add({
+        id: 'core.lookouts:unrelated',
+        producer: 'core.lookouts',
+        title: 'other',
+        detail: null,
+        from: 'x',
+        notify: false,
+        expiresAt: null,
+      });
+      const [first, second] = store.pendingFirings();
+      let release: () => void = () => {};
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      let entered: () => void = () => {};
+      const inFirst = new Promise<void>((r) => {
+        entered = r;
+      });
+      let calls = 0;
+      const real = headsUp;
+      const held: HeadsUp = {
+        add: async (i) => {
+          calls += 1;
+          if (calls === 1) {
+            entered();
+            await gate;
+          }
+          return real.add(i);
+        },
+        resolve: real.resolve,
+      };
+      const recovering = evaluatorFor(held).recover(live);
+      await inFirst;
+      store.manage(second.lookoutId, 'delete', now);
+      release();
+      await recovering;
+
+      expect((await listed()).sort()).toEqual(
+        ['core.lookouts:unrelated', `core.lookouts:${first.id}`].sort(),
+      );
+      expect(shown).toHaveLength(1);
+      expect(fired.map((f) => f.firingId)).toEqual([first.id]);
+      expect(store.firing(second.id)).toMatchObject({
+        status: 'skipped',
+        title: '',
+        body: null,
+        items: [],
+      });
+      expect(store.pendingFirings()).toEqual([]);
+    });
+
+    it('an ordinary delivery that the delete overtakes is taken back and not announced', async () => {
+      create(definition(), undefined, 'lk1');
+      await evaluator.pass('lk1', live);
+      const real = headsUp;
+      const overtaken: HeadsUp = {
+        add: async (i) => {
+          store.manage('lk1', 'delete', now);
+          return real.add(i);
+        },
+        resolve: real.resolve,
+      };
+      answer = ok('a');
+      await evaluatorFor(overtaken).pass('lk1', live);
+      expect(await listed()).toEqual([]);
+      expect(fired).toEqual([]);
+      expect(store.firings('lk1', 5)[0]).toMatchObject({
+        status: 'skipped',
+        title: '',
+        items: [],
+      });
+    });
+  });
+
   it('recover marks a firing of a deleted lookout skipped', async () => {
     const id = create();
     await evaluator.pass(id, live);

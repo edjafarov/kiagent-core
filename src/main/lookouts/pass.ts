@@ -71,7 +71,9 @@ export interface PendingFiring {
 export interface LookoutPassOps {
   begin(a: { lookoutId: string; now: number }): BeginResult;
   settle(a: SettleInput): SettleOutput;
-  finish(a: FinishInput): { stopped: boolean };
+  /** The firing as it is now, and null for the name when its lookout is gone. */
+  recheck(a: { firingId: string }): PendingFiring | null;
+  finish(a: FinishInput): { stopped: boolean; gone?: boolean };
   pending(): PendingFiring[];
 }
 
@@ -287,10 +289,21 @@ export function createLookoutPass(
 
     finish(input) {
       leading('finish a lookout firing');
-      return db.transaction((): { stopped: boolean } => {
+      return db.transaction((): { stopped: boolean; gone?: boolean } => {
         const firing = store.firing(input.firingId);
         // Finishing twice is harmless: the second call changes nothing.
         if (!firing || firing.status !== 'pending') return { stopped: false };
+        const owner = store.get(firing.lookoutId);
+        if (!owner || owner.deletedAt !== null) {
+          // Deleted while it was being told: it was never told, and whatever
+          // was added for it must be taken back (`gone`).
+          store.finishFiring(firing.id, {
+            status: 'skipped',
+            attentionId: null,
+            note: 'lookout was deleted',
+          });
+          return { stopped: false, gone: true };
+        }
         store.finishFiring(firing.id, {
           status: input.status,
           attentionId:
@@ -328,6 +341,13 @@ export function createLookoutPass(
         }
         return { stopped: false };
       })();
+    },
+
+    recheck({ firingId }) {
+      const firing = store.firing(firingId);
+      if (!firing || firing.status !== 'pending') return null;
+      const l = store.get(firing.lookoutId);
+      return { firing, lookoutName: l && l.deletedAt === null ? l.name : null };
     },
 
     pending() {
