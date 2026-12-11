@@ -10,6 +10,7 @@ import { LOOKOUT_LIMITS } from '@shared/lookouts';
 import type { McpTool } from '@shared/contracts';
 
 import type { CoreOpName, CoreOps } from '../../ops';
+import { addDays, localDayStart } from '../../../calendar-out/local-time';
 import { currentClient, currentTransport } from '../transport-context';
 
 type Run = Pick<CoreOps, 'run'>;
@@ -32,7 +33,10 @@ export const lookoutHow =
   'Only when they agree, call create_lookout with the draft_id from the preview.';
 
 export const previewLookoutDescription =
-  'Check a lookout and show what it would watch, without creating it. Use a recipe from lookout_catalog, or a definition built from its blocks. Always call this before create_lookout, and show the person the description and the sample.';
+  'Check a lookout and show what it would watch, without creating it. Use a recipe from lookout_catalog, or a definition built from its blocks. ' +
+  "Give display: a summary of the request in the person's terms, and an assumption for each place where the request left something open (when two readings differ a lot, ask the person first). " +
+  'The result has steps, written by the app from what will really run: compare them with what the person asked, and put right any difference, before you call create_lookout. ' +
+  'Always call this before create_lookout, and show the person the summary, the steps and the sample.';
 
 export const previewLookoutInputSchema = {
   type: 'object',
@@ -58,6 +62,25 @@ export const previewLookoutInputSchema = {
     definition: {
       type: 'object',
       description: 'A definition built from blocks, instead of a recipe.',
+    },
+    display: {
+      type: 'object',
+      description:
+        'Plain words for the person: summary (the request in their terms, at most 400 characters) and assumptions (up to 6 short sentences, each something you decided where the request left it open).',
+      properties: {
+        summary: { type: 'string', maxLength: 400 },
+        assumptions: {
+          type: 'array',
+          maxItems: 6,
+          items: { type: 'string', maxLength: 300 },
+        },
+      },
+      required: ['summary'],
+    },
+    ends_on: {
+      type: 'string',
+      description:
+        'Optional date (YYYY-MM-DD) the lookout ends on, at the end of that day. Within a year from today.',
     },
   },
   required: ['request'],
@@ -103,6 +126,17 @@ export const manageLookoutInputSchema = {
   },
   required: ['id', 'action'],
 } as const;
+
+/** A date as "YYYY-MM-DD" to the last moment of that day, local time. */
+function endOfDay(date: unknown): number {
+  const ok =
+    typeof date === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    addDays(date, 0) === date;
+  if (!ok) throw new Error('ends_on must be a date like 2026-12-31.');
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return localDayStart(addDays(date as string, 1), tz) - 1;
+}
 
 function idOf(value: unknown, what: string): string {
   if (typeof value !== 'string' || value.trim() === '' || value.length > ID_MAX)
@@ -163,7 +197,10 @@ export function makeLookoutTools(deps: { coreOps: Run }): McpTool[] {
       call: async (args) => {
         if (typeof args.request !== 'string' || args.request.trim() === '')
           throw new Error('Say what the lookout is for in the request.');
-        const r = (await run('lookouts.preview', args)) as {
+        const { ends_on: endsOn, ...rest0 } = args;
+        const sent =
+          endsOn === undefined ? args : { ...rest0, endAt: endOfDay(endsOn) };
+        const r = (await run('lookouts.preview', sent)) as {
           draftId?: string;
         } & Record<string, unknown>;
         const { draftId, ...rest } = r;

@@ -201,6 +201,52 @@ describe('lookout tools', () => {
     expect(listed.lookouts[0].lastOutcome).toBeNull();
   });
 
+  it('preview_lookout takes display and ends_on (end of that local day) and returns the steps', async () => {
+    const r = (await callAs('Claude Desktop', 'preview_lookout', {
+      request: 'tell me when the landlord answers',
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+      display: { summary: 'The landlord', assumptions: ['Mail only'] },
+      ends_on: '2026-12-24',
+    })) as {
+      problems: string[];
+      draft_id: string;
+      display: unknown;
+      steps: { kind: string; facts: { label: string; value: string }[] }[];
+    };
+    expect(r.problems).toEqual([]);
+    expect(r.display).toEqual({
+      summary: 'The landlord',
+      assumptions: ['Mail only'],
+    });
+    const ends = r.steps.at(-1)!;
+    expect(ends.facts[0].value).toMatch(/ or On 24 December 2026$/);
+    const stored = (await callAs(null, 'create_lookout', {
+      draft_id: r.draft_id,
+    })) as { endAt: number };
+    // The last moment of the 24th, in the zone this process runs in.
+    const day = new Date(stored.endAt);
+    expect([day.getFullYear(), day.getMonth(), day.getDate()]).toEqual([
+      2026, 11, 24,
+    ]);
+    expect([day.getHours(), day.getMinutes(), day.getSeconds()]).toEqual([
+      23, 59, 59,
+    ]);
+  });
+
+  it('ends_on that is not a real date is refused in words', async () => {
+    for (const bad of ['tomorrow', '2026-02-30', '2026-12-4']) {
+      await expect(
+        callAs('Claude Desktop', 'preview_lookout', {
+          request: 'r',
+          recipe: 'ext/watch',
+          params: { q: 'rent' },
+          ends_on: bad,
+        }),
+      ).rejects.toThrow('ends_on must be a date like 2026-12-31.');
+    }
+  });
+
   it('list_lookouts with an id returns the request, description, firings and last check', async () => {
     const id = await preview();
     await callAs('Claude Desktop', 'create_lookout', { draft_id: id });

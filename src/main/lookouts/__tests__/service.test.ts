@@ -26,7 +26,7 @@ import {
   createLookoutStoreClient,
   type LookoutStoreClient,
 } from '../store-client';
-import type { LookoutDefinition, LookoutItem } from '../types';
+import type { LookoutDefinition, LookoutDisplay, LookoutItem } from '../types';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -110,6 +110,7 @@ describe('lookouts service', () => {
       attention,
       now: () => now,
       checksOn: over.checksOn ?? (() => null),
+      timeZone: 'Europe/Berlin',
       limits: { maxLive: over.maxLive ?? 20 },
       after: (fn) => {
         timers.push(fn);
@@ -217,6 +218,197 @@ describe('lookouts service', () => {
     });
   });
 
+  describe('preview: words, steps and end date', () => {
+    const viaRecipe = {
+      request: 'watch my thing',
+      recipe: 'ext/watch',
+      params: { q: 'rent' },
+    };
+    const saved = () => {
+      const v = store.version('op1', 1);
+      if (!v) throw new Error('no draft version');
+      return v;
+    };
+
+    beforeEach(() => {
+      registry.setExtension(
+        'disp',
+        { title: 'Disp', hasNet: false },
+        [],
+        [
+          {
+            id: 'disp/watch',
+            title: 'W',
+            description: 'd',
+            params: {
+              type: 'object',
+              properties: { subject: { type: 'string' } },
+              required: ['subject'],
+            },
+            definition: {
+              source: { block: 'core/test', params: { q: 'fixed' } },
+              when: { fire: 'once', baseline: 'ignore_existing', everyMin: 30 },
+              steps: [],
+              endings: [],
+              tell: { notify: 'quiet', capPerDay: 3 },
+            },
+            display: {
+              summary: 'Tells you when {{subject}} answers.',
+              assumptions: ['Looks at {{subject}} only.'],
+            },
+          },
+        ],
+        async () => ({}),
+      );
+    });
+
+    it('stores the steps and recipe id on the draft version and returns the steps', async () => {
+      const r = await service.preview(viaRecipe, ctx(AI));
+      expect(saved().steps).toEqual(r.steps);
+      expect(saved().recipe).toBe('ext/watch');
+      expect(saved().display).toBeNull();
+    });
+
+    it('a definition preview stores no recipe', async () => {
+      await service.preview(
+        { request: 'r', definition: definition() },
+        ctx(AI),
+      );
+      expect(saved().recipe).toBeNull();
+    });
+
+    it('fills the recipe display from the recipe parameters', async () => {
+      const r = await service.preview(
+        {
+          request: 'r',
+          recipe: 'disp/watch',
+          params: { subject: 'the landlord' },
+        },
+        ctx(AI),
+      );
+      expect(r.display).toEqual({
+        summary: 'Tells you when the landlord answers.',
+        assumptions: ['Looks at the landlord only.'],
+      });
+      expect(saved().display).toEqual(r.display);
+    });
+
+    it('an explicit display wins over the recipe one, is trimmed and loses empty assumptions', async () => {
+      const r = await service.preview(
+        {
+          request: 'r',
+          recipe: 'disp/watch',
+          params: { subject: 'rent' },
+          display: { summary: '  Rent news  ', assumptions: [' a ', '  ', ''] },
+        },
+        ctx(AI),
+      );
+      expect(r.display).toEqual({ summary: 'Rent news', assumptions: ['a'] });
+    });
+
+    it('refuses a display over the caps, in words, and saves nothing', async () => {
+      const long = (n: number) => 'x'.repeat(n);
+      const tooMany = Array.from({ length: 7 }, (_, i) => `a${i}`);
+      const cases: [LookoutDisplay, string][] = [
+        [
+          { summary: long(401), assumptions: [] },
+          'The summary must be 1 to 400 characters.',
+        ],
+        [
+          { summary: '  ', assumptions: [] },
+          'The summary must be 1 to 400 characters.',
+        ],
+        [
+          { summary: 's', assumptions: [long(301)] },
+          'Each assumption must be at most 300 characters.',
+        ],
+        [{ summary: 's', assumptions: tooMany }, 'Give at most 6 assumptions.'],
+      ];
+      for (const [display, problem] of cases) {
+        const r = await service.preview({ ...viaRecipe, display }, ctx(AI));
+        expect(r).toEqual({ problems: [problem] });
+      }
+      expect(store.list()).toEqual([]);
+      expect(store.get('op1')).toBeNull();
+    });
+
+    it('accepts a summary of exactly 400 characters and 6 assumptions of 300', async () => {
+      const r = await service.preview(
+        {
+          ...viaRecipe,
+          display: {
+            summary: 'x'.repeat(400),
+            assumptions: Array.from({ length: 6 }, () => 'y'.repeat(300)),
+          },
+        },
+        ctx(AI),
+      );
+      expect(r.problems).toEqual([]);
+    });
+
+    it('stores the end date on the draft and says it in the ends step', async () => {
+      const endAt = Date.parse('2026-12-24T22:59:59.999Z');
+      const r = await service.preview({ ...viaRecipe, endAt }, ctx(AI));
+      expect(r.problems).toEqual([]);
+      expect(store.get('op1')?.endAt).toBe(endAt);
+      expect(r.steps?.at(-1)?.facts).toEqual([
+        {
+          label: 'Ends',
+          value:
+            'After a heads-up, once nothing else is waiting or On 24 December 2026',
+        },
+      ]);
+    });
+
+    it('refuses an end date that is past, now, over a year ahead or not a moment', async () => {
+      const year = 365 * 24 * HOUR;
+      const cases: [unknown, string][] = [
+        [T0 - 1, 'The end date must be in the future.'],
+        [T0, 'The end date must be in the future.'],
+        [T0 + year + 1, 'The end date must be within a year from now.'],
+        ['2027-01-01', 'The end date must be a moment in time.'],
+        [1.5, 'The end date must be a moment in time.'],
+      ];
+      for (const [endAt, problem] of cases) {
+        const r = await service.preview(
+          { ...viaRecipe, endAt } as never,
+          ctx(AI),
+        );
+        expect(r).toEqual({ problems: [problem] });
+      }
+      const edge = await service.preview(
+        { ...viaRecipe, endAt: T0 + year },
+        ctx(AI),
+      );
+      expect(edge.problems).toEqual([]);
+    });
+
+    it('get() works out steps for a version saved without them', async () => {
+      // A lookout from before steps were kept: the draft is written with none.
+      await client.saveDraft({
+        id: 'old',
+        name: 'Old',
+        request: 'r',
+        createdBy: AI,
+        endAt: null,
+        version: {
+          definition: definition(),
+          description: 'd',
+          blocks: [],
+          egress: [],
+        },
+      });
+      await service.create('old', AI);
+      const detail = await service.get('old');
+      expect(detail?.version?.steps?.map((x) => x.kind)).toEqual([
+        'checks',
+        'tells',
+        'ends',
+      ]);
+      expect(detail?.version?.steps?.[0].say).toBe('Watches x');
+    });
+  });
+
   describe('preview', () => {
     it('a recipe preview returns the rendered description, a sample and a draft id', async () => {
       answer = ok('a', 'b', 'c', 'd', 'e', 'f', 'g');
@@ -240,6 +432,18 @@ describe('lookouts service', () => {
           items: ['a', 'b', 'c', 'd', 'e'].map(item),
           note: 'these will be told',
         },
+        display: null,
+        steps: [
+          expect.objectContaining({ kind: 'checks', say: 'Watches rent' }),
+          expect.objectContaining({
+            kind: 'tells',
+            say: 'Tells you once per item, quietly on Home.',
+          }),
+          expect.objectContaining({
+            kind: 'ends',
+            say: 'Ends after a heads-up, once nothing else is waiting.',
+          }),
+        ],
       });
       expect(polls).toEqual([
         {

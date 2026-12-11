@@ -12,7 +12,7 @@ import { LOOKOUT_LIMITS } from '../../shared/lookouts';
 import type { SourcePollResult } from '../../shared/lookout-blocks';
 import { checkParams } from '../../shared/params-schema';
 import { checkQueryParams, QUERY_BLOCK_ID } from './blocks/query';
-import { describeLookout, expandRecipe } from './describe';
+import { buildSteps, describeLookout, expandRecipe, fill } from './describe';
 import {
   brokenPrefix,
   oneLine,
@@ -28,6 +28,7 @@ import type {
   LookoutCheckOutcome,
   LookoutDefinition,
   LookoutDetail,
+  LookoutDisplay,
   PreviewInput,
   PreviewResult,
 } from './types';
@@ -70,6 +71,10 @@ const CAP_MAX = 20;
 const PREVIEW_LIMIT_MS = 10_000;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const FIRING_LIMIT = 20;
+const SUMMARY_MAX = 400;
+const ASSUMPTIONS_MAX = 6;
+const ASSUMPTION_MAX = 300;
+const END_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -215,6 +220,45 @@ function toDefinition(raw: Record<string, unknown>): LookoutDefinition {
   };
 }
 
+/** The AI's (or a recipe's) words checked and trimmed: a value over a cap is
+ *  a problem, never cut short; empty assumptions are dropped. */
+function checkDisplay(raw: unknown): {
+  display: LookoutDisplay | null;
+  problems: string[];
+} {
+  if (!isObj(raw) || typeof raw.summary !== 'string') {
+    return { display: null, problems: ['The display needs a summary.'] };
+  }
+  const problems: string[] = [];
+  const summary = raw.summary.trim();
+  if (characters(summary) < 1 || characters(summary) > SUMMARY_MAX) {
+    problems.push(`The summary must be 1 to ${SUMMARY_MAX} characters.`);
+  }
+  const given = raw.assumptions ?? [];
+  const assumptions: string[] = [];
+  if (!Array.isArray(given) || given.some((a) => typeof a !== 'string')) {
+    problems.push('The assumptions must be a list of text.');
+  } else {
+    for (const a of given as string[]) {
+      const t = a.trim();
+      if (t === '') continue;
+      if (characters(t) > ASSUMPTION_MAX) {
+        problems.push(
+          `Each assumption must be at most ${ASSUMPTION_MAX} characters.`,
+        );
+        break;
+      }
+      assumptions.push(t);
+    }
+    if (assumptions.length > ASSUMPTIONS_MAX) {
+      problems.push(`Give at most ${ASSUMPTIONS_MAX} assumptions.`);
+    }
+  }
+  return problems.length > 0
+    ? { display: null, problems }
+    : { display: { summary, assumptions }, problems };
+}
+
 export function createLookoutsService(d: {
   store: LookoutStoreClient;
   blocks: BlockRegistry;
@@ -227,6 +271,8 @@ export function createLookoutsService(d: {
   /** One-shot timer, returning its cancel (a test seam). */
   after?: (fn: () => void, ms: number) => () => void;
   log?: (message: string) => void;
+  /** The zone dates are written in; the process zone when not given. */
+  timeZone?: string;
 }): LookoutsService {
   const maxLive = d.limits?.maxLive ?? LOOKOUT_LIMITS.maxLive;
   const after =
@@ -327,6 +373,8 @@ export function createLookoutsService(d: {
     // The definition: from a recipe, or as given.
     let rawDefinition: unknown;
     let recipeTitle: string | null = null;
+    let recipeId: string | null = null;
+    let recipeDisplay: unknown;
     const hasRecipe = given.recipe !== undefined;
     const hasDefinition = given.definition !== undefined;
     if (hasRecipe && hasDefinition) {
@@ -349,6 +397,16 @@ export function createLookoutsService(d: {
               params as Record<string, unknown>,
             );
             recipeTitle = recipe.title;
+            recipeId = recipe.id;
+            if (recipe.display) {
+              const p = params as Record<string, unknown>;
+              recipeDisplay = {
+                summary: fill(recipe.display.summary, p),
+                assumptions: (recipe.display.assumptions ?? []).map((a) =>
+                  fill(a, p),
+                ),
+              };
+            }
           } catch (e) {
             problems.push(e instanceof Error ? e.message : String(e));
           }
@@ -356,6 +414,29 @@ export function createLookoutsService(d: {
       }
     } else {
       rawDefinition = given.definition;
+    }
+
+    // The words: the caller's win over the recipe's.
+    let display: LookoutDisplay | null = null;
+    const words = given.display !== undefined ? given.display : recipeDisplay;
+    if (words !== undefined) {
+      const checked = checkDisplay(words);
+      display = checked.display;
+      problems.push(...checked.problems);
+    }
+
+    let endAt: number | null = null;
+    if (given.endAt !== undefined) {
+      const t = given.endAt;
+      if (typeof t !== 'number' || !Number.isInteger(t)) {
+        problems.push('The end date must be a moment in time.');
+      } else if (t <= d.now()) {
+        problems.push('The end date must be in the future.');
+      } else if (t > d.now() + END_AHEAD_MS) {
+        problems.push('The end date must be within a year from now.');
+      } else {
+        endAt = t;
+      }
     }
 
     let def: LookoutDefinition | null = null;
@@ -439,6 +520,7 @@ export function createLookoutsService(d: {
         : (recipeTitle ?? oneLine(request as string, DEFAULT_NAME_MAX));
     const description = describeLookout(def, d.blocks);
     const egress = found.decl.egress === null ? [] : [found.decl.egress];
+    const steps = buildSteps(def, endAt, d.blocks, d.timeZone);
     await d.store.saveDraft({
       id: caller.opId,
       name,
@@ -448,7 +530,7 @@ export function createLookoutsService(d: {
         transport: caller.transport,
         ...(caller.ext ? { ext: caller.ext.id } : {}),
       },
-      endAt: null,
+      endAt,
       version: {
         definition: def,
         description,
@@ -456,6 +538,9 @@ export function createLookoutsService(d: {
           { id: def.source.block, owner: found.owner, title: found.decl.title },
         ],
         egress,
+        display,
+        steps,
+        recipe: recipeId,
       },
     });
     return {
@@ -465,6 +550,8 @@ export function createLookoutsService(d: {
       description,
       egress,
       sample: sampled,
+      steps,
+      display,
     };
   }
 
@@ -588,7 +675,19 @@ export function createLookoutsService(d: {
       const elsewhere = d.checksOn();
       return {
         lookout: found.lookout,
-        version: found.version,
+        // A version made before steps were kept gets them worked out now.
+        version:
+          found.version && found.version.steps === null
+            ? {
+                ...found.version,
+                steps: buildSteps(
+                  found.version.definition,
+                  found.lookout.endAt,
+                  d.blocks,
+                  d.timeZone,
+                ),
+              }
+            : found.version,
         firings: found.firings,
         items: found.items,
         counts: found.counts,

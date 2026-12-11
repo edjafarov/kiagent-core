@@ -296,6 +296,56 @@ describe('what an extension may contribute', () => {
     expect(r.block('core/x')).not.toBeNull();
   });
 
+  describe('recipe display', () => {
+    const def0 = {
+      source: { block: 'core/x', params: { q: '{{q}}' } },
+      when: {},
+    };
+    const refusedFor = (display: unknown, over = {}) =>
+      reasons([], [recipe(def0, { display, ...over } as never)]).refused;
+
+    it('accepts placeholders that are required parameters of the recipe', () => {
+      expect(
+        refusedFor({ summary: 'About {{q}}', assumptions: ['Only {{q}}.'] }),
+      ).toEqual([]);
+    });
+    it('refuses a placeholder that is not a parameter, in summary or assumptions', () => {
+      const why =
+        'recipe ext/r display uses {{nope}}, which is not one of its parameters';
+      expect(refusedFor({ summary: 'About {{nope}}' })).toEqual([
+        { name: 'ext/r', why },
+      ]);
+      expect(
+        refusedFor({ summary: 's', assumptions: ['fine', 'Of {{nope}}'] }),
+      ).toEqual([{ name: 'ext/r', why }]);
+    });
+    it('refuses a placeholder that is only an optional parameter', () => {
+      expect(
+        reasons(
+          [],
+          [
+            recipe(
+              { source: { block: 'core/x', params: {} }, when: {} },
+              {
+                display: { summary: 'About {{q}}' },
+                params: { ...params, required: [] },
+              },
+            ),
+          ],
+        ).refused,
+      ).toEqual([
+        {
+          name: 'ext/r',
+          why: 'recipe ext/r display uses optional parameter "q"',
+        },
+      ]);
+    });
+    it('refuses a display that is not text', () => {
+      expect(refusedFor({ summary: 5 })).toHaveLength(1);
+      expect(refusedFor({ summary: 's', assumptions: 'x' })).toHaveLength(1);
+    });
+  });
+
   it('a recipe with steps or endings is refused the same way', () => {
     const base = {
       source: { block: 'ext/a', params: {} },

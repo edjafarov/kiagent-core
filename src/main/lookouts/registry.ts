@@ -218,7 +218,37 @@ function recipeProblem(decl: LookoutRecipeDecl): string | null {
     }
   };
   walk(decl.definition);
-  return problem;
+  return problem ?? displayProblem(decl, declared, required);
+}
+
+/** The recipe's plain words: text of the right size whose `{{name}}`
+ *  placeholders are all required parameters of the recipe, so none stays
+ *  unfilled. */
+function displayProblem(
+  decl: LookoutRecipeDecl,
+  declared: string[],
+  required: string[],
+): string | null {
+  const shown = decl.display;
+  if (shown === undefined) return null;
+  if (!isObj(shown)) return `recipe ${decl.id} has a display that is not text`;
+  const texts: unknown[] = [shown.summary];
+  if (shown.assumptions !== undefined) {
+    if (!Array.isArray(shown.assumptions))
+      return `recipe ${decl.id} has assumptions that are not a list`;
+    texts.push(...shown.assumptions);
+  }
+  if (texts.some((t) => typeof t !== 'string'))
+    return `recipe ${decl.id} has a display that is not text`;
+  for (const t of texts as string[]) {
+    for (const m of t.matchAll(/\{\{([A-Za-z0-9_]+)\}\}/g)) {
+      if (!declared.includes(m[1]))
+        return `recipe ${decl.id} display uses {{${m[1]}}}, which is not one of its parameters`;
+      if (!required.includes(m[1]))
+        return `recipe ${decl.id} display uses optional parameter "${m[1]}"`;
+    }
+  }
+  return null;
 }
 
 function withTimeout<T>(
